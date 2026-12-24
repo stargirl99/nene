@@ -1,0 +1,295 @@
+import { createBehaviors } from './behaviors.ts';
+import { createInitialMuka, mukaModeForState, mukaStep } from './muka.ts';
+import { physicsStep } from './physics.ts';
+import {
+  ACTOR_BOX,
+  IDLE_PHYS_INPUT,
+  type ActorFrame,
+  type Behavior,
+  type Body,
+  type BrainCtx,
+  type ExprId,
+  type PoseId,
+  type Vec,
+} from './types.ts';
+
+const EVAL_INTERVAL_MS = 500;
+const HIGH_PRIORITY_SCORE = 700;
+
+export interface BrainHandle {
+  tick(c: BrainCtx, dt: number): ActorFrame;
+  summon(p: Vec): void;
+  fling(v: Vec): void;
+  getBody(): Body;
+  setHeld(p: Vec): void;
+  forceBehavior(id: string | null): void;
+  getBehaviorIds(): string[];
+}
+
+export function createBrain(rng: () => number): BrainHandle {
+  const behaviors = createBehaviors();
+  let active: Behavior | null = null;
+  let forcedId: string | null = null;
+  let lastEvalAt = -Infinity;
+  let recent: string[] = [];
+  const cooldownUntil = new Map<string, number>();
+
+  let body: Body | null = null;
+  let prevMode: Body['mode'] = 'ground';
+  let landUntil = 0;
+  let poseT = 0;
+  let lastPose: PoseId = 'stand';
+  let elapsedSec = 0;
+  let mukaPoints: Vec[] = [];
+  let mukaFacing: 1 | -1 = -1;
+
+  function recordRecent(id: string) {
+    recent = [id, ...recent.filter((x) => x !== id)].slice(0, 3);
+  }
+
+  function pickBehavior(c: BrainCtx): Behavior {
+    if (forcedId) {
+      const forced = behaviors.find((b) => b.id === forcedId);
+      if (forced) return forced;
+    }
+
+    // High-priority reactive behaviors (>= 700) strictly preempt by argmax.
+    let topPriority: Behavior | null = null;
+    let topPriorityScore = 0;
+    const idleCandidates: Array<{ b: Behavior; weight: number }> = [];
+
+    for (const b of behaviors) {
+      const raw = b.score(c);
+      if (raw <= 0) continue;
+
+      const cd = cooldownUntil.get(b.id) || 0;
+      if (b.cooldownMs > 0 && c.now < cd) continue;
+
+      if (raw >= HIGH_PRIORITY_SCORE) {
+        if (raw > topPriorityScore) {
+          topPriorityScore = raw;
+          topPriority = b;
+        }
+        continue;
+      }
+
+      const jitter = 0.85 + rng() * 0.3;
+      const repeatPenalty = recent.includes(b.id) ? 0.3 : 1;
+      const weight = raw * jitter * repeatPenalty;
+      if (weight > 0) {
+        idleCandidates.push({ b, weight });
+      }
+    }
+
+    if (topPriority) return topPriority;
+    if (idleCandidates.length === 0) return behaviors[6]; // wander fallback
+
+    const total = idleCandidates.reduce((acc, item) => acc + item.weight, 0);
+    let roll = rng() * total;
+    for (const item of idleCandidates) {
+      roll -= item.weight;
+      if (roll <= 0) return item.b;
+    }
+    return idleCandidates[idleCandidates.length - 1].b;
+  }
+
+  function tick(c: BrainCtx, dt: number): ActorFrame {
+    elapsedSec += dt;
+    if (!body) {
+      body = { ...c.body, pos: { ...c.body.pos }, vel: { ...c.body.vel } };
+      mukaPoints = createInitialMuka({ x: body.pos.x + 56, y: body.pos.y - 4 });
+    }
+
+    const ctx: BrainCtx = { ...c, body, rng };
+
+    // Handle held (dragging) directly without switching behaviors mid-drag.
+    if (body.mode === 'held') {
+      const nextBody = physicsStep(body, c.surfaces, IDLE_PHYS_INPUT, dt);
+      body = nextBody;
+      poseT += dt;
+      const mode = mukaModeForState(c.snap.state, active?.id || 'held');
+      mukaPoints = mukaStep(
+        mukaPoints,
+        { pos: body.pos, facing: body.facing, pose: 'held', rotation: 0 },
+        mode,
+        elapsedSec,
+        dt,
+        c.bounds
+      );
+      return {
+        pos: { ...body.pos },
+        facing: body.facing,
+        pose: 'held',
+        poseT,
+        expr: 'surprised',
+        prop: null,
+        rotation: 0,
+        bubbleAnchor: { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height },
+        muka: { points: mukaPoints, mode, facing: mukaFacing },
+        behavior: 'held',
+      };
+    }
+
+    // Re-evaluate every 500ms (allowing high-priority preemption) or when no behavior is active.
+    const shouldEval = !active || c.now - lastEvalAt >= EVAL_INTERVAL_MS;
+    if (shouldEval) {
+      lastEvalAt = c.now;
+      const candidate = pickBehavior(ctx);
+      const candRaw = forcedId ? 2000 : candidate.score(ctx);
+      const activeRaw = active ? active.score(ctx) : 0;
+
+      if (!active || (candidate.id !== active.id && (candRaw >= HIGH_PRIORITY_SCORE || forcedId) && candRaw > activeRaw)) {
+        if (active && active.cooldownMs > 0) {
+          cooldownUntil.set(active.id, c.now + active.cooldownMs);
+        }
+        active = candidate;
+        active.start(ctx);
+        recordRecent(active.id);
+      }
+    }
+
+    const stepRes = active!.tick(ctx, dt);
+    const nextBody = physicsStep(body, c.surfaces, stepRes.input, dt);
+
+    if (prevMode === 'air' && nextBody.mode === 'ground') {
+      landUntil = c.now + 300;
+    }
+    prevMode = nextBody.mode;
+    body = nextBody;
+
+    if (stepRes.done) {
+      if (forcedId && active) {
+        active.start({ ...c, body, rng });
+      } else {
+        if (active && active.cooldownMs > 0) {
+          cooldownUntil.set(active.id, c.now + active.cooldownMs);
+        }
+        const nextB = pickBehavior({ ...c, body, rng });
+        active = nextB;
+        active.start({ ...c, body, rng });
+        recordRecent(active.id);
+        lastEvalAt = c.now;
+      }
+    }
+
+    let pose: PoseId = stepRes.pose;
+    if (body.mode === 'air' && pose !== 'cheer') {
+      pose = 'fall';
+    } else if (c.now < landUntil && body.mode === 'ground' && !c.snap.lockedIn) {
+      pose = 'land';
+    }
+
+    if (pose !== lastPose) {
+      lastPose = pose;
+      poseT = 0;
+    } else {
+      poseT += dt;
+    }
+
+    let rotation = 0;
+    if (body.mode === 'wall' && pose === 'climb') {
+      const surf = c.surfaces.find((s) => s.id === body!.surfaceId);
+      rotation = surf?.kind === 'wall-left' ? 90 : -90;
+    }
+
+    const expr: ExprId =
+      stepRes.expr ||
+      (c.snap.state === 'error'
+        ? 'error'
+        : c.snap.state === 'sleeping'
+          ? 'sleep'
+          : c.snap.state === 'celebrating'
+            ? 'happy'
+            : 'default');
+
+    const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
+    const mMode = mukaModeForState(c.snap.state, active?.id || 'wander');
+    mukaPoints = mukaStep(
+      mukaPoints,
+      { pos: body.pos, facing: body.facing, pose, rotation },
+      mMode,
+      elapsedSec,
+      dt,
+      c.bounds
+    );
+    if (Math.abs(mukaPoints[0].x - prevHeadX) > 0.25) {
+      mukaFacing = mukaPoints[0].x > prevHeadX ? 1 : -1;
+    }
+
+    // Peek extends 60% of the body (~73px) past the side edge while physics body stays in bounds.
+    let framePos: Vec = { ...body.pos };
+    if (pose === 'peek') {
+      const floor = c.surfaces.find((s) => s.kind === 'floor');
+      const midX = floor ? (floor.a.x + floor.b.x) / 2 : c.bounds.w / 2;
+      const isLeftEdge = body.pos.x < midX;
+      const peekOffset = Math.round(ACTOR_BOX.width * 0.6);
+      framePos = {
+        x: isLeftEdge ? ACTOR_BOX.halfW - peekOffset : c.bounds.w - ACTOR_BOX.halfW + peekOffset,
+        y: body.pos.y,
+      };
+    }
+
+    let bubbleAnchor: Vec;
+    if (body.mode === 'ceiling') {
+      bubbleAnchor = { x: body.pos.x, y: body.pos.y + ACTOR_BOX.height + 10 };
+    } else if (body.mode === 'wall') {
+      const wallCenterX = Math.max(66, Math.min(c.bounds.w - 66, body.pos.x + (rotation > 0 ? 54 : -54)));
+      bubbleAnchor = { x: wallCenterX, y: body.pos.y - 66 };
+    } else {
+      bubbleAnchor = { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height };
+    }
+
+    return {
+      pos: framePos,
+      facing: body.facing,
+      pose,
+      poseT,
+      expr,
+      prop: stepRes.prop,
+      rotation,
+      bubbleAnchor,
+      muka: {
+        points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
+        mode: mMode,
+        facing: mukaFacing,
+      },
+      behavior: active?.id || 'wander',
+    };
+  }
+
+  return {
+    tick,
+    summon(p: Vec) {
+      if (!body) {
+        body = { pos: { ...p }, vel: { x: 0, y: -220 }, mode: 'air', surfaceId: null, facing: -1 };
+      } else {
+        body = { pos: { ...p }, vel: { x: 0, y: -220 }, mode: 'air', surfaceId: null, facing: body.facing };
+      }
+      prevMode = 'air';
+    },
+    fling(v: Vec) {
+      if (!body) return;
+      body = { ...body, vel: { x: v.x, y: v.y }, mode: 'air', surfaceId: null };
+      prevMode = 'air';
+    },
+    setHeld(p: Vec) {
+      if (!body) {
+        body = { pos: { ...p }, vel: { x: 0, y: 0 }, mode: 'held', surfaceId: null, facing: -1 };
+      } else {
+        body = { ...body, pos: { ...p }, vel: { x: 0, y: 0 }, mode: 'held', surfaceId: null };
+      }
+    },
+    getBody() {
+      return body
+        ? { pos: { ...body.pos }, vel: { ...body.vel }, mode: body.mode, surfaceId: body.surfaceId, facing: body.facing }
+        : { pos: { x: 200, y: 200 }, vel: { x: 0, y: 0 }, mode: 'air', surfaceId: null, facing: -1 };
+    },
+    forceBehavior(id: string | null) {
+      forcedId = id;
+      lastEvalAt = -Infinity;
+    },
+    getBehaviorIds() {
+      return behaviors.map((b) => b.id);
+    },
+  };
+}

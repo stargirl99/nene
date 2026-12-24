@@ -1,0 +1,385 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { isAwaitingApproval } from './approval.mjs';
+import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
+import {
+  ACTIVE_TASK_STATES,
+  MAX_LOG_ENTRIES,
+  PET_STATES,
+  SNACKS,
+  clamp,
+  classifyTool,
+  reduce,
+  xpForLevel,
+} from './reducer.mjs';
+
+import {
+  distillReasoning,
+  extractLatestReasoningFromTranscript,
+  findChildReport,
+  findSpawnedConversation,
+  findToolOutput,
+} from './transcript.mjs';
+
+export {
+  ACTIVE_TASK_STATES,
+  MAX_LOG_ENTRIES,
+  PET_STATES,
+  SNACKS,
+  clamp,
+  classifyTool,
+  distillReasoning,
+  extractLatestReasoningFromTranscript,
+  findChildReport,
+  findSpawnedConversation,
+  findToolOutput,
+  xpForLevel,
+};
+
+export const BABY_TIMEOUT_MS = 20 * 60 * 1000;
+
+export const SLEEP_IDLE_MS = 3 * 60 * 1000;
+export const CELEBRATE_HOLD_MS = 14 * 1000;
+export const ERROR_HOLD_MS = 22 * 1000;
+export const REACTION_HOLD_MS = 4500;
+
+export function resolveDataDir(explicitDir) {
+  if (explicitDir && explicitDir.trim() && !explicitDir.includes('${PLUGIN_DATA}')) {
+    return explicitDir.trim();
+  }
+  if (process.env.PLUGIN_DATA && process.env.PLUGIN_DATA.trim()) {
+    return process.env.PLUGIN_DATA.trim();
+  }
+  const antigravityDataDir = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'muka-pet');
+  if (fs.existsSync(antigravityDataDir)) {
+    return antigravityDataDir;
+  }
+  return path.join(os.homedir(), '.gemini', 'config', 'plugins', 'muka-pet', '.data');
+}
+
+export function getStateFilePath(dataDir) {
+  return path.join(dataDir, 'pet-state.json');
+}
+
+export function createDefaultState(now = Date.now()) {
+  return {
+    version: 3,
+    names: { girl: 'Nene', pet: 'Muka' },
+    activeConv: '',
+    activeConvUpdatedAt: 0,
+    children: {},
+    babies: {},
+    lastSpawnAt: {},
+    work: {},
+    turnDots: [],
+    pendingRunCmdAt: 0,
+    workspacePath: '',
+    liveState: 'idle',
+    liveDetail: 'settled in with warm tea, waiting for a task',
+    liveReasoning: '',
+    liveTool: '',
+    transcriptPath: '',
+    lastUserInput: '',
+    liveUpdatedAt: now,
+    lastActivityAt: now,
+    previewState: null,
+    reaction: null,
+    stats: {
+      affection: 74,
+      energy: 86,
+      xp: 0,
+      level: 1,
+      pats: 0,
+      snacks: 0,
+      tasksCompleted: 0,
+      toolsObserved: 0,
+      errorsSurvived: 0,
+      streak: 0,
+      lastDecayAt: now,
+    },
+    log: [
+      {
+        id: `boot-${now}`,
+        ts: now,
+        state: 'idle',
+        event: 'Boot',
+        tool: '',
+        detail: 'nene & muka logged on for the late-night session',
+      },
+    ],
+  };
+}
+
+function hydrateState(parsed) {
+  const base = createDefaultState();
+  if (!parsed || typeof parsed !== 'object') return base;
+  return {
+    ...base,
+    ...parsed,
+    names: { ...base.names, ...(parsed.names || {}) },
+    children: { ...(parsed.children || {}) },
+    babies: parsed.babies && typeof parsed.babies === 'object' ? structuredClone(parsed.babies) : {},
+    lastSpawnAt: { ...(parsed.lastSpawnAt || {}) },
+    work: parsed.work && typeof parsed.work === 'object' ? { ...parsed.work } : {},
+    turnDots: Array.isArray(parsed.turnDots)
+      ? parsed.turnDots
+          .filter((d) => d && typeof d === 'object')
+          .map((d) => ({ error: Boolean(d.error) }))
+          .slice(-48)
+      : [],
+    pendingRunCmdAt:
+      typeof parsed.pendingRunCmdAt === 'number' && Number.isFinite(parsed.pendingRunCmdAt)
+        ? parsed.pendingRunCmdAt
+        : 0,
+    stats: { ...base.stats, ...(parsed.stats || {}) },
+    log: Array.isArray(parsed.log) ? parsed.log.slice(0, MAX_LOG_ENTRIES) : base.log,
+  };
+}
+
+function replayFileFrom(filePath, startOffset, state) {
+  let st;
+  try {
+    st = fs.statSync(filePath);
+  } catch {
+    return { state, offset: startOffset };
+  }
+  if (st.size <= startOffset) {
+    return { state, offset: startOffset };
+  }
+
+  const bytesToRead = st.size - startOffset;
+  const buf = Buffer.alloc(bytesToRead);
+  let bytesRead = 0;
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      bytesRead = fs.readSync(fd, buf, 0, bytesToRead, startOffset);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { state, offset: startOffset };
+  }
+
+  const slice = buf.subarray(0, bytesRead);
+  // Only consume up to the last newline so partial in-flight appends stay unread.
+  const lastNl = slice.lastIndexOf(0x0a);
+  if (lastNl === -1) {
+    return { state, offset: startOffset };
+  }
+
+  const chunk = slice.subarray(0, lastNl + 1).toString('utf8');
+  let nextState = state;
+  for (const rawLine of chunk.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    try {
+      const ev = JSON.parse(line);
+      nextState = reduce(nextState, ev);
+    } catch {
+      // skip corrupt line
+    }
+  }
+  return { state: nextState, offset: startOffset + lastNl + 1 };
+}
+
+function saveSnapshotFile(dataDir, payload) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const filePath = getStateFilePath(dataDir);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Avoid partial non-atomic overwrites if another reader holds a handle; next read replays cleanly.
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+}
+
+export function loadSnapshot(dataDir) {
+  const filePath = getStateFilePath(dataDir);
+  let state = createDefaultState();
+  let cursor = 0;
+  let savedBirth = 0;
+  let savedIno = '';
+
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.state && typeof parsed.cursor === 'number') {
+      state = hydrateState(parsed.state);
+      cursor = Math.max(0, parsed.cursor);
+      savedBirth = typeof parsed.birthtimeMs === 'number' ? parsed.birthtimeMs : 0;
+      savedIno = typeof parsed.ino === 'string' ? parsed.ino : '';
+    } else if (parsed && typeof parsed === 'object') {
+      state = hydrateState(parsed);
+      cursor = 0;
+    }
+  } catch {
+    // missing or corrupt snapshot falls back to default state
+  }
+
+  const curPath = path.join(dataDir, EVENTS_FILE);
+  const prevPath = path.join(dataDir, EVENTS_PREV_FILE);
+
+  let curStat = null;
+  try {
+    curStat = fs.statSync(curPath, { bigint: true });
+  } catch {
+    return { state, cursor };
+  }
+
+  const curSize = Number(curStat.size);
+  const curBirth = Number(curStat.birthtimeMs);
+  const curIno = String(curStat.ino);
+
+  let newCursor = cursor;
+  let rotated = false;
+  const inoChanged = Boolean(savedIno && savedIno !== curIno);
+  const birthChanged = savedBirth > 0 && Math.abs(curBirth - savedBirth) > 2;
+
+  if (cursor > curSize || ((inoChanged || birthChanged) && fs.existsSync(prevPath))) {
+    rotated = true;
+    const prevRes = replayFileFrom(prevPath, cursor, state);
+    state = prevRes.state;
+    const curRes = replayFileFrom(curPath, 0, state);
+    state = curRes.state;
+    newCursor = curRes.offset;
+  } else if (curSize > cursor) {
+    const curRes = replayFileFrom(curPath, cursor, state);
+    state = curRes.state;
+    newCursor = curRes.offset;
+  }
+
+  if (rotated || newCursor > cursor) {
+    try {
+      saveSnapshotFile(dataDir, {
+        cursor: newCursor,
+        ino: curIno,
+        birthtimeMs: curBirth,
+        state,
+      });
+    } catch {
+      // snapshot cache write failure is non-fatal
+    }
+  }
+
+  return { state, cursor: newCursor };
+}
+
+export function loadState(dataDir) {
+  return loadSnapshot(dataDir).state;
+}
+
+export function applyPassiveDecay(state, now = Date.now()) {
+  const next = structuredClone(state);
+  const last = next.stats.lastDecayAt || now;
+  const elapsedMin = (now - last) / 60000;
+  if (elapsedMin >= 2) {
+    const energyDrop = Math.min(28, Math.floor(elapsedMin * 0.45));
+    const affectionDrop = Math.min(18, Math.floor(elapsedMin * 0.2));
+    if (energyDrop > 0 || affectionDrop > 0) {
+      next.stats.energy = clamp(next.stats.energy - energyDrop, 15, 100);
+      next.stats.affection = clamp(next.stats.affection - affectionDrop, 20, 100);
+      next.stats.lastDecayAt = now;
+    }
+  }
+  return next;
+}
+
+export function deriveSnapshot(rawState, now = Date.now()) {
+  const state = applyPassiveDecay(rawState, now);
+
+  let effectiveState = state.liveState || 'idle';
+  let effectiveDetail = state.liveDetail || 'cozy at the desk';
+  let effectiveReasoning = state.liveReasoning || '';
+  let isPreview = false;
+
+  const sinceUpdate = now - (state.liveUpdatedAt || now);
+  const sinceActivity = now - (state.lastActivityAt || now);
+
+  if (state.previewState && PET_STATES.includes(state.previewState)) {
+    effectiveState = state.previewState;
+    effectiveDetail = `previewing ${state.previewState} pose`;
+    effectiveReasoning = `testing the ${state.previewState} animation & posture.`;
+    isPreview = true;
+  } else {
+    if (effectiveState === 'celebrating' && sinceUpdate > CELEBRATE_HOLD_MS) {
+      effectiveState = 'idle';
+      effectiveDetail = 'resting after finishing that task';
+      effectiveReasoning = '';
+    } else if (effectiveState === 'error' && sinceUpdate > ERROR_HOLD_MS) {
+      effectiveState = 'idle';
+      effectiveDetail = 'taking a breath after that error';
+      effectiveReasoning = '';
+    } else if (
+      effectiveState !== 'idle' &&
+      effectiveState !== 'sleeping' &&
+      sinceUpdate > 95 * 1000
+    ) {
+      // Recover if a Stop hook was skipped (e.g. abrupt cancel).
+      effectiveState = 'idle';
+      effectiveDetail = 'standing by at the desk';
+      effectiveReasoning = '';
+    }
+
+    if (effectiveState === 'idle' && (sinceActivity > SLEEP_IDLE_MS || state.stats.energy <= 20)) {
+      effectiveState = 'sleeping';
+      effectiveDetail =
+        state.stats.energy <= 20
+          ? 'too sleepy... toss a warm drink to wake her up'
+          : 'dozed off while waiting for the next prompt';
+      effectiveReasoning = '';
+    }
+  }
+
+  let activeReaction = null;
+  if (state.reaction && now - state.reaction.ts < REACTION_HOLD_MS) {
+    activeReaction = state.reaction;
+  }
+
+  const level = state.stats.level || 1;
+  const nextLevelXp = xpForLevel(level);
+  const lockedIn = ACTIVE_TASK_STATES.has(effectiveState);
+  const awaitingApproval = !isPreview && isAwaitingApproval(state.pendingRunCmdAt, now);
+
+  const activeBabies = {};
+  for (const [id, b] of Object.entries(state.babies || {})) {
+    if (!b || typeof b !== 'object') continue;
+    const expired = now - (b.spawnedAt || 0) > BABY_TIMEOUT_MS;
+    const phase = expired ? 'home' : b.phase || 'hatch';
+    if (phase === 'home') continue;
+    activeBabies[id] = { ...b, phase };
+  }
+
+  return {
+    now,
+    names: state.names,
+    activeConv: state.activeConv || '',
+    workspacePath: state.workspacePath || '',
+    state: effectiveState,
+    lockedIn,
+    awaitingApproval,
+    detail: effectiveDetail,
+    reasoning: effectiveReasoning,
+    tool: state.liveTool || '',
+    transcriptPath: state.transcriptPath || '',
+    isPreview,
+    reaction: activeReaction,
+    idleSeconds: Math.max(0, Math.floor(sinceActivity / 1000)),
+    stats: {
+      ...state.stats,
+      nextLevelXp,
+    },
+    snacks: Object.values(SNACKS),
+    work: Array.isArray(state.work?.[state.activeConv || '']) ? state.work[state.activeConv || ''] : [],
+    turnDots: Array.isArray(state.turnDots) ? state.turnDots : [],
+    babies: activeBabies,
+    log: (state.log || []).slice(0, 18),
+  };
+}

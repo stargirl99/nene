@@ -1,0 +1,159 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
+import { classifyTool } from './reducer.mjs';
+import { redact } from './redact.mjs';
+import { toWorkItem } from './work-items.mjs';
+
+export function turnSteps(events, conv) {
+  if (!Array.isArray(events) || events.length === 0) return [];
+
+  let targetConv = typeof conv === 'string' ? conv : '';
+  if (!targetConv) {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i]?.conv) {
+        targetConv = events[i].conv;
+        break;
+      }
+    }
+  }
+  if (!targetConv) return [];
+
+  const convEvents = events.filter((ev) => ev && ev.conv === targetConv && ev.kind !== 'care');
+  if (convEvents.length === 0) return [];
+
+  let startIdx = 0;
+  for (let i = convEvents.length - 1; i >= 0; i--) {
+    const ev = convEvents[i];
+    if (ev.kind === 'invoke' && Number(ev.inv || 0) === 0) {
+      startIdx = i;
+      break;
+    }
+  }
+
+  const slice = convEvents.slice(startIdx);
+  const steps = [];
+
+  for (const ev of slice) {
+    const ts = typeof ev.ts === 'number' ? ev.ts : 0;
+
+    if (ev.kind === 'invoke') {
+      const invNum = Number(ev.inv || 0);
+      if (invNum === 0) {
+        const promptText = ev.prompt ? redact(String(ev.prompt)).text : '';
+        steps.push({
+          ts,
+          state: 'thinking',
+          tool: 'invoke',
+          reason: promptText ? `starting turn: "${promptText}"` : 'starting a new turn.',
+          work: null,
+        });
+      }
+      continue;
+    }
+
+    if (ev.kind === 'tool_pre') {
+      const info = classifyTool(ev.tool || '', ev.args || {});
+      const work = toWorkItem(ev);
+      steps.push({
+        ts,
+        state: info.state,
+        tool: ev.tool || '',
+        reason: info.reason || info.detail || 'working on a step.',
+        work,
+      });
+      continue;
+    }
+
+    if (ev.kind === 'tool_post' && ev.error) {
+      const safeErr = redact(String(ev.error)).text;
+      let attached = false;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].tool === (ev.tool || '') && !steps[i].error) {
+          steps[i].state = 'error';
+          steps[i].error = safeErr;
+          attached = true;
+          break;
+        }
+      }
+      if (!attached) {
+        steps.push({
+          ts,
+          state: 'error',
+          tool: ev.tool || 'tool',
+          reason: safeErr,
+          work: null,
+          error: safeErr,
+        });
+      }
+      continue;
+    }
+
+    if (ev.kind === 'stop') {
+      const safeErr = ev.error ? redact(String(ev.error)).text : '';
+      const step = {
+        ts,
+        state: safeErr ? 'error' : 'celebrating',
+        tool: 'stop',
+        reason: safeErr || 'finished the turn.',
+        work: null,
+      };
+      if (safeErr) {
+        step.error = safeErr;
+      }
+      steps.push(step);
+    }
+  }
+
+  return steps;
+}
+
+const TAIL_BYTES = 256 * 1024;
+
+function readJsonlTail(filePath, maxLines) {
+  let fd;
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.size) return [];
+    const start = Math.max(0, st.size - TAIL_BYTES);
+    const len = st.size - start;
+    const buf = Buffer.alloc(len);
+    fd = fs.openSync(filePath, 'r');
+    fs.readSync(fd, buf, 0, len, start);
+    let raw = buf.toString('utf8');
+    if (start > 0) {
+      const nl = raw.indexOf('\n');
+      raw = nl >= 0 ? raw.slice(nl + 1) : '';
+    }
+    const lines = raw.split(/\r?\n/).filter((l) => l.trim());
+    const sliced = lines.length > maxLines ? lines.slice(-maxLines) : lines;
+    const out = [];
+    for (const line of sliced) {
+      try {
+        out.push(JSON.parse(line));
+      } catch {
+        // ignore truncated line
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function readRecentEvents(dataDir, maxLines = 600) {
+  if (!dataDir) return [];
+  const curr = readJsonlTail(path.join(dataDir, EVENTS_FILE), maxLines);
+  if (curr.length >= maxLines) return curr;
+  const prev = readJsonlTail(path.join(dataDir, EVENTS_PREV_FILE), maxLines - curr.length);
+  return [...prev, ...curr];
+}
+

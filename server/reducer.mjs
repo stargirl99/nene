@@ -1,0 +1,644 @@
+import { redact } from './redact.mjs';
+import { toWorkItem } from './work-items.mjs';
+
+export const MAX_LOG_ENTRIES = 28;
+export const MAX_WORK_PER_CONV = 5;
+export const MAX_WORK_CONVS = 12;
+export const MAX_TRACKED_CONVS = 32;
+export const CONV_IDLE_SWITCH_MS = 20 * 1000;
+export const SUBAGENT_WINDOW_MS = 60 * 1000;
+
+export const SNACKS = {
+  matcha: {
+    id: 'matcha',
+    label: 'Warm Matcha',
+    energy: 18,
+    affection: 8,
+    xp: 12,
+    line: 'mm, warm matcha... muka is sniffing the steam.',
+  },
+  espresso: {
+    id: 'espresso',
+    label: 'Late-Night Espresso',
+    energy: 30,
+    affection: 5,
+    xp: 15,
+    line: 'fresh caffeine acquired. ready for another refactor.',
+  },
+  pocky: {
+    id: 'pocky',
+    label: 'Biscuit Sticks',
+    energy: 12,
+    affection: 14,
+    xp: 12,
+    line: 'crunch crunch. muka claimed the smallest piece.',
+  },
+  leaf: {
+    id: 'leaf',
+    label: 'Crisp Berry Leaf',
+    energy: 14,
+    affection: 18,
+    xp: 16,
+    line: 'muka did a little happy wiggle around the leaf!',
+  },
+};
+
+export const PET_STATES = [
+  'idle',
+  'thinking',
+  'reading',
+  'analyzing',
+  'coding',
+  'running',
+  'browsing',
+  'delegating',
+  'error',
+  'celebrating',
+  'sleeping',
+];
+
+export const ACTIVE_TASK_STATES = new Set([
+  'thinking',
+  'reading',
+  'analyzing',
+  'coding',
+  'running',
+  'browsing',
+  'delegating',
+  'error',
+]);
+
+export const PET_NENE_LINES = [
+  'nene gave a soft nod and pulled her sleeves tighter.',
+  'thanks... late-night debugging feels easier with company.',
+  'headpat accepted. focus restored slightly.',
+  'nene smiles warmly while muka watches from her shoulder.',
+];
+
+export const PET_MUKA_LINES = [
+  'muka wiggled all its tiny legs in a happy wave!',
+  'muka did a proud little antenna twitch.',
+  'gentle tickles! muka curled happily around your cursor.',
+  'muka chirped softly and scurried a little faster.',
+];
+
+const SPAWN_TOOL_RE = /invoke_subagent|swarm|run_workflow/i;
+
+export function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, n));
+}
+
+export function xpForLevel(level) {
+  return Math.round(100 * Math.pow(1.28, Math.max(0, level - 1)));
+}
+
+function grantXpMutable(stats, amount) {
+  stats.xp = (stats.xp || 0) + amount;
+  let leveledUp = false;
+  while (stats.xp >= xpForLevel(stats.level || 1)) {
+    stats.xp -= xpForLevel(stats.level || 1);
+    stats.level = (stats.level || 1) + 1;
+    leveledUp = true;
+  }
+  return leveledUp;
+}
+
+function extractShortTarget(args) {
+  if (!args || typeof args !== 'object') return '';
+  const pathVal = args.Path || args.path || args.TargetFile || args.AbsolutePath || args.DirectoryPath;
+  if (typeof pathVal === 'string' && pathVal.trim()) {
+    const clean = pathVal.replace(/\\/g, '/').split('/').filter(Boolean);
+    return clean.slice(-2).join('/') || pathVal;
+  }
+  const cmd = args.CommandLine || args.command;
+  if (typeof cmd === 'string' && cmd.trim()) {
+    const safeCmd = redact(cmd.trim()).text;
+    const first = safeCmd.split(/\r?\n/)[0];
+    return first.length > 38 ? `${first.slice(0, 38)}...` : first;
+  }
+  const q = args.toolSummary || args.focus || args.query || args.Query || args.Role || args.TypeName;
+  if (typeof q === 'string' && q.trim()) {
+    const safeQ = redact(q.trim()).text;
+    return safeQ.length > 38 ? `${safeQ.slice(0, 38)}...` : safeQ;
+  }
+  return '';
+}
+
+export function classifyTool(toolName = '', args = {}) {
+  const name = String(toolName || '').toLowerCase();
+  const shortTarget = extractShortTarget(args);
+
+  if (!name) {
+    return {
+      state: 'thinking',
+      detail: 'thinking through the next move',
+      reason: 'weighing the options before picking the next tool.',
+    };
+  }
+
+  if (name === 'update_focus' && typeof args?.focus === 'string') {
+    const safeFocus = redact(args.focus).text;
+    return {
+      state: 'thinking',
+      detail: safeFocus,
+      reason: `shifting focus: ${safeFocus.toLowerCase()}.`,
+    };
+  }
+
+  if (
+    name.includes('write_file') ||
+    name.includes('edit_file') ||
+    name.includes('replace_file') ||
+    name.includes('multi_replace') ||
+    name.includes('write_to_file')
+  ) {
+    return {
+      state: 'coding',
+      detail: shortTarget ? `editing ${shortTarget}` : 'writing code',
+      reason: shortTarget
+        ? `updating ${shortTarget} with the new implementation.`
+        : 'writing code changes directly into the workspace.',
+    };
+  }
+
+  if (
+    name.includes('read_file') ||
+    name.includes('view_file') ||
+    name.includes('view_code')
+  ) {
+    return {
+      state: 'reading',
+      detail: shortTarget ? `reading ${shortTarget}` : 'reading files',
+      reason: shortTarget
+        ? `checking ${shortTarget} to verify context before making changes.`
+        : 'reading project files to understand how things fit together.',
+    };
+  }
+
+  if (
+    name.includes('grep') ||
+    name.includes('find_by_name') ||
+    name.includes('list_dir') ||
+    name.includes('search_web') ||
+    name.includes('search_marketplace') ||
+    name.includes('view_file_outline') ||
+    name.includes('analyze')
+  ) {
+    return {
+      state: 'analyzing',
+      detail: shortTarget ? `analyzing ${shortTarget}` : 'scanning & analyzing',
+      reason: shortTarget
+        ? `searching for ${shortTarget} so we don't miss any references.`
+        : 'scanning the codebase to map out where everything lives.',
+    };
+  }
+
+  if (
+    name.includes('run_command') ||
+    name.includes('command_status') ||
+    name.includes('run_workflow') ||
+    name.includes('manage_task') ||
+    name.includes('send_command')
+  ) {
+    const summary =
+      typeof args?.toolSummary === 'string' && args.toolSummary.trim()
+        ? redact(args.toolSummary.trim()).text
+        : '';
+    return {
+      state: 'running',
+      detail: shortTarget ? `running ${shortTarget}` : 'running terminal command',
+      reason: summary
+        ? `${summary.toLowerCase()} to make sure everything builds and behaves cleanly.`
+        : shortTarget
+          ? `running "${shortTarget}" in the shell to verify the result.`
+          : 'executing a terminal command to build or verify.',
+    };
+  }
+
+  if (
+    name.includes('browser') ||
+    name.includes('read_url') ||
+    name.includes('open_url')
+  ) {
+    return {
+      state: 'browsing',
+      detail: shortTarget ? `browsing ${shortTarget}` : 'exploring the web',
+      reason: shortTarget
+        ? `checking ${shortTarget} in the browser.`
+        : 'inspecting live web output.',
+    };
+  }
+
+  if (
+    name.includes('subagent') ||
+    name.includes('swarm') ||
+    name.includes('send_message')
+  ) {
+    return {
+      state: 'delegating',
+      detail: shortTarget ? `coordinating ${shortTarget}` : 'coordinating helper agents',
+      reason: shortTarget
+        ? `handing off a slice to ${shortTarget} so we can work in parallel.`
+        : 'coordinating with a helper subagent.',
+    };
+  }
+
+  if (name === 'call_mcp_tool') {
+    const mcpTool = String(args?.ToolName || '').toLowerCase();
+    const mcpServer = String(args?.ServerName || '').toLowerCase();
+    if (mcpServer.includes('muka') || mcpTool.includes('pet')) {
+      return {
+        state: 'celebrating',
+        detail: 'checking in on nene & muka!',
+        reason: 'popping open our little desk corner.',
+      };
+    }
+    return {
+      state: 'analyzing',
+      detail: mcpTool ? `calling ${mcpTool}` : 'calling MCP tool',
+      reason: mcpTool ? `invoking MCP tool ${mcpTool}.` : 'calling a connected MCP server.',
+    };
+  }
+
+  if (name.includes('muka') || name.includes('pet')) {
+    return {
+      state: 'celebrating',
+      detail: 'checking in on nene & muka!',
+      reason: 'saying hi to nene & muka!',
+    };
+  }
+
+  return {
+    state: 'analyzing',
+    detail: shortTarget ? `${name}: ${shortTarget}` : `using ${name}`,
+    reason: `running ${name} to gather the next piece of context.`,
+  };
+}
+
+function pushLog(next, entry) {
+  next.log = [entry, ...(next.log || [])].slice(0, MAX_LOG_ENTRIES);
+}
+
+function reduceCare(next, ev) {
+  const ts = typeof ev.ts === 'number' ? ev.ts : next.lastActivityAt;
+  const care = ev.care || {};
+  const action = care.action;
+
+  if (action === 'preview') {
+    const req = typeof care.state === 'string' ? care.state.trim() : '';
+    next.previewState = req && PET_STATES.includes(req) ? req : null;
+    return next;
+  }
+
+  if (action === 'baby_link') {
+    const childId = typeof care.childId === 'string' ? care.childId.trim() : '';
+    if (!childId) return next;
+    const label = typeof care.label === 'string' ? redact(care.label.trim()).text.slice(0, 32) : 'Helper';
+    const parent = typeof care.parent === 'string' ? care.parent : next.activeConv || '';
+    const parentTranscript =
+      typeof care.parentTranscript === 'string' ? care.parentTranscript : next.transcriptPath || '';
+    next.babies = next.babies || {};
+    if (!next.babies[childId]) {
+      next.babies[childId] = {
+        label: label || 'Helper',
+        parent,
+        parentTranscript,
+        phase: 'hatch',
+        state: 'thinking',
+        spawnedAt: ts,
+      };
+      next.children = next.children || {};
+      if (parent) next.children[childId] = parent;
+    }
+    return next;
+  }
+
+  if (action === 'baby_returning') {
+    const childId = typeof care.childId === 'string' ? care.childId.trim() : '';
+    if (childId && next.babies?.[childId] && next.babies[childId].phase !== 'home') {
+      next.babies[childId].phase = 'returning';
+      next.babies[childId].state = 'celebrating';
+      next.babies[childId].returningAt = ts;
+    }
+    return next;
+  }
+
+  if (action === 'baby_home') {
+    const childId = typeof care.childId === 'string' ? care.childId.trim() : '';
+    if (childId && next.babies?.[childId]) {
+      delete next.babies[childId];
+    }
+    return next;
+  }
+
+  if (action === 'note') {
+    const text = typeof care.text === 'string' ? redact(care.text.trim()).text.slice(0, 120) : '';
+    if (text) {
+      next.reaction = { kind: 'pet', text, ts };
+      next.lastActivityAt = ts;
+    }
+    return next;
+  }
+
+  if (action === 'pet_nene' || action === 'pet_muka') {
+    const isMuka = action === 'pet_muka';
+    const lines = isMuka ? PET_MUKA_LINES : PET_NENE_LINES;
+    const line = lines[(next.stats.pats || 0) % lines.length];
+
+    next.stats.pats = (next.stats.pats || 0) + 1;
+    next.stats.affection = clamp((next.stats.affection || 70) + (isMuka ? 6 : 5), 0, 100);
+    next.stats.energy = clamp((next.stats.energy || 70) + 2, 0, 100);
+    next.stats.lastDecayAt = ts;
+    const leveledUp = grantXpMutable(next.stats, 8);
+
+    next.lastActivityAt = ts;
+    if (next.liveState === 'sleeping') {
+      next.liveState = 'idle';
+      next.liveDetail = 'woke up from a cozy headpat';
+      next.liveUpdatedAt = ts;
+    }
+
+    next.reaction = {
+      kind: isMuka ? 'muka' : 'pet',
+      text: leveledUp ? `level ${next.stats.level} reached! ${line}` : line,
+      ts,
+    };
+
+    pushLog(next, {
+      id: `pet-${ts}-${next.stats.pats}`,
+      ts,
+      state: 'celebrating',
+      event: 'Care',
+      tool: '',
+      detail: isMuka ? 'tickled muka (+mood, +xp)' : 'petted nene (+mood, +xp)',
+    });
+    return next;
+  }
+
+  if (action === 'feed') {
+    const snack = SNACKS[care.snack] || SNACKS.matcha;
+    next.stats.snacks = (next.stats.snacks || 0) + 1;
+    next.stats.energy = clamp((next.stats.energy || 70) + snack.energy, 0, 100);
+    next.stats.affection = clamp((next.stats.affection || 70) + snack.affection, 0, 100);
+    next.stats.lastDecayAt = ts;
+    const leveledUp = grantXpMutable(next.stats, snack.xp);
+
+    next.lastActivityAt = ts;
+    if (next.liveState === 'sleeping') {
+      next.liveState = 'idle';
+      next.liveDetail = `woke up for ${snack.label.toLowerCase()}`;
+      next.liveUpdatedAt = ts;
+    }
+
+    next.reaction = {
+      kind: 'snack',
+      text: leveledUp ? `level ${next.stats.level}! ${snack.line}` : snack.line,
+      ts,
+    };
+
+    pushLog(next, {
+      id: `feed-${ts}-${next.stats.snacks}`,
+      ts,
+      state: 'celebrating',
+      event: 'Snack',
+      tool: '',
+      detail: `tossed ${snack.label.toLowerCase()} (+${snack.energy} energy)`,
+    });
+    return next;
+  }
+
+  return next;
+}
+
+export function reduce(state, ev) {
+  if (!ev || typeof ev !== 'object') return state;
+  const next = structuredClone(state);
+  next.children = next.children || {};
+  next.babies = next.babies || {};
+  next.lastSpawnAt = next.lastSpawnAt || {};
+  next.work = next.work || {};
+  next.turnDots = Array.isArray(next.turnDots) ? next.turnDots : [];
+
+  if (ev.kind === 'care') {
+    return reduceCare(next, ev);
+  }
+
+  const ts = typeof ev.ts === 'number' ? ev.ts : next.lastActivityAt;
+  const conv = typeof ev.conv === 'string' ? ev.conv : '';
+
+  if (ev.kind === 'tool_pre' && conv && SPAWN_TOOL_RE.test(String(ev.tool || ''))) {
+    delete next.lastSpawnAt[conv];
+    next.lastSpawnAt[conv] = ts;
+    const spawnKeys = Object.keys(next.lastSpawnAt);
+    if (spawnKeys.length > MAX_TRACKED_CONVS) {
+      delete next.lastSpawnAt[spawnKeys[0]];
+    }
+  }
+
+  // Decide whether this event owns liveState (root conversation focus rule).
+  let ownsLive = true;
+  let isChildConv = false;
+  if (conv) {
+    if (!next.activeConv) {
+      next.activeConv = conv;
+    } else if (conv !== next.activeConv) {
+      const activeSpawnAt = next.lastSpawnAt[next.activeConv] || 0;
+      const isKnownChild = Boolean(next.children[conv]);
+      const looksLikeSubagent = activeSpawnAt > 0 && ts - activeSpawnAt <= SUBAGENT_WINDOW_MS;
+      if (isKnownChild || looksLikeSubagent) {
+        if (!next.children[conv]) {
+          next.children[conv] = next.activeConv;
+          const childKeys = Object.keys(next.children);
+          if (childKeys.length > MAX_TRACKED_CONVS) {
+            delete next.children[childKeys[0]];
+          }
+        }
+        ownsLive = false;
+        isChildConv = true;
+      } else if (ts - (next.activeConvUpdatedAt || 0) >= CONV_IDLE_SWITCH_MS) {
+        next.activeConv = conv;
+      } else {
+        ownsLive = false;
+      }
+    }
+  }
+
+  // Child conversation events update their baby entry and toolsObserved (P1 contract) without stealing liveState, work, or root error streak.
+  if (isChildConv) {
+    if (ev.kind === 'tool_pre') {
+      next.stats.toolsObserved = (next.stats.toolsObserved || 0) + 1;
+      if (conv && next.babies[conv]) {
+        next.babies[conv].state = classifyTool(ev.tool || '', ev.args || {}).state;
+        if (next.babies[conv].phase === 'hatch') next.babies[conv].phase = 'away';
+      }
+    } else if (ev.kind === 'tool_post' && typeof ev.error === 'string' && ev.error.trim()) {
+      if (conv && next.babies[conv]) {
+        next.babies[conv].state = 'error';
+      }
+    } else if (ev.kind === 'stop') {
+      if (conv && next.babies[conv]) {
+        next.babies[conv].phase = 'returning';
+        next.babies[conv].state = ev.error || ev.reason === 'ERROR' ? 'error' : 'celebrating';
+        next.babies[conv].returningAt = ts;
+      }
+    }
+    next.lastActivityAt = ts;
+    return next;
+  }
+
+  if (ownsLive) {
+    next.activeConvUpdatedAt = ts;
+    if (ev.transcript) next.transcriptPath = ev.transcript;
+    if (ev.prompt) next.lastUserInput = ev.prompt;
+    if (ev.ws) next.workspacePath = ev.ws;
+  }
+
+  let nextState = next.liveState;
+  let nextDetail = next.liveDetail;
+  let nextReasoning = next.liveReasoning || '';
+  let nextTool = '';
+  let shouldLog = false;
+  let logEvent = ev.kind;
+
+  if (ev.kind === 'session') {
+    nextState = 'idle';
+    nextDetail = 'new conversation started — kettle is warm';
+    nextReasoning = '';
+    if (ownsLive) {
+      next.turnDots = [];
+      next.pendingRunCmdAt = 0;
+    }
+    logEvent = 'SessionStart';
+    shouldLog = true;
+  } else if (ev.kind === 'invoke') {
+    const inv = Number(ev.inv || 0);
+    nextState = 'thinking';
+    if (ownsLive) {
+      next.pendingRunCmdAt = 0;
+      if (inv === 0) {
+        next.turnDots = [];
+      }
+    }
+    if (inv === 0) {
+      nextDetail = 'locking in on your prompt...';
+      const safePrompt = ev.prompt ? redact(ev.prompt).text.slice(0, 120) : '';
+      nextReasoning = safePrompt
+        ? `unpacking your request ("${safePrompt}") and planning the approach.`
+        : 'reading your prompt and mapping out the cleanest plan.';
+    } else {
+      nextDetail = `reasoning through step ${inv + 1}...`;
+      nextReasoning = `reviewing the tool output and deciding the next step (#${inv + 1}).`;
+    }
+    logEvent = 'PreInvocation';
+    shouldLog = inv === 0;
+  } else if (ev.kind === 'tool_pre') {
+    const toolName = ev.tool || '';
+    const toolArgs = ev.args || {};
+    const classified = classifyTool(toolName, toolArgs);
+    nextState = classified.state;
+    nextDetail = classified.detail;
+    nextReasoning = classified.reason || classified.detail;
+    nextTool = toolName;
+    next.stats.toolsObserved = (next.stats.toolsObserved || 0) + 1;
+    next.stats.energy = clamp((next.stats.energy || 80) - 1, 15, 100);
+    next.stats.lastDecayAt = ts;
+    grantXpMutable(next.stats, 3);
+    if (ownsLive) {
+      next.turnDots = [...next.turnDots, { error: false }].slice(-48);
+      if (String(toolName).toLowerCase().includes('run_command')) {
+        next.pendingRunCmdAt = ts;
+      }
+    }
+    const workItem = toWorkItem(ev);
+    if (workItem) {
+      const key = conv || '';
+      const list = Array.isArray(next.work[key]) ? next.work[key] : [];
+      // Refresh insertion order for LRU eviction and never evict activeConv.
+      delete next.work[key];
+      next.work[key] = [workItem, ...list].slice(0, MAX_WORK_PER_CONV);
+      const keys = Object.keys(next.work);
+      if (keys.length > MAX_WORK_CONVS) {
+        const victim = keys.find((k) => k !== next.activeConv);
+        if (victim !== undefined) delete next.work[victim];
+      }
+    }
+    logEvent = 'PreToolUse';
+    shouldLog = true;
+  } else if (ev.kind === 'tool_post') {
+    const toolName = ev.tool || '';
+    const errText = typeof ev.error === 'string' ? ev.error.trim() : '';
+    if (ownsLive && String(toolName).toLowerCase().includes('run_command')) {
+      next.pendingRunCmdAt = 0;
+    }
+    if (errText) {
+      const safeErr = redact(errText).text;
+      nextState = 'error';
+      nextTool = toolName;
+      nextDetail = `${toolName || 'tool'} hit an error`;
+      nextReasoning = `uh-oh — ${toolName || 'the command'} failed (${safeErr.slice(0, 110)}). figuring out how to fix it.`;
+      next.stats.errorsSurvived = (next.stats.errorsSurvived || 0) + 1;
+      next.stats.streak = 0;
+      next.stats.affection = clamp((next.stats.affection || 70) - 1, 20, 100);
+      if (ownsLive && next.turnDots.length > 0) {
+        next.turnDots[next.turnDots.length - 1] = { error: true };
+      }
+      logEvent = 'PostToolUse';
+      shouldLog = true;
+    } else {
+      nextTool = toolName;
+    }
+  } else if (ev.kind === 'stop') {
+    if (ownsLive) {
+      next.pendingRunCmdAt = 0;
+    }
+    const reason = String(ev.reason || '');
+    const errText = typeof ev.error === 'string' ? ev.error.trim() : '';
+    if (reason === 'ERROR' || errText) {
+      const safeErr = errText ? redact(errText).text : '';
+      nextState = 'error';
+      nextDetail = 'turn ended with an error';
+      nextReasoning = safeErr
+        ? `hit a snag before finishing: ${safeErr.slice(0, 120)}`
+        : 'something errored out — ready to debug when you are.';
+      next.stats.errorsSurvived = (next.stats.errorsSurvived || 0) + 1;
+      next.stats.streak = 0;
+    } else if (reason === 'USER_CANCELED') {
+      nextState = 'idle';
+      nextDetail = 'paused — back to wandering';
+      nextReasoning = '';
+    } else {
+      nextState = 'celebrating';
+      nextDetail = 'task wrapped up cleanly!';
+      nextReasoning = 'all steps finished cleanly — going back to stroll in a moment.';
+      next.stats.tasksCompleted = (next.stats.tasksCompleted || 0) + 1;
+      next.stats.streak = (next.stats.streak || 0) + 1;
+      next.stats.affection = clamp((next.stats.affection || 70) + 2, 0, 100);
+      grantXpMutable(next.stats, 10);
+    }
+    logEvent = 'Stop';
+    shouldLog = true;
+  }
+
+  next.lastActivityAt = ts;
+
+  if (ownsLive) {
+    next.liveState = nextState;
+    next.liveDetail = nextDetail;
+    next.liveReasoning = nextReasoning;
+    next.liveTool = nextTool;
+    next.liveUpdatedAt = ts;
+
+    if (shouldLog) {
+      pushLog(next, {
+        id: `${logEvent}-${ts}-${next.stats.toolsObserved}-${next.stats.tasksCompleted}`,
+        ts,
+        state: nextState,
+        event: logEvent,
+        tool: nextTool,
+        detail: nextDetail,
+      });
+    }
+  }
+
+  return next;
+}

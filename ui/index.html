@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nene &amp; Muka</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div id="app" class="shell">
+    <header class="topbar">
+      <div class="identity">
+        <span class="brand-name">Nene &amp; Muka</span>
+        <span id="level-pill" class="level-num" title="companion level">lv 1</span>
+      </div>
+      <div class="topbar-right">
+        <button id="toggle-pin" class="icon-btn" type="button" aria-pressed="true" title="keep floating on top" aria-label="keep floating on top" hidden></button>
+        <button id="toggle-compact" class="icon-btn" type="button" aria-pressed="false" title="toggle compact mini view" aria-label="toggle compact mini view"></button>
+        <button id="toggle-preview" class="icon-btn" type="button" aria-expanded="false" title="preview poses" aria-label="preview poses"></button>
+      </div>
+    </header>
+
+    <div id="preview-bar" class="preview-bar" hidden>
+      <div id="preview-chips" class="preview-chips"></div>
+    </div>
+
+    <main class="main-grid">
+      <section class="stage-section">
+        <div id="stage-frame" class="stage-frame" data-state="idle">
+          <canvas id="fx-canvas" class="fx-canvas" aria-hidden="true"></canvas>
+          <div id="puppet-mount" class="puppet-mount" role="img" aria-label="Nene the late-night coder and her pet centipede Muka"></div>
+          <div id="preview-indicator" class="preview-indicator" hidden>
+            previewing a pose · <button id="exit-preview" type="button" class="inline-link">back to live</button>
+          </div>
+        </div>
+
+        <div id="status-line" class="status-line" data-state="idle">
+          <span id="state-glyph" class="state-glyph" aria-hidden="true">·</span>
+          <span id="caption-text" class="caption-text">keeping an eye on things.</span>
+          <span class="status-caret" aria-hidden="true">▍</span>
+        </div>
+
+        <div class="care-strip">
+          <div class="vitals">
+            <div class="vital-row">
+              <span class="vital-label">mood</span>
+              <span id="meter-affection" class="vital-meter" aria-hidden="true">▮▮▮▮▮▮▮▯▯▯</span>
+              <span id="val-affection" class="vital-num">74</span>
+            </div>
+            <div class="vital-row">
+              <span class="vital-label">energy</span>
+              <span id="meter-energy" class="vital-meter" aria-hidden="true">▮▮▮▮▮▮▮▮▮▯</span>
+              <span id="val-energy" class="vital-num">86</span>
+            </div>
+            <div class="vital-row">
+              <span class="vital-label">exp</span>
+              <span id="meter-xp" class="vital-meter" aria-hidden="true">▯▯▯▯▯▯▯▯▯▯</span>
+              <span id="val-xp" class="vital-num">0/100</span>
+            </div>
+          </div>
+
+          <div class="care-shelf">
+            <div id="snack-shelf" class="snack-shelf" role="group" aria-label="toss a snack">
+              <button class="snack-btn" type="button" data-snack="matcha" title="warm matcha (+18 energy, +8 mood)" aria-label="warm matcha"></button>
+              <button class="snack-btn" type="button" data-snack="espresso" title="late-night espresso (+30 energy, +5 mood)" aria-label="late-night espresso"></button>
+              <button class="snack-btn" type="button" data-snack="pocky" title="biscuit sticks (+12 energy, +14 mood)" aria-label="biscuit sticks"></button>
+              <button class="snack-btn" type="button" data-snack="leaf" title="crisp berry leaf (+14 energy, +18 mood)" aria-label="crisp berry leaf"></button>
+            </div>
+            <div class="text-actions">
+              <button id="btn-pet-nene" class="text-action" type="button">pet nene</button>
+              <span class="action-sep" aria-hidden="true">·</span>
+              <button id="btn-pet-muka" class="text-action" type="button">tickle muka</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="feed-section">
+        <div class="folder-tabs" role="tablist">
+          <button id="tab-log" class="folder-tab active" type="button" role="tab" aria-selected="true">activity</button>
+          <button id="tab-work" class="folder-tab" type="button" role="tab" aria-selected="false">changes</button>
+          <button id="tab-turn" class="folder-tab" type="button" role="tab" aria-selected="false">this turn</button>
+          <button id="tab-diary" class="folder-tab" type="button" role="tab" aria-selected="false">diary</button>
+        </div>
+
+        <div class="feed-body">
+          <div id="activity-pane" class="feed-pane">
+            <div id="stat-summary" class="stat-summary">0 tasks · 0 tool calls · streak 0</div>
+            <div id="activity-log" class="activity-log" role="log" aria-live="polite"></div>
+          </div>
+          <div id="work-feed" class="work-feed feed-pane" hidden aria-live="polite"></div>
+          <div id="turn-feed" class="turn-feed feed-pane" hidden aria-live="polite"></div>
+          <div id="diary-feed" class="diary-feed feed-pane" hidden aria-live="polite"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>

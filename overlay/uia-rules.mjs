@@ -1,0 +1,47 @@
+// Data-driven UIA region classification rules for Antigravity.
+export const DEFAULT_UIA_RULES = [
+  {
+    region: 'chatInput',
+    role: 'ComboBox|Edit',
+    nameRe: '^(message input|ask anything|chat input)',
+    zone: 'bottom',
+  },
+  {
+    region: 'sidePane',
+    role: 'Document',
+    aidRe: '^RootWebArea$',
+    zone: 'right',
+    maxWidthFrac: 0.85,
+  },
+  {
+    region: 'sidePane',
+    role: 'Group|Pane',
+    aidRe: '^workbench\\.parts\\.auxiliarybar$',
+    zone: 'right',
+    maxWidthFrac: 0.85,
+  },
+  {
+    region: 'terminal',
+    role: 'Group|Pane',
+    aidRe: '^workbench\\.parts\\.panel$',
+    zone: 'bottom',
+  },
+  {
+    region: 'terminal',
+    role: 'Group|Pane|Document|Edit',
+    nameRe: 'terminal',
+    zone: 'bottom',
+  },
+  {
+    region: 'editorTab',
+    role: 'TabItem',
+    clsRe: '\\btab\\b',
+    zone: 'top',
+  },
+  {
+    region: 'approvalButton',
+    role: 'Button',
+    nameRe: '^(accept|allow|run|approve|always allow)\\b',
+  },
+];
+

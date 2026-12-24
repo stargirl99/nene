@@ -1,0 +1,203 @@
+{
+  "idle": {
+    "now": 1766558400000,
+    "names": { "girl": "Nene", "pet": "Muka" },
+    "state": "idle",
+    "lockedIn": false,
+    "awaitingApproval": false,
+    "detail": "settled in with warm tea...",
+    "reasoning": "",
+    "tool": "",
+    "isPreview": false,
+    "reaction": null,
+    "idleSeconds": 42,
+    "stats": {
+      "affection": 78,
+      "energy": 84,
+      "xp": 62,
+      "level": 7,
+      "nextLevelXp": 439,
+      "pats": 14,
+      "snacks": 6,
+      "tasksCompleted": 12,
+      "toolsObserved": 148,
+      "errorsSurvived": 3,
+      "streak": 4
+    },
+    "work": [],
+    "turnDots": [],
+    "babies": {},
+    "log": [
+      { "id": "l1", "ts": 1766558320000, "state": "celebrating", "event": "Stop", "tool": "", "detail": "task wrapped up cleanly!" },
+      { "id": "l2", "ts": 1766558290000, "state": "running", "event": "PreToolUse", "tool": "run_command", "detail": "running npm test" },
+      { "id": "l3", "ts": 1766558240000, "state": "coding", "event": "PreToolUse", "tool": "edit_file", "detail": "editing server/parser.ts" },
+      { "id": "l4", "ts": 1766558190000, "state": "reading", "event": "PreToolUse", "tool": "read_file", "detail": "reading server/parser.ts" }
+    ]
+  },
+  "coding": {
+    "now": 1766558500000,
+    "names": { "girl": "Nene", "pet": "Muka" },
+    "state": "coding",
+    "lockedIn": true,
+    "awaitingApproval": false,
+    "detail": "editing server/parser.ts",
+    "reasoning": "tightening the reflog regex so worktree branches with slashes parse cleanly.",
+    "tool": "edit_file",
+    "isPreview": false,
+    "reaction": null,
+    "idleSeconds": 0,
+    "stats": {
+      "affection": 82,
+      "energy": 74,
+      "xp": 195,
+      "level": 7,
+      "nextLevelXp": 439,
+      "pats": 15,
+      "snacks": 6,
+      "tasksCompleted": 12,
+      "toolsObserved": 152,
+      "errorsSurvived": 3,
+      "streak": 4
+    },
+    "work": [
+      {
+        "id": "w1",
+        "kind": "edit",
+        "ts": 1766558495000,
+        "file": "server/parser.ts",
+        "lang": "typescript",
+        "added": 3,
+        "removed": 1,
+        "diff": [
+          { "op": " ", "text": "export function parseBranch(line: string) {" },
+          { "op": "-", "text": "  const m = /from (\\w+) to (\\w+)/.exec(line);" },
+          { "op": "+", "text": "  const m = /from (\\S+) to (\\S+)/.exec(line);" },
+          { "op": "+", "text": "  if (!m) return null;" },
+          { "op": "+", "text": "  return { from: m[1], to: m[2] };" },
+          { "op": " ", "text": "}" }
+        ]
+      },
+      {
+        "id": "w2",
+        "kind": "command",
+        "ts": 1766558470000,
+        "command": "npm test",
+        "exitCode": 0,
+        "output": "# pass 166\n# fail 0"
+      }
+    ],
+    "turnDots": [
+      { "error": false },
+      { "error": false },
+      { "error": false },
+      { "error": false }
+    ],
+    "babies": {
+      "child-a": { "label": "Code Reviewer", "parent": "c1", "phase": "away", "state": "reading", "spawnedAt": 1766558450000 },
+      "child-b": { "label": "Test Runner", "parent": "c1", "phase": "away", "state": "running", "spawnedAt": 1766558460000 }
+    },
+    "log": [
+      { "id": "l5", "ts": 1766558495000, "state": "coding", "event": "PreToolUse", "tool": "edit_file", "detail": "editing server/parser.ts" },
+      { "id": "l4", "ts": 1766558470000, "state": "running", "event": "PreToolUse", "tool": "run_command", "detail": "running npm test" },
+      { "id": "l3", "ts": 1766558440000, "state": "reading", "event": "PreToolUse", "tool": "read_file", "detail": "reading overlay/git-watch.mjs" },
+      { "id": "l2", "ts": 1766558410000, "state": "thinking", "event": "PreInvocation", "tool": "", "detail": "locking in on your prompt..." }
+    ]
+  },
+  "approval": {
+    "now": 1766558520000,
+    "names": { "girl": "Nene", "pet": "Muka" },
+    "state": "running",
+    "lockedIn": true,
+    "awaitingApproval": true,
+    "detail": "waiting for permission to run command",
+    "reasoning": "ready to run the migration script once you approve it.",
+    "tool": "run_command",
+    "isPreview": false,
+    "reaction": null,
+    "idleSeconds": 0,
+    "stats": {
+      "affection": 82,
+      "energy": 74,
+      "xp": 195,
+      "level": 7,
+      "nextLevelXp": 439,
+      "pats": 15,
+      "snacks": 6,
+      "tasksCompleted": 12,
+      "toolsObserved": 153,
+      "errorsSurvived": 3,
+      "streak": 4
+    },
+    "work": [
+      {
+        "id": "w3",
+        "kind": "command",
+        "ts": 1766558515000,
+        "command": "npm run install-plugin"
+      }
+    ],
+    "turnDots": [{ "error": false }, { "error": false }, { "error": false }],
+    "babies": {},
+    "log": []
+  },
+  "error": {
+    "now": 1766558540000,
+    "names": { "girl": "Nene", "pet": "Muka" },
+    "state": "error",
+    "lockedIn": true,
+    "awaitingApproval": false,
+    "detail": "run_command hit an error",
+    "reasoning": "tests/parser.test.mjs failed: expected 'feat/dock', got 'feat'. checking the branch regex.",
+    "tool": "run_command",
+    "isPreview": false,
+    "reaction": null,
+    "idleSeconds": 0,
+    "stats": {
+      "affection": 76,
+      "energy": 71,
+      "xp": 195,
+      "level": 7,
+      "nextLevelXp": 439,
+      "pats": 15,
+      "snacks": 6,
+      "tasksCompleted": 12,
+      "toolsObserved": 154,
+      "errorsSurvived": 4,
+      "streak": 0
+    },
+    "work": [],
+    "turnDots": [{ "error": false }, { "error": true }],
+    "babies": {},
+    "log": []
+  },
+  "diary": {
+    "date": "2026-12-24",
+    "availableDates": ["2026-12-24", "2026-12-23", "2026-12-22"],
+    "markdown": "# 2026-12-24\n\nsettled in for 19 edits and 11 terminal runs today. muka left the most tiny footprints across `overlay/shimeji.ts`, `overlay/main.mjs`, `server/diary.mjs`, `overlay/menu-model.ts`, and `ui/styles.css`. we bumped into 2 snags along the way, though our best clean run hit 14 steps. wrapped up 5 tasks and left the desk ready for tomorrow.\n"
+  },
+  "turn": {
+    "conv": "c1",
+    "steps": [
+      { "ts": 1766558410000, "state": "thinking", "tool": "invoke", "reason": "starting turn: \"tighten git branch regex\"", "work": null },
+      { "ts": 1766558440000, "state": "reading", "tool": "read_file", "reason": "reading overlay/git-watch.mjs", "work": null },
+      {
+        "ts": 1766558495000,
+        "state": "coding",
+        "tool": "edit_file",
+        "reason": "updating parseBranch to preserve slash-delimited branch names.",
+        "work": {
+          "id": "w1",
+          "kind": "edit",
+          "file": "server/parser.ts",
+          "added": 3,
+          "removed": 1,
+          "diff": [
+            { "op": "-", "text": "  const m = /from (\\w+) to (\\w+)/.exec(line);" },
+            { "op": "+", "text": "  const m = /from (\\S+) to (\\S+)/.exec(line);" }
+          ]
+        }
+      }
+    ]
+  }
+}
+

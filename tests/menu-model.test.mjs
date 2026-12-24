@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { buildMenuModel, nextFocusIndex } from '../overlay/menu-model.ts';
+
+function sampleState(overrides = {}) {
+  return {
+    level: 5,
+    outfit: { head: 'beanie', neck: 'scarf', muka: null },
+    renderer: 'svg',
+    webglUnavailable: false,
+    voice: true,
+    roam: true,
+    bubble: true,
+    nudges: true,
+    focus: false,
+    dock: true,
+    stream: false,
+    streamBg: 'transparent',
+    autostart: true,
+    ...overrides,
+  };
+}
+
+test('buildMenuModel produces care, closet, and settings tabs with lowercase labels and row limits', () => {
+  const model = buildMenuModel(sampleState());
+  assert.deepEqual(Object.keys(model), ['care', 'closet', 'settings']);
+
+  assert.ok(model.care.length <= 9, `care has ${model.care.length} items`);
+  assert.ok(model.closet.length <= 9, `closet has ${model.closet.length} items`);
+
+  const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss']);
+  const settingsControls = model.settings.filter((i) => !footerIds.has(i.id));
+  const settingsFooter = model.settings.filter((i) => footerIds.has(i.id));
+  assert.equal(settingsControls.length, 9);
+  assert.deepEqual(
+    settingsFooter.map((i) => i.id),
+    ['calibrate', 'drop-floor', 'dismiss']
+  );
+
+  for (const items of Object.values(model)) {
+    for (const item of items) {
+      assert.equal(item.label, item.label.toLowerCase(), `label "${item.label}" must be lowercase`);
+      if (item.kind === 'segmented') {
+        for (const opt of item.options) {
+          assert.equal(opt.label, opt.label.toLowerCase(), `option "${opt.label}" must be lowercase`);
+        }
+      }
+    }
+  }
+});
+
+test('buildMenuModel reflects wardrobe locks, equipped state, stream control, and autostart toggle', () => {
+  const lv3 = buildMenuModel(sampleState({ level: 3, outfit: { head: null, neck: null, muka: null } }));
+  const starPin = lv3.closet.find((i) => i.id === 'star-pin');
+  const catEars = lv3.closet.find((i) => i.id === 'cat-ears');
+  assert.equal(starPin?.locked, true);
+  assert.equal(starPin?.hint, 'lv 10');
+  assert.equal(catEars?.locked, false);
+
+  const lv5 = buildMenuModel(sampleState({ level: 5, outfit: { head: 'beanie', neck: null, muka: null } }));
+  const beanie = lv5.closet.find((i) => i.id === 'beanie');
+  assert.equal(beanie?.equipped, true);
+
+  const streamOff = lv5.settings.find((i) => i.id === 'stream');
+  assert.equal(streamOff?.kind, 'segmented');
+  assert.equal(streamOff?.value, 'off');
+  assert.deepEqual(
+    streamOff?.options.map((o) => o.label),
+    ['off', 'clear', 'green', 'dark']
+  );
+
+  const lv5Green = buildMenuModel(sampleState({ stream: true, streamBg: 'chroma', autostart: false }));
+  const streamGreen = lv5Green.settings.find((i) => i.id === 'stream');
+  assert.equal(streamGreen?.value, 'green');
+
+  const auto = lv5Green.settings.find((i) => i.label === 'launch with antigravity');
+  assert.equal(auto?.kind, 'toggle');
+  assert.equal(auto?.on, false);
+});
+
+test('nextFocusIndex skips locked swatches and wraps Home/End cleanly', () => {
+  const items = [
+    { kind: 'swatch', id: 'a', label: 'a', icon: '', equipped: false, locked: false, hint: '' },
+    { kind: 'swatch', id: 'b', label: 'b', icon: '', equipped: false, locked: true, hint: 'lv 5' },
+    { kind: 'swatch', id: 'c', label: 'c', icon: '', equipped: false, locked: false, hint: '' },
+    { kind: 'swatch', id: 'd', label: 'd', icon: '', equipped: false, locked: true, hint: 'lv 10' },
+  ];
+
+  assert.equal(nextFocusIndex(items, 0, 'ArrowDown'), 2);
+  assert.equal(nextFocusIndex(items, 2, 'ArrowDown'), 0);
+  assert.equal(nextFocusIndex(items, 0, 'ArrowUp'), 2);
+  assert.equal(nextFocusIndex(items, 2, 'Home'), 0);
+  assert.equal(nextFocusIndex(items, 0, 'End'), 2);
+});
+

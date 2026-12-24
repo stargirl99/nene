@@ -1,0 +1,415 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { appendEvent, EVENTS_FILE, EVENTS_PREV_FILE } from '../server/events.mjs';
+import { classifyTool, reduce } from '../server/reducer.mjs';
+import { createDefaultState, loadSnapshot } from '../server/state.mjs';
+
+test('tool_pre edit_file transitions to coding', () => {
+  const s0 = createDefaultState(1000);
+  const s1 = reduce(s0, {
+    v: 1,
+    ts: 2000,
+    kind: 'tool_pre',
+    conv: 'c1',
+    tool: 'edit_file',
+    args: { Path: 'src/app.ts' },
+  });
+  assert.equal(s1.liveState, 'coding');
+  assert.equal(s1.activeConv, 'c1');
+  assert.equal(s1.stats.toolsObserved, 1);
+  assert.equal(s1.stats.xp, 3);
+});
+
+test('tool_post with error transitions to error, increments errorsSurvived, resets streak', () => {
+  let s = createDefaultState(1000);
+  s.stats.streak = 4;
+  s = reduce(s, {
+    v: 1,
+    ts: 2000,
+    kind: 'tool_post',
+    conv: 'c1',
+    tool: 'run_command',
+    error: 'exit status 1',
+  });
+  assert.equal(s.liveState, 'error');
+  assert.equal(s.stats.errorsSurvived, 1);
+  assert.equal(s.stats.streak, 0);
+});
+
+test('stop NO_TOOL_CALL celebrates and grants task + xp', () => {
+  const s0 = createDefaultState(1000);
+  const s1 = reduce(s0, {
+    v: 1,
+    ts: 2000,
+    kind: 'stop',
+    conv: 'c1',
+    reason: 'NO_TOOL_CALL',
+  });
+  assert.equal(s1.liveState, 'celebrating');
+  assert.equal(s1.stats.tasksCompleted, 1);
+  assert.equal(s1.stats.streak, 1);
+  assert.equal(s1.stats.xp, 10);
+});
+
+test('stop USER_CANCELED returns to idle', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 1500, kind: 'tool_pre', conv: 'c1', tool: 'edit_file', args: {} });
+  s = reduce(s, { v: 1, ts: 2000, kind: 'stop', conv: 'c1', reason: 'USER_CANCELED' });
+  assert.equal(s.liveState, 'idle');
+});
+
+test('care feed espresso boosts energy +30 and affection +5', () => {
+  const s0 = createDefaultState(1000);
+  s0.stats.energy = 50;
+  s0.stats.affection = 60;
+  const s1 = reduce(s0, {
+    v: 1,
+    ts: 2000,
+    kind: 'care',
+    conv: '',
+    care: { action: 'feed', snack: 'espresso' },
+  });
+  assert.equal(s1.stats.energy, 80);
+  assert.equal(s1.stats.affection, 65);
+  assert.equal(s1.stats.snacks, 1);
+  assert.equal(s1.reaction?.kind, 'snack');
+});
+
+test('care pet_muka boosts affection +6', () => {
+  const s0 = createDefaultState(1000);
+  s0.stats.affection = 70;
+  const s1 = reduce(s0, {
+    v: 1,
+    ts: 2000,
+    kind: 'care',
+    conv: '',
+    care: { action: 'pet_muka' },
+  });
+  assert.equal(s1.stats.affection, 76);
+  assert.equal(s1.stats.pats, 1);
+  assert.equal(s1.reaction?.kind, 'muka');
+});
+
+test('care preview coding sets previewState', () => {
+  const s0 = createDefaultState(1000);
+  const s1 = reduce(s0, {
+    v: 1,
+    ts: 2000,
+    kind: 'care',
+    conv: '',
+    care: { action: 'preview', state: 'coding' },
+  });
+  assert.equal(s1.previewState, 'coding');
+});
+
+test('follows most recent conversation after 20s idle', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 10000, kind: 'tool_pre', conv: 'c1', tool: 'read_file', args: {} });
+  assert.equal(s.activeConv, 'c1');
+  assert.equal(s.liveState, 'reading');
+
+  // 5s later: c2 should not steal liveState, but stats still count
+  s = reduce(s, { v: 1, ts: 15000, kind: 'tool_pre', conv: 'c2', tool: 'edit_file', args: {} });
+  assert.equal(s.activeConv, 'c1');
+  assert.equal(s.liveState, 'reading');
+  assert.equal(s.stats.toolsObserved, 2);
+
+  // 21s after c1 last spoke (31000): c2 becomes activeConv
+  s = reduce(s, { v: 1, ts: 31000, kind: 'tool_pre', conv: 'c2', tool: 'edit_file', args: {} });
+  assert.equal(s.activeConv, 'c2');
+  assert.equal(s.liveState, 'coding');
+});
+
+test('subagent conversation does not steal focus', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, {
+    v: 1,
+    ts: 10000,
+    kind: 'tool_pre',
+    conv: 'c1',
+    tool: 'invoke_subagent',
+    args: { Role: 'Researcher' },
+  });
+  assert.equal(s.activeConv, 'c1');
+  assert.equal(s.liveState, 'delegating');
+
+  s = reduce(s, {
+    v: 1,
+    ts: 12000,
+    kind: 'tool_pre',
+    conv: 'c9',
+    tool: 'edit_file',
+    args: { Path: 'a.ts' },
+  });
+  assert.equal(s.activeConv, 'c1');
+  assert.equal(s.children.c9, 'c1');
+  assert.equal(s.liveState, 'delegating');
+  assert.equal(s.stats.toolsObserved, 2);
+});
+
+test('reduce is pure and does not mutate input state', () => {
+  const s0 = createDefaultState(1000);
+  const copy = structuredClone(s0);
+  const s1 = reduce(s0, {
+    v: 1,
+    ts: 2000,
+    kind: 'tool_pre',
+    conv: 'c1',
+    tool: 'edit_file',
+    args: { Path: 'x.ts' },
+  });
+  assert.deepEqual(s0, copy);
+  assert.notEqual(s1, s0);
+});
+
+test('classifyTool is exported from reducer', () => {
+  const res = classifyTool('run_command', { CommandLine: 'npm test' });
+  assert.equal(res.state, 'running');
+});
+
+test('loadSnapshot replays events.jsonl and survives rotation', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-snap-'));
+  try {
+    appendEvent(dir, { v: 1, ts: 1000, kind: 'tool_pre', conv: 'c1', tool: 'read_file', args: {} });
+    const first = loadSnapshot(dir);
+    assert.equal(first.state.liveState, 'reading');
+    assert.ok(first.cursor > 0);
+
+    // Simulate rotation: move current file to events.1.jsonl, append one more event to it, then start fresh events.jsonl
+    const curPath = path.join(dir, EVENTS_FILE);
+    const prevPath = path.join(dir, EVENTS_PREV_FILE);
+    fs.renameSync(curPath, prevPath);
+    fs.appendFileSync(
+      prevPath,
+      JSON.stringify({ v: 1, ts: 2000, kind: 'tool_pre', conv: 'c1', tool: 'edit_file', args: {} }) + '\n',
+      'utf8'
+    );
+    appendEvent(dir, { v: 1, ts: 3000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' });
+
+    const second = loadSnapshot(dir);
+    assert.equal(second.state.liveState, 'celebrating');
+    assert.equal(second.state.stats.toolsObserved, 2);
+    assert.equal(second.state.stats.tasksCompleted, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('work buffer keeps last 5 per conversation', () => {
+  let s = createDefaultState(1000);
+  for (let i = 1; i <= 7; i++) {
+    s = reduce(s, {
+      v: 1,
+      ts: 1000 + i * 100,
+      kind: 'tool_pre',
+      conv: 'c1',
+      tool: 'edit_file',
+      args: { Path: `src/f${i}.ts`, Target: 'a', Replacement: `b${i}` },
+    });
+  }
+  s = reduce(s, {
+    v: 1,
+    ts: 9000,
+    kind: 'tool_pre',
+    conv: 'c2',
+    tool: 'run_command',
+    args: { CommandLine: 'npm test' },
+  });
+  assert.equal(s.work.c1.length, 5);
+  assert.equal(s.work.c1[0].file, 'src/f7.ts');
+  assert.equal(s.work.c1[4].file, 'src/f3.ts');
+  assert.equal(s.work.c2.length, 1);
+  assert.equal(s.work.c2[0].kind, 'command');
+});
+
+test('reducer redacts secrets in command detail, prompt, error, and note', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, {
+    v: 1,
+    ts: 1100,
+    kind: 'invoke',
+    conv: 'c1',
+    inv: 0,
+    prompt: 'use API_KEY=mysecret99 to test',
+  });
+  assert.ok(!s.liveReasoning.includes('mysecret99'));
+
+  s = reduce(s, {
+    v: 1,
+    ts: 1200,
+    kind: 'tool_pre',
+    conv: 'c1',
+    tool: 'run_command',
+    args: { CommandLine: 'API_KEY=cmdsecret123 node x.js' },
+  });
+  assert.ok(!s.liveDetail.includes('cmdsecret123'));
+  assert.ok(!s.liveReasoning.includes('cmdsecret123'));
+  assert.ok(!s.log[0].detail.includes('cmdsecret123'));
+
+  s = reduce(s, {
+    v: 1,
+    ts: 1300,
+    kind: 'tool_post',
+    conv: 'c1',
+    tool: 'run_command',
+    error: 'failed with token=errsecret456',
+  });
+  assert.ok(!s.liveReasoning.includes('errsecret456'));
+});
+
+test('work buffer LRU eviction preserves active root conversation and skips children', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, {
+    v: 1,
+    ts: 1000,
+    kind: 'tool_pre',
+    conv: 'root',
+    tool: 'edit_file',
+    args: { Path: 'src/root.ts', Target: 'a', Replacement: 'b' },
+  });
+  // Spawn 15 unrelated side convs over time, keeping root active via recent edits
+  for (let i = 1; i <= 15; i++) {
+    s = reduce(s, {
+      v: 1,
+      ts: 1000 + i * 500,
+      kind: 'tool_pre',
+      conv: `side${i}`,
+      tool: 'edit_file',
+      args: { Path: `src/s${i}.ts`, Target: 'a', Replacement: 'b' },
+    });
+  }
+  assert.ok(Array.isArray(s.work.root) && s.work.root.length === 1, 'active root work must not be evicted');
+
+  // Child conv work must not populate work map
+  s = reduce(s, {
+    v: 1,
+    ts: 12000,
+    kind: 'tool_pre',
+    conv: 'root',
+    tool: 'invoke_subagent',
+    args: { Role: 'Helper' },
+  });
+  s = reduce(s, {
+    v: 1,
+    ts: 13000,
+    kind: 'tool_pre',
+    conv: 'child1',
+    tool: 'edit_file',
+    args: { Path: 'src/c.ts', Target: 'a', Replacement: 'b' },
+  });
+  assert.equal(s.work.child1, undefined);
+});
+
+test('care resets lastDecayAt so feeding is not immediately eroded by passive decay', () => {
+  const s0 = createDefaultState(1000);
+  s0.stats.energy = 50;
+  s0.stats.lastDecayAt = 1000;
+  const feedTime = 1000 + 60 * 60 * 1000; // 1 hour later
+  const s1 = reduce(s0, {
+    v: 1,
+    ts: feedTime,
+    kind: 'care',
+    conv: '',
+    care: { action: 'feed', snack: 'espresso' },
+  });
+  assert.equal(s1.stats.lastDecayAt, feedTime);
+});
+
+test('turnDots tracks per-turn tool steps and marks error dots', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 1100, kind: 'invoke', conv: 'c1', inv: 0 });
+  s = reduce(s, { v: 1, ts: 1200, kind: 'tool_pre', conv: 'c1', tool: 'read_file', args: {} });
+  s = reduce(s, { v: 1, ts: 1300, kind: 'tool_pre', conv: 'c1', tool: 'run_command', args: {} });
+  s = reduce(s, { v: 1, ts: 1400, kind: 'tool_post', conv: 'c1', tool: 'run_command', error: 'fail' });
+  assert.deepEqual(s.turnDots, [{ error: false }, { error: true }]);
+
+  // New turn resets turnDots
+  s = reduce(s, { v: 1, ts: 2000, kind: 'invoke', conv: 'c1', inv: 0 });
+  assert.deepEqual(s.turnDots, []);
+});
+
+test('pendingRunCmdAt survives overlapping non-command tools and corrupt turnDots are sanitized', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 2000, kind: 'tool_pre', conv: 'c1', tool: 'run_command', args: { CommandLine: 'npm test' } });
+  assert.equal(s.pendingRunCmdAt, 2000);
+  // Overlapping read_file should not erase the in-flight run_command timestamp
+  s = reduce(s, { v: 1, ts: 2500, kind: 'tool_pre', conv: 'c1', tool: 'read_file', args: { Path: 'a.ts' } });
+  s = reduce(s, { v: 1, ts: 2600, kind: 'tool_post', conv: 'c1', tool: 'read_file' });
+  assert.equal(s.pendingRunCmdAt, 2000);
+  // run_command tool_post clears it
+  s = reduce(s, { v: 1, ts: 3000, kind: 'tool_post', conv: 'c1', tool: 'run_command' });
+  assert.equal(s.pendingRunCmdAt, 0);
+
+  // Corrupt turnDots in pet-state.json must be sanitized on load
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-dots-'));
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'pet-state.json'),
+      JSON.stringify({ cursor: 0, state: { turnDots: [null, { error: true }, 'bad'] } }),
+      'utf8'
+    );
+    const loaded = loadSnapshot(dir);
+    assert.deepEqual(loaded.state.turnDots, [{ error: true }]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('babies link, track child events, fallback return via baby_returning, and expire after 20 min', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 2000, kind: 'invoke', conv: 'parent-1', inv: 0, prompt: 'run review' });
+  s = reduce(s, {
+    v: 1,
+    ts: 2100,
+    kind: 'care',
+    care: { action: 'baby_link', childId: 'child-1', label: 'Code Reviewer', parent: 'parent-1' },
+  });
+  assert.equal(s.babies['child-1'].phase, 'hatch');
+  assert.equal(s.babies['child-1'].label, 'Code Reviewer');
+
+  // If child hooks fire, they update baby state without stealing activeConv
+  s = reduce(s, { v: 1, ts: 2500, kind: 'tool_pre', conv: 'child-1', tool: 'read_file', args: { Path: 'a.ts' } });
+  assert.equal(s.activeConv, 'parent-1');
+  assert.equal(s.babies['child-1'].state, 'reading');
+
+  // Child stop moves baby to returning
+  s = reduce(s, { v: 1, ts: 3000, kind: 'stop', conv: 'child-1', reason: 'NO_TOOL_CALL' });
+  assert.equal(s.babies['child-1'].phase, 'returning');
+
+  // Fallback return via baby_returning (when no child hooks fired)
+  s = reduce(s, {
+    v: 1,
+    ts: 4000,
+    kind: 'care',
+    care: { action: 'baby_link', childId: 'child-2', label: 'Researcher', parent: 'parent-1' },
+  });
+  s = reduce(s, { v: 1, ts: 5000, kind: 'care', care: { action: 'baby_returning', childId: 'child-2' } });
+  assert.equal(s.babies['child-2'].phase, 'returning');
+  s = reduce(s, { v: 1, ts: 6000, kind: 'care', care: { action: 'baby_home', childId: 'child-2' } });
+  assert.equal(s.babies['child-2'], undefined, 'baby_home prunes finished baby from persisted map');
+});
+
+test('child tool_post error updates baby state without mutating root error stats or liveState', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 2000, kind: 'invoke', conv: 'parent-1', inv: 0 });
+  s = reduce(s, {
+    v: 1,
+    ts: 2100,
+    kind: 'care',
+    care: { action: 'baby_link', childId: 'child-err', label: 'Runner', parent: 'parent-1' },
+  });
+  const beforeErrors = s.stats.errorsSurvived;
+  const beforeLive = s.liveState;
+  s = reduce(s, { v: 1, ts: 2200, kind: 'tool_pre', conv: 'child-err', tool: 'run_command', args: {} });
+  s = reduce(s, { v: 1, ts: 2300, kind: 'tool_post', conv: 'child-err', tool: 'run_command', error: 'boom' });
+  assert.equal(s.babies['child-err'].state, 'error');
+  assert.equal(s.liveState, beforeLive, 'child errors must not overwrite root liveState');
+  assert.equal(s.stats.errorsSurvived, beforeErrors, 'child errors must not mutate root errorsSurvived');
+});
+
+
+
+

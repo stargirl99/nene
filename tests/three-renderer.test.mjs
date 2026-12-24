@@ -1,0 +1,250 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { ThreeRenderer } from '../overlay/render/three-renderer.ts';
+
+function makeFakeHost() {
+  const listeners = new Map();
+  const canvas = {
+    className: '',
+    style: {},
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+    dispatch(type, evt) {
+      listeners.get(type)?.(evt);
+    },
+  };
+  const host = {
+    innerHTML: '',
+    style: {},
+    children: [],
+    append(node) {
+      this.children.push(node);
+    },
+    ownerDocument: {
+      createElement() {
+        return canvas;
+      },
+    },
+  };
+  return { host, canvas };
+}
+
+function makeFakeSceneFactory() {
+  let renderCalls = 0;
+  let disposed = false;
+  const createSceneFn = (_canvas, size) => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.OrthographicCamera(0, size.w, 0, -size.h, -1000, 1000);
+    camera.position.set(0, 0, 500);
+    camera.lookAt(0, 0, 0);
+    return {
+      renderer: {},
+      scene,
+      camera,
+      resize(w, h) {
+        camera.right = w;
+        camera.bottom = -h;
+        camera.updateProjectionMatrix();
+      },
+      render() {
+        renderCalls++;
+      },
+      dispose() {
+        disposed = true;
+      },
+    };
+  };
+  return {
+    createSceneFn,
+    getRenderCalls: () => renderCalls,
+    isDisposed: () => disposed,
+  };
+}
+
+function makeFrame(x = 400, y = 600) {
+  return {
+    pos: { x, y },
+    facing: 1,
+    pose: 'stand',
+    poseT: 0,
+    expr: 'default',
+    prop: null,
+    rotation: 0,
+    bubbleAnchor: { x, y: y - 132 },
+    muka: {
+      points: Array.from({ length: 7 }, (_, i) => ({ x: x + 90 + i * 11, y: y - 4 })),
+      mode: 'follow',
+      facing: 1,
+    },
+    behavior: 'sip',
+  };
+}
+
+function makeSnap(overrides = {}) {
+  return {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'chilling',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+    ...overrides,
+  };
+}
+
+test('falls back on webglcontextlost and on WebGL initialization error', () => {
+  const { host, canvas } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const reasons = [];
+
+  const r = new ThreeRenderer({
+    createSceneFn: fake.createSceneFn,
+    onFallback: (reason) => reasons.push(reason),
+  });
+  r.mount(host);
+  r.resize(800, 600);
+
+  let prevented = false;
+  canvas.dispatch('webglcontextlost', {
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.deepEqual(reasons, ['webglcontextlost']);
+  r.destroy();
+
+  const { host: host2 } = makeFakeHost();
+  const errReasons = [];
+  const r2 = new ThreeRenderer({
+    createSceneFn: () => {
+      throw new Error('no webgl');
+    },
+    onFallback: (reason) => errReasons.push(reason),
+  });
+  r2.mount(host2);
+  assert.equal(errReasons.length, 1);
+  assert.match(errReasons[0], /no webgl/);
+  r2.destroy();
+});
+
+test('hit-test maps capsule hit to nene, sphere hit to muka, and empty space to null', () => {
+  const { host } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const r = new ThreeRenderer({ createSceneFn: fake.createSceneFn });
+  r.mount(host);
+  r.resize(1280, 800);
+  r.setVisible(true);
+
+  const frame = makeFrame(500, 650);
+  r.draw(frame, makeSnap(), 1 / 30);
+
+  // Center of Nene's body (feet at 650, torso around y=584)
+  assert.equal(r.hitTest({ x: 500, y: 584 }), 'nene');
+  // Muka's head at (590, 646)
+  assert.equal(r.hitTest({ x: 590, y: 646 }), 'muka');
+  // Empty corner far away
+  assert.equal(r.hitTest({ x: 40, y: 40 }), null);
+
+  r.destroy();
+  assert.equal(fake.isDisposed(), true);
+});
+
+test('governor renders 0 frames when hidden and throttles idle vs active fps', () => {
+  const { host } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const r = new ThreeRenderer({ createSceneFn: fake.createSceneFn });
+  r.mount(host);
+  r.resize(1280, 800);
+
+  // Hidden: 0 frames rendered
+  r.setVisible(false);
+  for (let i = 0; i < 60; i++) {
+    r.draw(makeFrame(), makeSnap({ lockedIn: true }), 1 / 60);
+  }
+  assert.equal(fake.getRenderCalls(), 0);
+
+  // Visible + idle (~12 fps over 1s -> ~12-13 renders)
+  r.setVisible(true);
+  for (let i = 0; i < 60; i++) {
+    r.draw(makeFrame(), makeSnap({ lockedIn: false }), 1 / 60);
+  }
+  const idleRenders = fake.getRenderCalls();
+  assert.ok(idleRenders >= 10 && idleRenders <= 15, `expected ~12 idle renders, got ${idleRenders}`);
+
+  // Active (~30 fps over 1s -> ~30 additional renders)
+  for (let i = 0; i < 60; i++) {
+    r.draw(makeFrame(), makeSnap({ lockedIn: true }), 1 / 60);
+  }
+  const activeRenders = fake.getRenderCalls() - idleRenders;
+  assert.ok(activeRenders >= 26 && activeRenders <= 34, `expected ~30 active renders, got ${activeRenders}`);
+
+  r.destroy();
+});
+
+test('hitTest ignores ghost Muka spheres before points exist and hits Nene during climb/hang/peek/sit', () => {
+  const { host } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const r = new ThreeRenderer({ createSceneFn: fake.createSceneFn });
+  r.mount(host);
+  r.resize(1280, 800);
+  r.setVisible(true);
+
+  // Before any draw with valid points, (0, 0) must NOT falsely hit 'muka'
+  assert.equal(r.hitTest({ x: 0, y: 0 }), null);
+
+  // Climb on left wall
+  const climbFrame = {
+    ...makeFrame(61, 400),
+    pose: 'climb',
+    rotation: 90,
+    facing: -1,
+    muka: { points: [], mode: 'follow', facing: -1 },
+  };
+  r.draw(climbFrame, makeSnap(), 1 / 30);
+  assert.equal(r.hitTest({ x: 66, y: 400 }), 'nene');
+  assert.equal(r.hitTest({ x: 0, y: 0 }), null);
+
+  // Hang on ceiling
+  const hangFrame = { ...makeFrame(500, 32), pose: 'hang' };
+  r.draw(hangFrame, makeSnap(), 1 / 30);
+  assert.equal(r.hitTest({ x: 500, y: 90 }), 'nene');
+
+  // Sit on floor
+  const sitFrame = { ...makeFrame(500, 650), pose: 'sit' };
+  r.draw(sitFrame, makeSnap(), 1 / 30);
+  assert.equal(r.hitTest({ x: 500, y: 590 }), 'nene');
+
+  r.destroy();
+});
+
+test('flustered pose renders at 30fps and hidden draw does not advance rig', () => {
+  const { host } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const r = new ThreeRenderer({ createSceneFn: fake.createSceneFn });
+  r.mount(host);
+  r.resize(1280, 800);
+  r.setVisible(false);
+
+  // Hidden draw must exit before updating Muka points or rendering
+  r.draw(makeFrame(500, 650), makeSnap({ state: 'error' }), 1 / 60);
+  assert.equal(fake.getRenderCalls(), 0);
+  assert.equal(r.hitTest({ x: 590, y: 646 }), null);
+
+  // Flustered (error state, lockedIn: false) must render at 30 fps
+  r.setVisible(true);
+  const flustFrame = { ...makeFrame(500, 650), pose: 'flustered', expr: 'error' };
+  for (let i = 0; i < 60; i++) {
+    r.draw(flustFrame, makeSnap({ state: 'error', lockedIn: false }), 1 / 60);
+  }
+  assert.ok(fake.getRenderCalls() >= 26, `expected >= 26 renders for flustered 30fps, got ${fake.getRenderCalls()}`);
+  r.destroy();
+});
+

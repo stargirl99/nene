@@ -1,0 +1,170 @@
+export type Vec = { x: number; y: number };
+
+export type SurfaceKind = 'floor' | 'wall-left' | 'wall-right' | 'ceiling' | 'ledge';
+
+export type Surface = {
+  id: string;
+  kind: SurfaceKind;
+  a: Vec;
+  b: Vec;
+  label?: string;
+};
+
+export type BodyMode = 'ground' | 'wall' | 'ceiling' | 'air' | 'held';
+
+export type Body = {
+  pos: Vec;
+  vel: Vec;
+  mode: BodyMode;
+  surfaceId: string | null;
+  facing: 1 | -1;
+};
+
+export type PoseId =
+  | 'stand'
+  | 'walk'
+  | 'run'
+  | 'climb'
+  | 'hang'
+  | 'peek'
+  | 'sit'
+  | 'sit-ledge'
+  | 'fall'
+  | 'held'
+  | 'land'
+  | 'sleep'
+  | 'cheer'
+  | 'flustered'
+  | 'type'
+  | 'read'
+  | 'think'
+  | 'inspect'
+  | 'terminal'
+  | 'sip'
+  | 'knock';
+
+export type ExprId = 'default' | 'blink' | 'happy' | 'error' | 'sleep' | 'focused' | 'surprised';
+
+export type PropId = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier' | 'blanket' | null;
+
+export type MukaMode = 'follow' | 'head' | 'beside' | 'curl' | 'scurry';
+
+export type MascotState =
+  | 'idle'
+  | 'thinking'
+  | 'reading'
+  | 'analyzing'
+  | 'coding'
+  | 'running'
+  | 'browsing'
+  | 'delegating'
+  | 'error'
+  | 'celebrating'
+  | 'sleeping';
+
+export type PetSnapshot = {
+  now: number;
+  state: MascotState;
+  lockedIn: boolean;
+  awaitingApproval?: boolean;
+  detail: string;
+  reasoning: string;
+  tool: string;
+  reaction: { kind: 'pet' | 'muka' | 'snack'; text: string; ts: number } | null;
+  stats: {
+    affection: number;
+    energy: number;
+    xp: number;
+    level: number;
+    nextLevelXp: number;
+  };
+  work?: Array<{
+    id: string;
+    kind: string;
+    file?: string;
+    command?: string;
+    added?: number;
+    removed?: number;
+    exitCode?: number;
+  }>;
+  turnDots?: Array<{ error?: boolean }>;
+  babies?: Record<
+    string,
+    {
+      label: string;
+      parent: string;
+      phase: string;
+      state: string;
+      spawnedAt: number;
+    }
+  >;
+};
+
+export type PhysInput = {
+  moveX: -1 | 0 | 1;
+  run: boolean;
+  climb: -1 | 0 | 1;
+  jump: boolean;
+  release: boolean;
+};
+
+export type ActorFrame = {
+  pos: Vec;
+  facing: 1 | -1;
+  pose: PoseId;
+  poseT: number;
+  expr: ExprId;
+  prop: PropId;
+  rotation: number;
+  bubbleAnchor: Vec;
+  muka: {
+    points: Vec[];
+    mode: MukaMode;
+    facing: 1 | -1;
+  };
+  behavior: string;
+};
+
+export type BrainCtx = {
+  now: number;
+  snap: PetSnapshot;
+  body: Body;
+  surfaces: Surface[];
+  bounds: { w: number; h: number };
+  cursor: Vec | null;
+  cursorMovedMs: number;
+  hoverMs: number;
+  anchor: Vec | null;
+  rng: () => number;
+};
+
+export type BehaviorTickResult = {
+  input: PhysInput;
+  pose: PoseId;
+  prop: PropId;
+  expr?: ExprId;
+  done: boolean;
+};
+
+export type Behavior = {
+  id: string;
+  cooldownMs: number;
+  score(c: BrainCtx): number;
+  start(c: BrainCtx): void;
+  tick(c: BrainCtx, dt: number): BehaviorTickResult;
+};
+
+export const ACTOR_BOX = {
+  width: 122,
+  height: 132,
+  halfW: 61,
+};
+
+export const IDLE_PHYS_INPUT: PhysInput = {
+  moveX: 0,
+  run: false,
+  climb: 0,
+  jump: false,
+  release: false,
+};
+

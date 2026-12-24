@@ -1,0 +1,79 @@
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const root = path.resolve(__dirname, '..');
+const pluginDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'muka-pet');
+
+const dirsToCopy = ['server', 'hooks', 'dist', 'assets'];
+const filesToCopy = ['plugin.json', 'mcp_config.json', 'hooks.json', 'README.md'];
+const overlayRuntimeExts = new Set(['.mjs', '.cjs', '.ps1']);
+
+fs.mkdirSync(pluginDir, { recursive: true });
+
+for (const dir of dirsToCopy) {
+  const src = path.join(root, dir);
+  const dst = path.join(pluginDir, dir);
+  if (fs.existsSync(src)) {
+    fs.cpSync(src, dst, { recursive: true, force: true });
+  }
+}
+
+for (const file of filesToCopy) {
+  const src = path.join(root, file);
+  const dst = path.join(pluginDir, file);
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, dst);
+  }
+}
+
+// Copy overlay runtime scripts only (bundled HTML/JS/CSS already live in dist/).
+const overlaySrc = path.join(root, 'overlay');
+const overlayDst = path.join(pluginDir, 'overlay');
+fs.mkdirSync(overlayDst, { recursive: true });
+for (const entry of fs.readdirSync(overlaySrc, { withFileTypes: true })) {
+  if (!entry.isFile()) continue;
+  if (!overlayRuntimeExts.has(path.extname(entry.name).toLowerCase())) continue;
+  fs.copyFileSync(path.join(overlaySrc, entry.name), path.join(overlayDst, entry.name));
+}
+
+// Point launcher.json at this repo's Electron binary so autostart works without copying Electron.
+const req = createRequire(import.meta.url);
+let electronPath = '';
+try {
+  const resolved = req('electron');
+  if (typeof resolved === 'string' && fs.existsSync(resolved)) {
+    electronPath = resolved;
+  }
+} catch {
+  // handled below
+}
+
+const launcherPath = path.join(pluginDir, 'launcher.json');
+if (electronPath) {
+  fs.writeFileSync(
+    launcherPath,
+    JSON.stringify(
+      {
+        electronPath,
+        mainPath: path.join(overlayDst, 'main.mjs'),
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+} else {
+  console.warn('Warning: could not resolve electron binary; skipping launcher.json (autostart will report missing-electron).');
+  try {
+    fs.unlinkSync(launcherPath);
+  } catch {
+    // ignore
+  }
+}
+
+console.log(`Installed plugin bundle to ${pluginDir}`);

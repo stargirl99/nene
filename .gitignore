@@ -1,0 +1,13 @@
+node_modules/
+dist/
+backups/
+.superpowers/
+docs/spikes/
+docs/superpowers/
+docs/screens/
+launcher.json
+.env
+.env.*
+*.log
+*.pid
+*.tmp

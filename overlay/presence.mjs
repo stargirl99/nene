@@ -1,0 +1,72 @@
+export function nextPresence(input) {
+  const {
+    agFound = false,
+    agMinimized = false,
+    agFocused = false,
+    overlayFocused = false,
+    userHidden = false,
+    dockEnabled = true,
+  } = input || {};
+
+  if (userHidden) return 'hidden';
+  if (agFound && !agMinimized && (agFocused || overlayFocused)) return 'stage';
+  if (dockEnabled) return 'dock';
+  return 'hidden';
+}
+
+export function createPresenceDebouncer(ms = 250) {
+  let committed = null;
+  let pending = null;
+  let pendingSince = 0;
+
+  function evaluate(next, now = Date.now()) {
+    if (committed === null) {
+      committed = next;
+      pending = null;
+      return committed;
+    }
+
+    if (next === committed) {
+      pending = null;
+      return null;
+    }
+
+    if (pending !== next) {
+      pending = next;
+      pendingSince = now;
+      return null;
+    }
+
+    if (now - pendingSince >= ms) {
+      committed = next;
+      pending = null;
+      return committed;
+    }
+
+    return null;
+  }
+
+  evaluate.reset = (value) => {
+    committed = value;
+    pending = null;
+    pendingSince = 0;
+  };
+
+  return evaluate;
+}
+
+const MISSING_AG_GRACE_MS = 20_000;
+const COLD_BOOT_GRACE_MS = 90_000;
+
+export function shouldQuitForMissingAg({
+  startedAt,
+  agFound = false,
+  missingSince = null,
+  now,
+}) {
+  if (agFound) return false;
+  if (typeof missingSince === 'number' && Number.isFinite(missingSince)) {
+    return now - missingSince >= MISSING_AG_GRACE_MS;
+  }
+  return now - startedAt >= COLD_BOOT_GRACE_MS;
+}

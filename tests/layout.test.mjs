@@ -1,0 +1,234 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createBrain } from '../overlay/actor/brain.ts';
+import {
+  chooseAnchor,
+  createLayoutMemory,
+  namedToSurfaces,
+  resolveEffectiveLayout,
+} from '../overlay/actor/layout.ts';
+import { physicsStep } from '../overlay/actor/physics.ts';
+import { mulberry32 } from '../overlay/actor/rng.ts';
+import { windowSurfaces } from '../overlay/actor/surfaces.ts';
+
+const sampleNamed = {
+  chatInput: { x: 1400, y: 910, width: 490, height: 42 },
+  sidePane: { x: 1386, y: 35, width: 534, height: 975 },
+  terminal: { x: 416, y: 730, width: 960, height: 280 },
+  editorTabs: [
+    { label: 'package.json', rect: { x: 416, y: 35, width: 136, height: 30 } },
+    { label: 'Diff: animator.ts (Resolved) (animator.ts), preview', rect: { x: 552, y: 35, width: 210, height: 30 } },
+  ],
+  approval: false,
+};
+
+test('namedToSurfaces adds ledges for chatInput, terminal, editorTabs and wall for sidePane', () => {
+  const base = windowSurfaces(1920, 1032);
+  const all = namedToSurfaces(sampleNamed, base);
+
+  const ids = all.map((s) => s.id);
+  assert.ok(ids.includes('ledge:chatInput'));
+  assert.ok(ids.includes('ledge:terminal'));
+  assert.ok(ids.includes('ledge:tab:package.json'));
+  assert.ok(ids.includes('wall:sidePane'));
+
+  // Outer window wall-right remains first wall-right so physics window bounds stay intact
+  const firstRight = all.find((s) => s.kind === 'wall-right');
+  assert.equal(firstRight.id, 'wall-right');
+});
+
+test('chooseAnchor picks contextual anchor for running, coding, post-stop idle, and thinking', () => {
+  // running -> top of terminal at 70% width
+  const runAnchor = chooseAnchor('running', sampleNamed, null);
+  assert.deepEqual(runAnchor, { x: 416 + 960 * 0.7, y: 730 });
+
+  // coding with lastWork.file -> matching editorTab basename
+  const codeAnchor = chooseAnchor('coding', sampleNamed, { file: 'overlay/render/three/animator.ts' });
+  assert.deepEqual(codeAnchor, { x: 552 + 105, y: 35 });
+
+  // idle within 60s of stop -> top of chatInput, right side
+  const idleRecent = chooseAnchor('idle', sampleNamed, null, { sinceStopMs: 12_000 });
+  assert.ok(idleRecent && idleRecent.y === 910 && idleRecent.x > 1400 + 350);
+
+  // idle after 60s -> null
+  assert.equal(chooseAnchor('idle', sampleNamed, null, { sinceStopMs: 90_000 }), null);
+
+  // thinking -> top-left of sidePane
+  const thinkAnchor = chooseAnchor('thinking', sampleNamed, null);
+  assert.ok(thinkAnchor && thinkAnchor.x >= 1386 && thinkAnchor.x < 1500 && thinkAnchor.y >= 35);
+
+  // reading / unknown -> null
+  assert.equal(chooseAnchor('reading', sampleNamed, null), null);
+});
+
+test('createLayoutMemory drops ledges missing for 2 consecutive scans and clears approval immediately', () => {
+  const mem = createLayoutMemory();
+
+  const s1 = mem({ ...sampleNamed, approval: true });
+  assert.ok(s1.terminal);
+  assert.equal(s1.approval, true);
+
+  // Missing for 1 scan -> terminal still retained, approval immediately false
+  const s2 = mem({ ...sampleNamed, terminal: undefined, approval: false });
+  assert.ok(s2.terminal, 'should retain region missing for only 1 scan');
+  assert.equal(s2.approval, false, 'approval must not linger when absent');
+
+  // Missing for 2 consecutive scans -> terminal dropped
+  const s3 = mem({ ...sampleNamed, terminal: undefined, approval: false });
+  assert.equal(s3.terminal, undefined, 'must drop region missing for 2 consecutive scans');
+});
+
+test('chooseAnchor matches calibrated editor fallback and avoids substring collisions like types.ts vs renderer-types.ts', () => {
+  const calibrated = {
+    editorTabs: [{ label: 'editor', rect: { x: 300, y: 36, width: 600, height: 30 } }],
+    approval: false,
+  };
+  const calAnchor = chooseAnchor('coding', calibrated, { file: 'overlay/shimeji.ts' });
+  assert.deepEqual(calAnchor, { x: 600, y: 36 });
+
+  const collisionTabs = {
+    editorTabs: [
+      { label: 'renderer-types.ts', rect: { x: 300, y: 36, width: 160, height: 30 } },
+      { label: 'types.ts', rect: { x: 460, y: 36, width: 130, height: 30 } },
+    ],
+    approval: false,
+  };
+  const exact = chooseAnchor('coding', collisionTabs, { file: 'overlay/actor/types.ts' });
+  assert.deepEqual(exact, { x: 460 + 65, y: 36 });
+});
+
+test('createLayoutMemory keeps duplicate tab filenames distinct and resets miss count on reappearance', () => {
+  const mem = createLayoutMemory();
+  const dupTabs = [
+    { label: 'progress.md', rect: { x: 400, y: 35, width: 150, height: 30 } },
+    { label: 'progress.md', rect: { x: 600, y: 35, width: 150, height: 30 } },
+  ];
+  const s1 = mem({ editorTabs: dupTabs, approval: false });
+  assert.equal(s1.editorTabs.length, 2);
+
+  // Miss 1 scan then reappear -> must still keep both
+  mem({ editorTabs: [], approval: false });
+  const s3 = mem({ editorTabs: dupTabs, approval: false });
+  assert.equal(s3.editorTabs.length, 2);
+});
+
+test('resolveEffectiveLayout falls back after 10s of visible silence and fills missing regions', () => {
+  const win = { x: 0, y: 0, width: 1000, height: 800 };
+  const calib = {
+    chatInput: { x: 0.7, y: 0.9, w: 0.25, h: 0.05 },
+    terminal: { x: 0.2, y: 0.7, w: 0.5, h: 0.25 },
+  };
+  // Only 3s since visible, no UIA yet -> null (give UIA time to scan)
+  assert.equal(
+    resolveEffectiveLayout({
+      uiaLayout: null,
+      calibratedLayout: calib,
+      win,
+      now: 13_000,
+      lastUiaMatchAt: 0,
+      firstVisibleAt: 10_000,
+    }),
+    null
+  );
+  // 11s since visible, still no UIA -> calibrated fallback engages
+  const fb = resolveEffectiveLayout({
+    uiaLayout: null,
+    calibratedLayout: calib,
+    win,
+    now: 21_000,
+    lastUiaMatchAt: 0,
+    firstVisibleAt: 10_000,
+  });
+  assert.ok(fb?.chatInput && fb?.terminal);
+
+  // Partial UIA match (only sidePane) after 11s -> merges calibrated terminal/chatInput
+  const merged = resolveEffectiveLayout({
+    uiaLayout: { sidePane: { x: 720, y: 32, width: 280, height: 740 }, editorTabs: [], approval: false },
+    calibratedLayout: calib,
+    win,
+    now: 21_000,
+    lastUiaMatchAt: 20_500,
+    firstVisibleAt: 10_000,
+  });
+  assert.ok(merged?.sidePane && merged?.chatInput && merged?.terminal);
+});
+
+test('physics allows climbing interior wall:sidePane and brain reaches high terminal ledge anchor', () => {
+  const base = windowSurfaces(1280, 800);
+  const named = {
+    chatInput: { x: 920, y: 710, width: 320, height: 40 },
+    sidePane: { x: 900, y: 32, width: 380, height: 744 },
+    terminal: { x: 200, y: 580, width: 680, height: 196 },
+    editorTabs: [],
+    approval: false,
+  };
+  const surfaces = namedToSurfaces(named, base);
+
+  // Can attach and climb interior wall:sidePane
+  const atSidePane = { pos: { x: 900, y: 776 }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
+  const climbed = physicsStep(atSidePane, surfaces, { moveX: 1, run: false, climb: 1, jump: false, release: false }, 1 / 120);
+  assert.equal(climbed.mode, 'wall');
+  assert.equal(climbed.surfaceId, 'wall:sidePane');
+
+  // Brain lock-in reaches elevated terminal ledge (y = 580) from floor (y = 776)
+  const rng = mulberry32(7);
+  const brain = createBrain(rng);
+  let body = { pos: { x: 750, y: 776 }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
+  const anchor = chooseAnchor('running', named, null);
+  const snap = {
+    now: 0,
+    state: 'running',
+    lockedIn: true,
+    detail: 'running tests',
+    reasoning: '',
+    tool: 'run_command',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+  for (let i = 0; i < 120 * 10; i++) {
+    brain.tick(
+      {
+        now: i * (1000 / 120),
+        snap,
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor,
+        rng,
+      },
+      1 / 120
+    );
+    body = brain.getBody();
+  }
+  assert.equal(body.mode, 'ground');
+  assert.equal(body.surfaceId, 'ledge:terminal', `expected to reach ledge:terminal, ended on ${body.surfaceId} at (${body.pos.x}, ${body.pos.y})`);
+
+  // Idle with post-stop chatInput anchor perches on chatInput ledge
+  const idleAnchor = chooseAnchor('idle', named, null, { sinceStopMs: 5000 });
+  const idleSnap = { ...snap, state: 'idle', lockedIn: false };
+  const brain2 = createBrain(mulberry32(9));
+  let body2 = { pos: { x: 950, y: 776 }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
+  for (let i = 0; i < 120 * 6; i++) {
+    brain2.tick(
+      {
+        now: i * (1000 / 120),
+        snap: idleSnap,
+        body: body2,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: idleAnchor,
+        rng,
+      },
+      1 / 120
+    );
+    body2 = brain2.getBody();
+  }
+  assert.equal(body2.surfaceId, 'ledge:chatInput', `expected idle post-stop perch on ledge:chatInput, got ${body2.surfaceId}`);
+});
+

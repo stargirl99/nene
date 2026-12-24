@@ -1,0 +1,1922 @@
+import {
+  createBabyActor,
+  stepBaby,
+  visibleBabies,
+  type BabyActor,
+} from './actor/babies.ts';
+import { createBrain } from './actor/brain.ts';
+import { flingVelocity, type DragSample } from './actor/fling.ts';
+import {
+  chooseAnchor,
+  hasAnyLayoutRegion,
+  namedToSurfaces,
+  resolveEffectiveLayout,
+  type NamedRects,
+} from './actor/layout.ts';
+import { mulberry32 } from './actor/rng.ts';
+import { windowSurfaces } from './actor/surfaces.ts';
+import {
+  ACTOR_BOX,
+  type ActorFrame,
+  type ExprId,
+  type MascotState,
+  type PetSnapshot,
+  type PoseId,
+  type Surface,
+  type Vec,
+} from './actor/types.ts';
+import { bubbleHead, STATE_LABELS } from './bubble-copy.ts';
+import {
+  createCalibrationUi,
+  layoutToNamed,
+  type CalibratedLayout,
+} from './calibrate.ts';
+import {
+  buildMenuModel,
+  MENU_TABS,
+  nextFocusIndex,
+  type MenuItem,
+  type MenuTab,
+} from './menu-model.ts';
+import { SvgRenderer } from './render/svg-renderer.ts';
+import { ThreeRenderer } from './render/three-renderer.ts';
+import type { Renderer, RendererOutfit } from './render/types.ts';
+import { createTimelinePanel, type TimelineStep } from './timeline.ts';
+import { createVoice, type VoiceHandle } from './voice.ts';
+import { toggleEquip } from './wardrobe.mjs';
+import { activeMinutesFrom, wellbeing } from './wellbeing.mjs';
+import {
+  hasVisibleWorkCards,
+  mountWorkStack,
+  pushWorkCard,
+  setWorkStackStreamSafe,
+  updateWorkCardOutput,
+} from './work-card.ts';
+import type { WorkItem } from './work-card-helpers.ts';
+
+interface OverlayPrefs {
+  focusMode: boolean;
+  dockEnabled: boolean;
+  voice?: boolean;
+  volume?: number;
+  breakNudges?: boolean;
+  streamWindow?: boolean;
+  streamBg?: 'transparent' | 'chroma' | 'dark';
+  autostart?: boolean;
+  renderer?: 'svg' | '3d';
+  outfit?: RendererOutfit;
+  layout?: CalibratedLayout | null;
+  roam: boolean;
+  bubble: boolean;
+  onlyInAntigravity: boolean;
+}
+
+interface GitReflogEvent {
+  kind: string;
+  from?: string;
+  to?: string;
+  msg: string;
+}
+
+interface TestSummary {
+  passed: number;
+  failed: number;
+  skipped: number;
+}
+
+interface OverlayApi {
+  isDebug?: boolean;
+  setIgnoreMouse: (ignore: boolean) => void;
+  pet: (target: 'nene' | 'muka') => Promise<PetSnapshot>;
+  feed: (snack: string) => Promise<PetSnapshot>;
+  setPreview: (state: string) => Promise<PetSnapshot>;
+  getPrefs: () => Promise<OverlayPrefs>;
+  setPrefs: (patch: Partial<OverlayPrefs>) => Promise<OverlayPrefs>;
+  sendIconDataUrl: (url: string) => void;
+  ackExit: () => void;
+  setFollowFocus: (onlyWhenFocused: boolean) => void;
+  setCalibrating?: (active: boolean) => void;
+  setMenuFocus?: (open: boolean) => void;
+  markBabyHome?: (childId: string) => void;
+  getTurn?: () => Promise<TimelineStep[]>;
+  quit: () => void;
+  onState: (cb: (snap: PetSnapshot) => void) => () => void;
+  onWork: (cb: (item: WorkItem) => void) => () => void;
+  onWorkUpdate: (cb: (upd: { id: string; item?: WorkItem; exitCode: number; output: string }) => void) => () => void;
+  onBounds: (cb: (b: { width: number; height: number }) => void) => () => void;
+  onVisibility: (cb: (visible: boolean) => void) => () => void;
+  onPrefsChanged: (cb: (prefs: OverlayPrefs) => void) => () => void;
+  onExit: (cb: () => void) => () => void;
+  onEnter: (cb: () => void) => () => void;
+  onSummon: (cb: (pt: { x: number; y: number }) => void) => () => void;
+  onRasterizeLogo: (cb: (svgText: string) => void) => () => void;
+  onDebugAction?: (cb: (action: 'cycle-behavior' | 'toggle-surfaces') => void) => () => void;
+  onLayout?: (cb: (layout: NamedRects) => void) => () => void;
+  onGitEvent?: (cb: (ev: GitReflogEvent) => void) => () => void;
+  onTestSummary?: (cb: (summary: TestSummary) => void) => () => void;
+  onUnlock?: (cb: (item: { id: string; label: string; level: number }) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    mukaOverlay?: OverlayApi;
+  }
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+  kind: 'steam' | 'glyph' | 'heart' | 'spark' | 'zzz' | 'sweat' | 'confetti' | 'ring' | 'plane';
+  text?: string;
+  rot?: number;
+  vrot?: number;
+}
+
+const FIXED_DT = 1 / 120;
+const STATUS_BAR_CLEARANCE = 24;
+
+const actorStage = document.getElementById('actor-stage') as HTMLElement;
+const workStack = document.getElementById('work-stack') as HTMLElement;
+const bubble = document.getElementById('thought-bubble') as HTMLElement;
+const bubbleTag = document.getElementById('bubble-tag') as HTMLElement;
+const bubbleBody = document.getElementById('bubble-body') as HTMLElement;
+const bubbleSub = document.getElementById('bubble-sub') as HTMLElement;
+const bubbleActions = document.getElementById('bubble-actions') as HTMLElement;
+const nudgeStretchBtn = document.getElementById('nudge-stretch') as HTMLButtonElement;
+const nudgeLaterBtn = document.getElementById('nudge-later') as HTMLButtonElement;
+const bubbleTail = document.getElementById('bubble-tail') as HTMLElement;
+const ctxMenu = document.getElementById('ctx-menu') as HTMLElement;
+const canvas = document.getElementById('fx-canvas') as HTMLCanvasElement;
+const fctx = canvas.getContext('2d')!;
+
+const isStreamMode = new URLSearchParams(window.location.search).get('stream') === '1';
+if (isStreamMode) {
+  setWorkStackStreamSafe(true);
+  document.body.classList.add('stream-mode');
+}
+
+const timeline = createTimelinePanel(document.body);
+
+const isDebug = Boolean(window.mukaOverlay?.isDebug);
+let boundsW = Math.max(300, window.innerWidth || 1280);
+let boundsH = Math.max(220, window.innerHeight || 800);
+let surfaces: Surface[] = windowSurfaces(boundsW, boundsH);
+
+const rng = mulberry32((Date.now() ^ 0x9e3779b9) >>> 0);
+const brain = createBrain(rng);
+
+let rendererPref: 'svg' | '3d' = 'svg';
+let activeRendererKind: 'svg' | '3d' = 'svg';
+let webglUnavailable = false;
+let userSetRenderer = false;
+let currentOutfit: RendererOutfit | null = null;
+let renderer: Renderer = new SvgRenderer();
+renderer.mount(actorStage);
+renderer.resize(boundsW, boundsH);
+
+function switchRenderer(desired: 'svg' | '3d') {
+  const target: 'svg' | '3d' = desired === '3d' && !webglUnavailable ? '3d' : 'svg';
+  if (target === activeRendererKind) return;
+
+  renderer.destroy();
+  activeRendererKind = target;
+  if (target === '3d') {
+    renderer = new ThreeRenderer({
+      onFallback: () => {
+        webglUnavailable = true;
+        if (activeRendererKind === '3d') {
+          switchRenderer('svg');
+        }
+      },
+    });
+  } else {
+    renderer = new SvgRenderer();
+  }
+  renderer.mount(actorStage);
+  // If mount() synchronously triggered fallback to SVG, skip duplicate configuration/draw.
+  if (activeRendererKind !== target) return;
+  renderer.resize(boundsW, boundsH);
+  renderer.setVisible?.(isOverlayVisible);
+  renderer.setOutfit?.(effectiveOutfit());
+  renderer.setCursor?.(cursor);
+  if (typeof lastFrameData !== 'undefined') {
+    renderer.draw(lastFrameData, snap, 0);
+  }
+}
+
+let roamEnabled = true;
+let showBubble = true;
+let focusMode = false;
+let dockEnabled = true;
+let voiceEnabled = true;
+let voiceVolume = 0.25;
+let breakNudgesEnabled = true;
+let streamWindowEnabled = false;
+let streamBg: 'transparent' | 'chroma' | 'dark' = 'transparent';
+let autostartEnabled = true;
+let activeMenuTab: MenuTab = 'care';
+let menuFocusIdx = 0;
+let blanketActive = false;
+let lastBreakNudgeAt = 0;
+let breakSnoozeUntil = 0;
+let breakNudgeActive = false;
+let lastWellbeingCheckAt = 0;
+let activeEventTimes: number[] = [];
+
+let voice: VoiceHandle | null = null;
+let audioCtx: AudioContext | null = null;
+let lastSpokenText = '';
+let lastSpokenReason = '';
+let lastReasonVoiceAt = 0;
+let lastKnockSoundAt = 0;
+
+let scoreboardText: string | null = null;
+let scoreboardUntil = 0;
+let oneShotPose: PoseId | null = null;
+let oneShotExpr: ExprId | null = null;
+let oneShotUntil = 0;
+let lastNeneClickAt = 0;
+
+const babyActors = new Map<string, BabyActor>();
+
+function effectiveOutfit(): RendererOutfit {
+  return {
+    head: currentOutfit?.head ?? null,
+    neck: currentOutfit?.neck ?? null,
+    muka: currentOutfit?.muka ?? null,
+    coat: Boolean(currentOutfit?.coat || currentOutfit?.neck === 'winter-coat'),
+    blanket: blanketActive,
+  };
+}
+
+function applyStreamBackground() {
+  if (!isStreamMode) return;
+  for (const el of [document.documentElement, document.body]) {
+    el.classList.remove('stream-bg-transparent', 'stream-bg-chroma', 'stream-bg-dark');
+    el.classList.add(`stream-bg-${streamBg}`);
+  }
+}
+
+function ensureVoice(): VoiceHandle | null {
+  if (isStreamMode || focusMode || !voiceEnabled) return null;
+  try {
+    if (!audioCtx) {
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return null;
+      audioCtx = new Ctx();
+      voice = createVoice(audioCtx);
+      voice.setVolume(voiceVolume);
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    voice?.setVolume(voiceVolume);
+    return voice;
+  } catch {
+    return null;
+  }
+}
+
+function maybeSpeak(text: string, who: 'nene' | 'muka' = 'nene', isReasoning = false) {
+  const clean = String(text || '').trim();
+  if (!clean || focusMode || !voiceEnabled || isStreamMode) return;
+  const now = performance.now();
+  if (isReasoning) {
+    if (clean === lastSpokenReason) return;
+    if (now - lastReasonVoiceAt < 4000) return;
+  }
+  const v = ensureVoice();
+  if (!v) return;
+  lastSpokenText = clean;
+  if (isReasoning) {
+    lastSpokenReason = clean;
+    lastReasonVoiceAt = now;
+  }
+  v.speak(clean, who);
+}
+
+function setOneShot(pose: PoseId | null, expr: ExprId | null, durationMs = 3000) {
+  oneShotPose = pose;
+  oneShotExpr = expr;
+  oneShotUntil = performance.now() + durationMs;
+}
+
+function stateToReplayPose(state: string): { pose: PoseId; expr: ExprId } {
+  switch (state) {
+    case 'coding':
+      return { pose: 'type', expr: 'focused' };
+    case 'reading':
+      return { pose: 'read', expr: 'focused' };
+    case 'thinking':
+      return { pose: 'think', expr: 'focused' };
+    case 'running':
+      return { pose: 'terminal', expr: 'focused' };
+    case 'analyzing':
+      return { pose: 'inspect', expr: 'focused' };
+    case 'error':
+      return { pose: 'flustered', expr: 'error' };
+    case 'celebrating':
+      return { pose: 'cheer', expr: 'happy' };
+    case 'sleeping':
+      return { pose: 'sleep', expr: 'sleep' };
+    default:
+      return { pose: 'sip', expr: 'default' };
+  }
+}
+
+function syncBabiesFromSnapshot(next: PetSnapshot) {
+  const incoming = next.babies || {};
+  const liveIds = new Set<string>();
+
+  for (const [childId, rec] of Object.entries(incoming)) {
+    if (!rec || rec.phase === 'home') continue;
+    liveIds.add(childId);
+    const existing = babyActors.get(childId);
+    if (!existing) {
+      const created = createBabyActor(
+        childId,
+        rec.label || 'agent',
+        lastFrameData ? lastFrameData.pos : { x: boundsW / 2, y: floorY() },
+        rec.state || 'thinking'
+      );
+      if (rec.phase === 'returning') {
+        // Leave carryingScroll=false so stepBaby places it at the side edge and walks in with the scroll.
+        created.phase = 'returning';
+      }
+      babyActors.set(childId, created);
+    } else {
+      existing.label = rec.label || existing.label;
+      existing.state = rec.state || existing.state;
+      if (rec.phase === 'returning' && existing.phase !== 'returning' && existing.phase !== 'home') {
+        existing.phase = 'returning';
+        // Reset carryingScroll so stepBaby re-enters cleanly from existing.exitSide (-1 left, 1 right).
+        existing.carryingScroll = false;
+      }
+    }
+  }
+
+  for (const id of Array.from(babyActors.keys())) {
+    if (!liveIds.has(id)) {
+      babyActors.delete(id);
+    }
+  }
+}
+
+function recordActivitySample(ts = Date.now()) {
+  const last = activeEventTimes.length ? activeEventTimes[activeEventTimes.length - 1] : 0;
+  // Bucket to 1 sample per 15s and prune >12h so heavy sessions never drop the start of a 90m run.
+  if (ts - last >= 15_000) {
+    activeEventTimes.push(ts);
+  }
+  const cutoff = ts - 12 * 60 * 60 * 1000;
+  while (activeEventTimes.length > 0 && activeEventTimes[0] < cutoff) {
+    activeEventTimes.shift();
+  }
+}
+
+function evaluateWellbeing(wallNow: number) {
+  if (wallNow - lastWellbeingCheckAt < 5000) return;
+  lastWellbeingCheckAt = wallNow;
+  const activeMins = activeMinutesFrom(activeEventTimes, wallNow);
+  const w = wellbeing(new Date(wallNow), activeMins, lastBreakNudgeAt, breakSnoozeUntil);
+  if (w.blanket !== blanketActive) {
+    blanketActive = w.blanket;
+    renderer.setOutfit?.(effectiveOutfit());
+  }
+  if (w.nudge && breakNudgesEnabled && !focusMode && !isStreamMode && !breakNudgeActive) {
+    breakNudgeActive = true;
+    lastBreakNudgeAt = wallNow;
+    maybeSpeak('stretch break time', 'nene', false);
+  }
+}
+let customAnchor: Vec | null = null;
+let uiaLayout: NamedRects | null = null;
+let calibratedLayout: CalibratedLayout | null = null;
+let lastUiaMatchAt = 0;
+let firstVisibleAt = 0;
+let lastLayoutSig = '';
+let lastFileWorkItem: WorkItem | null = null;
+let lastStopAt = 0;
+const UIA_FALLBACK_MS = 10_000;
+
+const calibration = createCalibrationUi({
+  getBounds: () => ({ width: boundsW, height: boundsH }),
+  onCaptureChange: (capturing) => {
+    window.mukaOverlay?.setCalibrating?.(capturing);
+    setClickThrough(!capturing);
+  },
+  onSave: async (nextLayout) => {
+    calibratedLayout = nextLayout;
+    rebuildSurfaces();
+    await window.mukaOverlay?.setPrefs({ layout: nextLayout });
+  },
+});
+
+let exiting = false;
+let exitFadeTimer: number | null = null;
+function cancelExitTimer() {
+  if (exitFadeTimer !== null) {
+    window.clearTimeout(exitFadeTimer);
+    exitFadeTimer = null;
+  }
+}
+
+let snap: PetSnapshot = {
+  now: Date.now(),
+  state: 'idle',
+  lockedIn: false,
+  detail: 'strolling across Antigravity...',
+  reasoning: '',
+  tool: '',
+  reaction: null,
+  stats: { affection: 74, energy: 86, xp: 0, level: 1, nextLevelXp: 100 },
+};
+
+let lastReactionTs = 0;
+let reactionKind: 'pet' | 'muka' | 'snack' | null = null;
+let reactionUntil = 0;
+let reactionText = '';
+
+// Pointer, drag & politeness tracking
+let ignoringMouse = true;
+let cursor: Vec | null = null;
+let cursorMovedMs = 10_000;
+let hoverMs = 0;
+let pendingDrag = false;
+let isDragging = false;
+let dragMoved = false;
+let dragStart: Vec = { x: 0, y: 0 };
+let dragOffset: Vec = { x: 0, y: 0 };
+let dragSamples: DragSample[] = [];
+let mukaMouseDown = false;
+
+// Debug controls (MUKA_DEBUG=1)
+const behaviorIds = brain.getBehaviorIds();
+let debugBehaviorIdx = -1;
+let debugForcedId: string | null = null;
+let showDebugSurfaces = false;
+let debugBadge: HTMLElement | null = null;
+let appliedForceId: string | null = null;
+
+// Particles
+const particles: Particle[] = [];
+let lastSpawn = 0;
+
+function setClickThrough(ignore: boolean) {
+  if (isStreamMode) return;
+  if (ignoringMouse === ignore) return;
+  ignoringMouse = ignore;
+  window.mukaOverlay?.setIgnoreMouse(ignore);
+}
+
+function floorY(): number {
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  return floor ? floor.a.y : Math.max(ACTOR_BOX.height + 20, boundsH - STATUS_BAR_CLEARANCE);
+}
+
+function clampPosToWindow(p: Vec): Vec {
+  return {
+    x: Math.max(ACTOR_BOX.halfW, Math.min(boundsW - ACTOR_BOX.halfW, p.x)),
+    y: Math.max(32, Math.min(floorY(), p.y)),
+  };
+}
+
+function resizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.max(1, Math.floor(boundsW * dpr));
+  canvas.height = Math.max(1, Math.floor(boundsH * dpr));
+  fctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function syncBrainForce() {
+  const activeBehavior = lastFrameData ? lastFrameData.behavior : '';
+  const shouldAllowFlee = hoverMs > 2000 || activeBehavior === 'flee-cursor';
+  const holdIdle = !roamEnabled && !snap.lockedIn && snap.state === 'idle' && !shouldAllowFlee;
+  const nextForce = debugForcedId ?? (holdIdle ? 'sip' : null);
+  if (nextForce !== appliedForceId) {
+    appliedForceId = nextForce;
+    brain.forceBehavior(nextForce);
+  }
+}
+
+function cancelActivePointer() {
+  const wasHeld = isDragging || brain.getBody().mode === 'held';
+  pendingDrag = false;
+  isDragging = false;
+  dragMoved = false;
+  mukaMouseDown = false;
+  dragSamples = [];
+  if (wasHeld) {
+    brain.fling({ x: 0, y: 0 });
+  }
+  setClickThrough(true);
+}
+
+function burst(kind: Particle['kind'], x: number, y: number, count: number) {
+  const palette = ['#D9A45B', '#C97A5C', '#7EA88C', '#E9DEC9'];
+  for (let i = 0; i < count; i++) {
+    const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+    const spd = kind === 'confetti' ? 45 + Math.random() * 60 : 22 + Math.random() * 32;
+    particles.push({
+      x,
+      y,
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd - 30,
+      life: 0,
+      maxLife: kind === 'confetti' ? 1.3 + Math.random() * 0.5 : 0.9 + Math.random() * 0.4,
+      size: kind === 'heart' ? 8 + Math.random() * 3 : 4 + Math.random() * 3,
+      color: kind === 'heart' ? '#DF7E78' : kind === 'sweat' ? '#8CA8C8' : palette[i % palette.length],
+      kind,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 6,
+    });
+  }
+}
+
+function updateBubble(now: number, frame: ActorFrame) {
+  if (focusMode || exiting) {
+    bubble.hidden = true;
+    bubbleActions.hidden = true;
+    positionWorkStack(frame);
+    return;
+  }
+
+  const awaitingApproval = Boolean(snap.awaitingApproval);
+  const hasReaction = now < reactionUntil && Boolean(reactionText);
+  const showNudge = !awaitingApproval && !hasReaction && breakNudgeActive && breakNudgesEnabled && !isStreamMode;
+  const showForTask =
+    awaitingApproval ||
+    (showBubble && (snap.lockedIn || snap.state === 'celebrating' || snap.state === 'error'));
+
+  if (!hasReaction && !showForTask && !showNudge) {
+    bubble.hidden = true;
+    bubbleActions.hidden = true;
+    positionWorkStack(frame);
+    return;
+  }
+
+  bubble.hidden = false;
+  bubbleActions.hidden = !showNudge;
+  bubble.dataset.approval = awaitingApproval ? 'true' : 'false';
+
+  const stepCount = Array.isArray(snap.turnDots) ? snap.turnDots.length : 0;
+
+  if (awaitingApproval) {
+    bubble.dataset.state = 'running';
+    bubbleTag.textContent = bubbleHead(snap, stepCount);
+    bubbleBody.textContent = 'antigravity needs your ok';
+    const pendingCmd = isStreamMode
+      ? ''
+      : snap.work?.find((w) => w.kind === 'command')?.command || snap.detail || '';
+    if (pendingCmd) {
+      bubbleSub.hidden = false;
+      bubbleSub.textContent = pendingCmd;
+    } else {
+      bubbleSub.hidden = true;
+    }
+  } else if (showNudge) {
+    bubble.dataset.state = 'idle';
+    bubbleTag.textContent = 'break nudge';
+    bubbleBody.textContent = '90 minutes straight at the desk... stretch your shoulders for a minute?';
+    bubbleSub.hidden = true;
+  } else if (hasReaction) {
+    bubble.dataset.state = 'celebrating';
+    bubbleTag.textContent = 'nene & muka';
+    bubbleBody.textContent = reactionText;
+    bubbleSub.hidden = true;
+  } else {
+    bubble.dataset.state = snap.state;
+    bubbleTag.textContent = bubbleHead(snap, stepCount);
+    if (isStreamMode) {
+      // Stream-safe mode never prints raw prompts, command lines, or error output in bubbles.
+      bubbleBody.textContent = STATE_LABELS[snap.state] || snap.state;
+      bubbleSub.hidden = true;
+    } else {
+      const primaryReason = snap.reasoning?.trim() || snap.detail;
+      bubbleBody.textContent = primaryReason;
+      maybeSpeak(primaryReason, 'nene', true);
+      if (snap.reasoning && snap.detail && snap.detail !== primaryReason) {
+        bubbleSub.hidden = false;
+        bubbleSub.textContent = snap.detail;
+      } else {
+        bubbleSub.hidden = true;
+      }
+    }
+  }
+
+  const bw = bubble.offsetWidth || 248;
+  const bh = bubble.offsetHeight || 72;
+  const ax = frame.bubbleAnchor.x;
+  const ay = frame.bubbleAnchor.y;
+  const clampedLeft = Math.max(10, Math.min(boundsW - bw - 10, ax - bw / 2));
+  const belowActor = ay > frame.pos.y;
+  bubble.classList.toggle('below', belowActor);
+  const rawTop = belowActor ? ay : ay - bh - 8;
+  const top = Math.max(10, Math.min(boundsH - bh - 10, rawTop));
+
+  bubble.style.transform = `translate3d(${Math.round(clampedLeft)}px, ${Math.round(top)}px, 0)`;
+
+  const tailOffset = Math.max(18, Math.min(bw - 18, ax - clampedLeft));
+  bubbleTail.style.left = `${Math.round(tailOffset)}px`;
+
+  positionWorkStack(frame, top, bh, belowActor);
+}
+
+function positionWorkStack(frame: ActorFrame, bubbleTop?: number, bubbleHeight = 72, belowActor = false) {
+  if (focusMode || exiting || !hasVisibleWorkCards()) {
+    workStack.style.visibility = 'hidden';
+    return;
+  }
+  workStack.style.visibility = 'visible';
+  const sw = workStack.offsetWidth || Math.min(300, Math.max(160, boundsW - 20));
+  const sh = workStack.offsetHeight || 120;
+  const left = Math.max(10, Math.min(boundsW - sw - 10, frame.bubbleAnchor.x - sw / 2));
+  let rawTop: number;
+  if (belowActor) {
+    rawTop = typeof bubbleTop === 'number' && !bubble.hidden ? bubbleTop + bubbleHeight + 8 : frame.bubbleAnchor.y + 8;
+  } else {
+    const anchorY = typeof bubbleTop === 'number' && !bubble.hidden ? bubbleTop - 8 : frame.bubbleAnchor.y - 12;
+    rawTop = anchorY - sh;
+  }
+  const top = Math.max(10, Math.min(boundsH - sh - 10, rawTop));
+  workStack.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+}
+
+function spawnAmbientParticles(now: number, frame: ActorFrame) {
+  const interval =
+    snap.state === 'coding'
+      ? 260
+      : snap.state === 'running'
+        ? 310
+        : snap.state === 'celebrating'
+          ? 240
+          : snap.state === 'sleeping'
+            ? 1200
+            : snap.state === 'error'
+              ? 520
+              : 760;
+  if (now - lastSpawn < interval) return;
+  lastSpawn = now;
+
+  if (frame.pose === 'walk' || frame.pose === 'run' || frame.pose === 'fall' || frame.pose === 'held') return;
+
+  const x = frame.pos.x;
+  const y = frame.pos.y;
+  const facing = frame.facing;
+
+  if (frame.pose === 'sip') {
+    particles.push({
+      x: x + (Math.random() - 0.5) * 10,
+      y: y - 46,
+      vx: (Math.random() - 0.5) * 6,
+      vy: -16,
+      life: 0,
+      maxLife: 1.4,
+      size: 4,
+      color: 'rgba(233, 222, 201, 0.38)',
+      kind: 'steam',
+    });
+  } else if (frame.pose === 'type') {
+    const glyphs = ['{ }', '=>', '//', 'fn', '01'];
+    particles.push({
+      x: x + (Math.random() - 0.5) * 52,
+      y: y - 42,
+      vx: (Math.random() - 0.5) * 14,
+      vy: -26 - Math.random() * 12,
+      life: 0,
+      maxLife: 1.05,
+      size: 10,
+      color: Math.random() > 0.5 ? '#D9A45B' : '#C97A5C',
+      kind: 'glyph',
+      text: glyphs[Math.floor(Math.random() * glyphs.length)],
+    });
+  } else if (frame.pose === 'terminal') {
+    const glyphs = ['>_', 'ok', '0x'];
+    particles.push({
+      x: x + (Math.random() - 0.5) * 44,
+      y: y - 46,
+      vx: (Math.random() - 0.5) * 10,
+      vy: -22,
+      life: 0,
+      maxLife: 1.0,
+      size: 10,
+      color: '#7EA88C',
+      kind: 'glyph',
+      text: glyphs[Math.floor(Math.random() * glyphs.length)],
+    });
+  } else if (frame.pose === 'think') {
+    particles.push({
+      x: x + facing * 28,
+      y: y - 96,
+      vx: facing * 6,
+      vy: -15,
+      life: 0,
+      maxLife: 1.3,
+      size: 11,
+      color: '#89A3C7',
+      kind: 'glyph',
+      text: Math.random() > 0.5 ? '?' : '…',
+    });
+  } else if (frame.pose === 'inspect') {
+    particles.push({
+      x: x + facing * 18,
+      y: y - 56,
+      vx: 0,
+      vy: 0,
+      life: 0,
+      maxLife: 1.0,
+      size: 9,
+      color: '#D9A45B',
+      kind: 'ring',
+    });
+  } else if (frame.pose === 'flustered') {
+    particles.push({
+      x: x + 22,
+      y: y - 92,
+      vx: 10,
+      vy: 16,
+      life: 0,
+      maxLife: 0.75,
+      size: 5.5,
+      color: '#8CA8C8',
+      kind: 'sweat',
+    });
+  } else if (frame.pose === 'cheer') {
+    const colors = ['#D9A45B', '#C97A5C', '#7EA88C', '#E9DEC9'];
+    particles.push({
+      x: x + (Math.random() - 0.5) * 76,
+      y: y - 115,
+      vx: (Math.random() - 0.5) * 24,
+      vy: 14 + Math.random() * 18,
+      life: 0,
+      maxLife: 1.4,
+      size: 4,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      kind: 'confetti',
+      rot: Math.random() * Math.PI,
+      vrot: (Math.random() - 0.5) * 6,
+    });
+  } else if (frame.pose === 'sleep') {
+    particles.push({
+      x: x + 18,
+      y: y - 82,
+      vx: 8,
+      vy: -15,
+      life: 0,
+      maxLife: 1.9,
+      size: 11,
+      color: '#9BA3BA',
+      kind: 'zzz',
+      text: Math.random() > 0.5 ? 'z' : 'Z',
+    });
+  }
+}
+
+function drawDebugSurfaces() {
+  fctx.save();
+  fctx.lineWidth = 2;
+  fctx.font = "600 10px 'JetBrains Mono', ui-monospace, monospace";
+  for (const s of surfaces) {
+    fctx.strokeStyle =
+      s.kind === 'floor'
+        ? '#7EA88C'
+        : s.kind === 'ceiling'
+          ? '#89A3C7'
+          : s.kind === 'ledge'
+            ? '#D9A45B'
+            : '#C97A5C';
+    fctx.beginPath();
+    fctx.moveTo(s.a.x, s.a.y);
+    fctx.lineTo(s.b.x, s.b.y);
+    fctx.stroke();
+
+    const mx = (s.a.x + s.b.x) / 2;
+    const my = (s.a.y + s.b.y) / 2;
+    fctx.fillStyle = fctx.strokeStyle;
+    fctx.fillText(s.id, mx + 4, Math.max(12, my - 4));
+  }
+  fctx.restore();
+}
+
+function renderParticles(dt: number) {
+  fctx.clearRect(0, 0, boundsW, boundsH);
+  if (showDebugSurfaces) {
+    drawDebugSurfaces();
+  }
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life += dt;
+    if (p.life >= p.maxLife) {
+      particles.splice(i, 1);
+      continue;
+    }
+    const pr = p.life / p.maxLife;
+    const alpha = pr < 0.15 ? pr / 0.15 : 1 - (pr - 0.15) / 0.85;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    if (p.kind === 'confetti') p.vy += 45 * dt;
+    if (p.kind === 'sweat') p.vy += 85 * dt;
+    if (p.rot !== undefined && p.vrot !== undefined) p.rot += p.vrot * dt;
+
+    fctx.save();
+    fctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    if (p.kind === 'steam') {
+      fctx.fillStyle = p.color;
+      fctx.beginPath();
+      fctx.arc(p.x + Math.sin(pr * 5) * 3, p.y, p.size * (0.7 + pr * 0.8), 0, Math.PI * 2);
+      fctx.fill();
+    } else if (p.kind === 'glyph' || p.kind === 'zzz') {
+      fctx.fillStyle = p.color;
+      fctx.font = `600 ${Math.round(p.size)}px 'JetBrains Mono', ui-monospace, monospace`;
+      fctx.textAlign = 'center';
+      fctx.fillText(p.text || '', p.x, p.y);
+    } else if (p.kind === 'heart') {
+      fctx.translate(p.x, p.y);
+      fctx.fillStyle = p.color;
+      const s = p.size * 0.45;
+      fctx.beginPath();
+      fctx.moveTo(0, s);
+      fctx.bezierCurveTo(-s * 1.4, -s * 0.2, -s * 0.8, -s * 1.5, 0, -s * 0.4);
+      fctx.bezierCurveTo(s * 0.8, -s * 1.5, s * 1.4, -s * 0.2, 0, s);
+      fctx.fill();
+    } else if (p.kind === 'spark') {
+      fctx.translate(p.x, p.y);
+      fctx.fillStyle = p.color;
+      const s = p.size;
+      fctx.beginPath();
+      fctx.moveTo(0, -s);
+      fctx.quadraticCurveTo(0, 0, s, 0);
+      fctx.quadraticCurveTo(0, 0, 0, s);
+      fctx.quadraticCurveTo(0, 0, -s, 0);
+      fctx.quadraticCurveTo(0, 0, 0, -s);
+      fctx.fill();
+    } else if (p.kind === 'sweat') {
+      fctx.translate(p.x, p.y);
+      fctx.fillStyle = p.color;
+      fctx.beginPath();
+      fctx.moveTo(0, -p.size);
+      fctx.quadraticCurveTo(p.size * 0.8, 0, 0, p.size * 0.8);
+      fctx.quadraticCurveTo(-p.size * 0.8, 0, 0, -p.size);
+      fctx.fill();
+    } else if (p.kind === 'confetti') {
+      fctx.translate(p.x, p.y);
+      fctx.rotate(p.rot || 0);
+      fctx.fillStyle = p.color;
+      fctx.fillRect(-p.size * 0.7, -p.size * 0.4, p.size * 1.4, p.size * 0.8);
+    } else if (p.kind === 'ring') {
+      fctx.strokeStyle = p.color;
+      fctx.lineWidth = 1.4;
+      fctx.beginPath();
+      fctx.arc(p.x, p.y, p.size + pr * 20, 0, Math.PI * 2);
+      fctx.stroke();
+    } else if (p.kind === 'plane') {
+      fctx.translate(p.x, p.y);
+      fctx.rotate(Math.atan2(p.vy, p.vx));
+      fctx.fillStyle = '#EFE9DF';
+      fctx.strokeStyle = '#141620';
+      fctx.lineWidth = 1.2;
+      fctx.beginPath();
+      fctx.moveTo(11, 0);
+      fctx.lineTo(-9, -6);
+      fctx.lineTo(-5, 0);
+      fctx.lineTo(-9, 6);
+      fctx.closePath();
+      fctx.fill();
+      fctx.stroke();
+    }
+    fctx.restore();
+  }
+}
+
+function updateDebugBadge(frame: ActorFrame) {
+  if (!isDebug) return;
+  if (!debugBadge && (debugForcedId || showDebugSurfaces)) {
+    debugBadge = document.createElement('div');
+    debugBadge.className = 'debug-badge';
+    document.body.appendChild(debugBadge);
+  }
+  if (!debugBadge) return;
+  if (!debugForcedId && !showDebugSurfaces) {
+    debugBadge.hidden = true;
+    return;
+  }
+  debugBadge.hidden = false;
+  const body = brain.getBody();
+  debugBadge.textContent = `DEBUG · ${debugForcedId ? `forced:${debugForcedId}` : `auto:${frame.behavior}`} · pose:${frame.pose} · mode:${body.mode}${showDebugSurfaces ? ' · surfaces:ON' : ''}`;
+}
+
+// Seed initial floor position inside brain before first frame
+let lastFrameData: ActorFrame = brain.tick(
+  {
+    now: 0,
+    snap,
+    body: {
+      pos: { x: Math.max(120, boundsW - 140), y: floorY() },
+      vel: { x: 0, y: 0 },
+      mode: 'ground',
+      surfaceId: 'floor',
+      facing: -1,
+    },
+    surfaces,
+    bounds: { w: boundsW, h: boundsH },
+    cursor: null,
+    cursorMovedMs: 10_000,
+    hoverMs: 0,
+    anchor: null,
+    rng,
+  },
+  FIXED_DT
+);
+
+let lastFrameTime = performance.now();
+let simNowMs = 0;
+let accumulator = 0;
+let rafId = 0;
+// Start hidden until main sends muka:visibility(true) so 0 frames render while hidden (stream window starts visible).
+let isOverlayVisible = isStreamMode;
+
+function scheduleTick() {
+  if (!isOverlayVisible || rafId) return;
+  lastFrameTime = performance.now();
+  rafId = requestAnimationFrame(tick);
+}
+
+function tick(now: number) {
+  rafId = 0;
+  if (!isOverlayVisible) return;
+
+  const dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
+  lastFrameTime = now;
+  accumulator += dt;
+
+  syncBrainForce();
+
+  if (cursor) {
+    cursorMovedMs = Math.min(60_000, cursorMovedMs + dt * 1000);
+    if (!isDragging && renderer.hitTest(cursor) === 'nene') {
+      hoverMs = Math.min(60_000, hoverMs + dt * 1000);
+    } else {
+      hoverMs = 0;
+    }
+  } else {
+    hoverMs = 0;
+  }
+
+  const wallNow = Date.now();
+  const effectiveLayout = getEffectiveLayout(wallNow);
+  const sig = layoutSig(effectiveLayout);
+  if (sig !== lastLayoutSig) {
+    lastLayoutSig = sig;
+    surfaces = namedToSurfaces(effectiveLayout, windowSurfaces(boundsW, boundsH));
+  }
+  const sinceStopMs = lastStopAt > 0 ? Math.max(0, wallNow - lastStopAt) : undefined;
+  const contextualAnchor = chooseAnchor(snap.state, effectiveLayout, lastFileWorkItem, { sinceStopMs });
+  const frameAnchor = contextualAnchor ?? customAnchor;
+
+  while (accumulator >= FIXED_DT) {
+    simNowMs += FIXED_DT * 1000;
+    lastFrameData = brain.tick(
+      {
+        now: simNowMs,
+        snap,
+        body: brain.getBody(),
+        surfaces,
+        bounds: { w: boundsW, h: boundsH },
+        cursor,
+        cursorMovedMs,
+        hoverMs,
+        anchor: frameAnchor,
+        rng,
+      },
+      FIXED_DT
+    );
+    accumulator -= FIXED_DT;
+  }
+
+  const isReacting = now < reactionUntil && (reactionKind === 'pet' || reactionKind === 'snack');
+  const hasOneShot = now < oneShotUntil && Boolean(oneShotPose || oneShotExpr);
+  const drawFrame: ActorFrame = hasOneShot
+    ? {
+        ...lastFrameData,
+        pose: oneShotPose ?? lastFrameData.pose,
+        expr: oneShotExpr ?? lastFrameData.expr,
+      }
+    : isReacting
+      ? { ...lastFrameData, expr: 'happy' }
+      : lastFrameData;
+
+  // Step baby Mukas and notify main when a returning baby reaches Nene
+  const babyBounds = { w: boundsW, h: boundsH };
+  for (const [id, baby] of Array.from(babyActors.entries())) {
+    const prevPhase = baby.phase;
+    const nextBaby = stepBaby(baby, drawFrame, babyBounds, dt);
+    if (nextBaby.phase === 'home') {
+      babyActors.delete(id);
+      if (prevPhase !== 'home') {
+        burst('spark', drawFrame.pos.x, drawFrame.pos.y - 68, 8);
+        window.mukaOverlay?.markBabyHome?.(id);
+      }
+    } else {
+      babyActors.set(id, nextBaby);
+    }
+  }
+  const { visible: visBabies, overflow: babyOverflow } = visibleBabies(
+    Array.from(babyActors.values()),
+    6
+  );
+
+  // Double knock every 3s while actually knocking on glass for approval (suppressed in focus mode)
+  if (
+    drawFrame.behavior === 'tap-glass' &&
+    drawFrame.pose === 'knock' &&
+    !focusMode &&
+    voiceEnabled &&
+    !isStreamMode &&
+    now - lastKnockSoundAt >= 3000
+  ) {
+    const v = ensureVoice();
+    if (v) {
+      lastKnockSoundAt = now;
+      v.playDoubleKnock();
+    }
+  }
+
+  evaluateWellbeing(wallNow);
+
+  renderer.setCursor?.(cursor);
+  renderer.setScoreboard?.(now < scoreboardUntil ? scoreboardText : null);
+  renderer.setBabies?.(visBabies, babyOverflow);
+  renderer.draw(drawFrame, snap, dt);
+  updateBubble(now, drawFrame);
+  spawnAmbientParticles(now, drawFrame);
+  renderParticles(dt);
+  updateDebugBadge(drawFrame);
+
+  if (isOverlayVisible) {
+    rafId = requestAnimationFrame(tick);
+  }
+}
+
+// Pointer & click-through handling
+document.addEventListener('mousemove', (e) => {
+  if (calibration.isActive()) {
+    setClickThrough(false);
+    return;
+  }
+  cursor = { x: e.clientX, y: e.clientY };
+  cursorMovedMs = 0;
+
+  if (pendingDrag || isDragging) {
+    setClickThrough(false);
+    if (!isDragging && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 5) {
+      isDragging = true;
+      dragMoved = true;
+    }
+    if (isDragging) {
+      const clamped = clampPosToWindow({
+        x: e.clientX + dragOffset.x,
+        y: e.clientY + dragOffset.y,
+      });
+      brain.setHeld(clamped);
+      dragSamples.push({ t: performance.now(), x: clamped.x, y: clamped.y });
+      if (dragSamples.length > 24) dragSamples.shift();
+    }
+    return;
+  }
+
+  const hit = renderer.hitTest(cursor);
+  const target = document.elementFromPoint(e.clientX, e.clientY);
+  const overInteractive = Boolean(hit || target?.closest('.interactive'));
+  setClickThrough(!overInteractive);
+});
+
+document.addEventListener('mouseleave', () => {
+  cursor = null;
+  hoverMs = 0;
+});
+
+window.addEventListener('blur', () => {
+  if (calibration.isActive()) return;
+  cancelActivePointer();
+});
+
+document.addEventListener('mousedown', (e) => {
+  if (calibration.isActive()) return;
+  if (!ctxMenu.hidden && !(e.target as HTMLElement)?.closest('#ctx-menu')) {
+    closeMenu();
+  }
+  if (e.button !== 0) return;
+  if ((e.target as HTMLElement)?.closest('#ctx-menu, #thought-bubble, #work-stack, .timeline-panel')) return;
+
+  const pt = { x: e.clientX, y: e.clientY };
+  const hit = renderer.hitTest(pt);
+  if (hit === 'nene') {
+    closeMenu();
+    const body = brain.getBody();
+    pendingDrag = true;
+    isDragging = false;
+    dragMoved = false;
+    dragStart = pt;
+    dragOffset = { x: body.pos.x - pt.x, y: body.pos.y - pt.y };
+    dragSamples = [{ t: performance.now(), x: body.pos.x, y: body.pos.y }];
+    setClickThrough(false);
+  } else if (hit === 'muka') {
+    closeMenu();
+    mukaMouseDown = true;
+    setClickThrough(false);
+  }
+});
+
+window.addEventListener('mouseup', async (e) => {
+  const pt = { x: e.clientX, y: e.clientY };
+
+  if (mukaMouseDown) {
+    mukaMouseDown = false;
+    if (renderer.hitTest(pt) === 'muka') {
+      await triggerPet('muka');
+    }
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    setClickThrough(!(renderer.hitTest(pt) || target?.closest('.interactive')));
+    return;
+  }
+
+  if (!pendingDrag && !isDragging) return;
+  const didDrag = isDragging && dragMoved;
+  pendingDrag = false;
+  isDragging = false;
+  dragMoved = false;
+
+  if (didDrag) {
+    const vel = flingVelocity(dragSamples, 100, 2400, performance.now());
+    brain.fling(vel);
+    const bPos = brain.getBody().pos;
+    customAnchor = { x: bPos.x, y: floorY() };
+  } else {
+    const nowClick = performance.now();
+    if (nowClick - lastNeneClickAt < 360) {
+      lastNeneClickAt = 0;
+      const steps = (await window.mukaOverlay?.getTurn?.()) || [];
+      timeline.open(steps, brain.getBody().pos, {
+        streamSafe: isStreamMode,
+        onReplay: (step) => {
+          const mapped = stateToReplayPose(step.state);
+          setOneShot(mapped.pose, mapped.expr, 3000);
+        },
+        onClose: () => {
+          setClickThrough(true);
+        },
+      });
+      setClickThrough(false);
+    } else {
+      lastNeneClickAt = nowClick;
+      await triggerPet('nene');
+    }
+  }
+  dragSamples = [];
+
+  const target = document.elementFromPoint(e.clientX, e.clientY);
+  setClickThrough(!(renderer.hitTest(pt) || target?.closest('.interactive')));
+});
+
+document.addEventListener('contextmenu', (e) => {
+  const pt = { x: e.clientX, y: e.clientY };
+  const hit = renderer.hitTest(pt);
+  if (hit === 'nene' || hit === 'muka') {
+    e.preventDefault();
+    openMenu(e.clientX, e.clientY);
+  }
+});
+
+function handleDebugAction(action: 'cycle-behavior' | 'toggle-surfaces') {
+  if (!isDebug) return;
+  if (action === 'cycle-behavior') {
+    debugBehaviorIdx = (debugBehaviorIdx + 2) % (behaviorIds.length + 1) - 1;
+    debugForcedId = debugBehaviorIdx >= 0 ? behaviorIds[debugBehaviorIdx] : null;
+    syncBrainForce();
+    updateDebugBadge(lastFrameData);
+  } else if (action === 'toggle-surfaces') {
+    showDebugSurfaces = !showDebugSurfaces;
+    updateDebugBadge(lastFrameData);
+  }
+}
+
+if (isDebug) {
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'F9') {
+      e.preventDefault();
+      handleDebugAction('cycle-behavior');
+    } else if (e.key === 'F10') {
+      e.preventDefault();
+      handleDebugAction('toggle-surfaces');
+    }
+  });
+  window.mukaOverlay?.onDebugAction?.(handleDebugAction);
+}
+
+// Click thought bubble -> Expand / collapse full reasoning
+bubble.addEventListener('click', (e) => {
+  e.stopPropagation();
+  bubble.classList.toggle('expanded');
+});
+
+// Break nudge buttons inside bubble
+nudgeStretchBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  breakNudgeActive = false;
+  activeEventTimes = [];
+  lastBreakNudgeAt = Date.now();
+  reactionKind = 'pet';
+  reactionText = 'nice! fresh shoulders, fresh code.';
+  reactionUntil = performance.now() + 2600;
+  maybeSpeak(reactionText, 'nene', false);
+  burst('heart', lastFrameData.pos.x, lastFrameData.pos.y - 90, 5);
+});
+
+nudgeLaterBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  breakNudgeActive = false;
+  breakSnoozeUntil = Date.now() + 30 * 60 * 1000;
+});
+
+function getMenuModel() {
+  return buildMenuModel({
+    level: snap.stats?.level || 1,
+    outfit: currentOutfit,
+    renderer: activeRendererKind,
+    webglUnavailable,
+    voice: voiceEnabled,
+    roam: roamEnabled,
+    bubble: showBubble,
+    nudges: breakNudgesEnabled,
+    focus: focusMode,
+    dock: dockEnabled,
+    stream: streamWindowEnabled,
+    streamBg,
+    autostart: autostartEnabled,
+  });
+}
+
+async function activateMenuItem(item: MenuItem, segValue?: string) {
+  if (item.kind === 'action') {
+    if (item.id === 'pet-nene') {
+      closeMenu();
+      await triggerPet('nene');
+    } else if (item.id === 'pet-muka') {
+      closeMenu();
+      await triggerPet('muka');
+    } else if (item.id === 'calibrate') {
+      closeMenu();
+      calibration.start(calibratedLayout);
+    } else if (item.id === 'drop-floor') {
+      customAnchor = null;
+      const cur = brain.getBody().pos;
+      brain.summon({ x: cur.x, y: Math.min(cur.y, floorY() - 20) });
+      closeMenu();
+    } else if (item.id === 'dismiss') {
+      window.mukaOverlay?.quit();
+    }
+    return;
+  }
+
+  if (item.kind === 'swatch') {
+    if (item.locked) return;
+    if (item.id.startsWith('snack:')) {
+      const snackId = item.id.slice('snack:'.length);
+      closeMenu();
+      await triggerFeed(snackId);
+      return;
+    }
+    try {
+      const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1);
+      currentOutfit = nextOutfit;
+      renderer.setOutfit?.(effectiveOutfit());
+      await window.mukaOverlay?.setPrefs({ outfit: nextOutfit });
+      renderMenu(true);
+    } catch {
+      // locked
+    }
+    return;
+  }
+
+  if (item.kind === 'toggle') {
+    if (item.id === 'voice') {
+      voiceEnabled = !voiceEnabled;
+      if (!voiceEnabled) voice?.cancel();
+      await window.mukaOverlay?.setPrefs({ voice: voiceEnabled });
+    } else if (item.id === 'roam') {
+      roamEnabled = !roamEnabled;
+      if (roamEnabled) customAnchor = null;
+      syncBrainForce();
+      await window.mukaOverlay?.setPrefs({ roam: roamEnabled });
+    } else if (item.id === 'bubble') {
+      showBubble = !showBubble;
+      await window.mukaOverlay?.setPrefs({ bubble: showBubble });
+    } else if (item.id === 'nudges') {
+      breakNudgesEnabled = !breakNudgesEnabled;
+      if (!breakNudgesEnabled) breakNudgeActive = false;
+      await window.mukaOverlay?.setPrefs({ breakNudges: breakNudgesEnabled });
+    } else if (item.id === 'focus') {
+      focusMode = !focusMode;
+      if (focusMode) {
+        voice?.cancel();
+        breakNudgeActive = false;
+      }
+      await window.mukaOverlay?.setPrefs({ focusMode });
+    } else if (item.id === 'dock') {
+      dockEnabled = !dockEnabled;
+      await window.mukaOverlay?.setPrefs({ dockEnabled });
+    } else if (item.id === 'autostart') {
+      autostartEnabled = !autostartEnabled;
+      await window.mukaOverlay?.setPrefs({ autostart: autostartEnabled });
+    }
+    renderMenu(true);
+    return;
+  }
+
+  if (item.kind === 'segmented') {
+    const nextVal =
+      segValue ??
+      item.options[(item.options.findIndex((o) => o.value === item.value) + 1) % item.options.length]?.value;
+    if (item.id === 'renderer') {
+      userSetRenderer = true;
+      rendererPref = nextVal === '3d' ? '3d' : 'svg';
+      if (rendererPref === '3d') webglUnavailable = false;
+      switchRenderer(rendererPref);
+      await window.mukaOverlay?.setPrefs({ renderer: activeRendererKind });
+    } else if (item.id === 'stream') {
+      if (nextVal === 'off') {
+        streamWindowEnabled = false;
+        await window.mukaOverlay?.setPrefs({ streamWindow: false });
+      } else {
+        streamWindowEnabled = true;
+        streamBg = nextVal === 'green' ? 'chroma' : nextVal === 'dark' ? 'dark' : 'transparent';
+        applyStreamBackground();
+        await window.mukaOverlay?.setPrefs({ streamWindow: true, streamBg });
+      }
+    }
+    renderMenu(true);
+  }
+}
+
+function renderMenu(preserveFocus = false) {
+  const model = getMenuModel();
+  const items = model[activeMenuTab];
+  if (menuFocusIdx < 0 || menuFocusIdx >= items.length) {
+    menuFocusIdx = nextFocusIndex(items, -1, 'Home');
+  }
+
+  ctxMenu.textContent = '';
+
+  // Header
+  const header = document.createElement('div');
+  header.className = 'ctx-header';
+  const title = document.createElement('span');
+  title.className = 'ctx-title';
+  title.textContent = 'nene & muka';
+  const stats = document.createElement('span');
+  stats.className = 'ctx-stats';
+  stats.textContent = `lv ${snap.stats.level} · mood ${Math.round(snap.stats.affection)}`;
+  header.append(title, stats);
+  ctxMenu.appendChild(header);
+
+  // Tab strip with sliding underline
+  const tabsBar = document.createElement('div');
+  tabsBar.className = 'ctx-tabs';
+  tabsBar.setAttribute('role', 'tablist');
+  MENU_TABS.forEach((tabId, tIdx) => {
+    const tBtn = document.createElement('button');
+    tBtn.type = 'button';
+    tBtn.className = 'ctx-tab' + (tabId === activeMenuTab ? ' active' : '');
+    tBtn.dataset.menuTab = tabId;
+    tBtn.setAttribute('role', 'tab');
+    tBtn.setAttribute('aria-selected', String(tabId === activeMenuTab));
+    tBtn.textContent = tabId;
+    tBtn.addEventListener('click', () => {
+      activeMenuTab = tabId;
+      menuFocusIdx = nextFocusIndex(model[tabId], -1, 'Home');
+      renderMenu(true);
+    });
+    tabsBar.appendChild(tBtn);
+    if (tabId === activeMenuTab) {
+      tabsBar.dataset.activeIdx = String(tIdx);
+    }
+  });
+  const indicator = document.createElement('span');
+  indicator.className = 'ctx-tab-indicator';
+  const activeIdx = MENU_TABS.indexOf(activeMenuTab);
+  indicator.style.transform = `translateX(${activeIdx * 100}%)`;
+  tabsBar.appendChild(indicator);
+  ctxMenu.appendChild(tabsBar);
+
+  // Body
+  const body = document.createElement('div');
+  body.className = 'ctx-body';
+  const focusEls: Array<HTMLElement | null> = new Array(items.length).fill(null);
+
+  if (activeMenuTab === 'care') {
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'ctx-actions-row';
+    const grid = document.createElement('div');
+    grid.className = 'ctx-swatch-grid';
+
+    items.forEach((item, idx) => {
+      if (item.kind === 'action') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ctx-action-btn';
+        btn.textContent = item.label;
+        btn.addEventListener('click', () => activateMenuItem(item));
+        actionsRow.appendChild(btn);
+        focusEls[idx] = btn;
+      } else if (item.kind === 'swatch') {
+        const btn = buildSwatchButton(item, () => activateMenuItem(item));
+        grid.appendChild(btn);
+        focusEls[idx] = btn;
+      }
+    });
+    body.append(actionsRow, grid);
+  } else if (activeMenuTab === 'closet') {
+    const grid = document.createElement('div');
+    grid.className = 'ctx-swatch-grid';
+    items.forEach((item, idx) => {
+      if (item.kind === 'swatch') {
+        const btn = buildSwatchButton(item, () => activateMenuItem(item));
+        grid.appendChild(btn);
+        focusEls[idx] = btn;
+      }
+    });
+    body.appendChild(grid);
+  } else {
+    const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss']);
+    const footer = document.createElement('div');
+    footer.className = 'ctx-footer';
+
+    items.forEach((item, idx) => {
+      if (item.kind === 'toggle') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ctx-toggle-row' + (item.on ? ' is-on' : '');
+        btn.setAttribute('role', 'menuitemcheckbox');
+        btn.setAttribute('aria-checked', String(item.on));
+        const lbl = document.createElement('span');
+        lbl.textContent = item.label;
+        const pill = document.createElement('span');
+        pill.className = 'ctx-toggle-pill';
+        pill.textContent = item.on ? 'on' : 'off';
+        btn.append(lbl, pill);
+        btn.addEventListener('click', () => activateMenuItem(item));
+        body.appendChild(btn);
+        focusEls[idx] = btn;
+      } else if (item.kind === 'segmented') {
+        const row = document.createElement('div');
+        row.className = 'ctx-seg-row';
+        row.tabIndex = 0;
+        const lbl = document.createElement('span');
+        lbl.className = 'ctx-seg-label';
+        lbl.textContent = item.label;
+        const grp = document.createElement('div');
+        grp.className = 'ctx-seg-group';
+        for (const opt of item.options) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'ctx-seg-chip' + (opt.value === item.value ? ' active' : '');
+          chip.textContent = opt.label;
+          chip.addEventListener('click', (e) => {
+            e.stopPropagation();
+            activateMenuItem(item, opt.value);
+          });
+          grp.appendChild(chip);
+        }
+        row.append(lbl, grp);
+        body.appendChild(row);
+        focusEls[idx] = row;
+      } else if (item.kind === 'action' && footerIds.has(item.id)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ctx-footer-btn' + (item.danger ? ' danger' : '');
+        btn.textContent = item.label;
+        btn.addEventListener('click', () => activateMenuItem(item));
+        footer.appendChild(btn);
+        focusEls[idx] = btn;
+      }
+    });
+    ctxMenu.append(body, footer);
+    if (preserveFocus && focusEls[menuFocusIdx]) {
+      focusEls[menuFocusIdx]?.focus();
+    }
+    return;
+  }
+
+  ctxMenu.appendChild(body);
+  if (preserveFocus && focusEls[menuFocusIdx]) {
+    focusEls[menuFocusIdx]?.focus();
+  }
+}
+
+function buildSwatchButton(
+  item: Extract<MenuItem, { kind: 'swatch' }>,
+  onClick: () => void
+): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ctx-swatch' + (item.equipped ? ' equipped' : '');
+  btn.disabled = item.locked;
+
+  const iconWrap = document.createElement('span');
+  iconWrap.className = 'ctx-swatch-icon';
+  iconWrap.innerHTML = item.icon;
+
+  const textWrap = document.createElement('span');
+  textWrap.className = 'ctx-swatch-text';
+  const lbl = document.createElement('span');
+  lbl.className = 'ctx-swatch-label';
+  lbl.textContent = item.label;
+  const hint = document.createElement('span');
+  hint.className = 'ctx-swatch-hint';
+  hint.textContent = item.hint;
+  textWrap.append(lbl, hint);
+
+  btn.append(iconWrap, textWrap);
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+// Right-click menu
+function openMenu(x: number, y: number) {
+  menuFocusIdx = 0;
+  ctxMenu.hidden = false;
+  if (!isStreamMode) {
+    window.mukaOverlay?.setMenuFocus?.(true);
+  }
+  renderMenu(true);
+  const mw = ctxMenu.offsetWidth || 232;
+  const mh = ctxMenu.offsetHeight || 276;
+  const mx = Math.max(8, Math.min(boundsW - mw - 8, x - mw / 2));
+  const my = Math.max(8, Math.min(boundsH - mh - 8, y - mh - 8));
+  ctxMenu.style.left = `${Math.round(mx)}px`;
+  ctxMenu.style.top = `${Math.round(my)}px`;
+  setClickThrough(false);
+}
+
+function closeMenu() {
+  if (!ctxMenu.hidden) {
+    ctxMenu.hidden = true;
+    if (!isStreamMode) {
+      window.mukaOverlay?.setMenuFocus?.(false);
+    }
+    setClickThrough(true);
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  if (ctxMenu.hidden) return;
+  const model = getMenuModel();
+  const items = model[activeMenuTab];
+
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeMenu();
+    return;
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    const cur = MENU_TABS.indexOf(activeMenuTab);
+    const next = (cur + (e.key === 'ArrowRight' ? 1 : -1) + MENU_TABS.length) % MENU_TABS.length;
+    activeMenuTab = MENU_TABS[next];
+    menuFocusIdx = nextFocusIndex(model[activeMenuTab], -1, 'Home');
+    renderMenu(true);
+    return;
+  }
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Home' || e.key === 'End') {
+    e.preventDefault();
+    menuFocusIdx = nextFocusIndex(items, menuFocusIdx, e.key);
+    renderMenu(true);
+    return;
+  }
+  if (e.key === 'Enter' || e.key === ' ') {
+    // Let focused tab buttons and individual segmented chips handle their own click activation.
+    if ((e.target as HTMLElement)?.closest('.ctx-tab, .ctx-seg-chip')) return;
+    const active = items[menuFocusIdx];
+    if (active) {
+      e.preventDefault();
+      activateMenuItem(active);
+    }
+  }
+});
+
+async function triggerPet(target: 'nene' | 'muka') {
+  const now = performance.now();
+  reactionKind = target === 'muka' ? 'muka' : 'pet';
+  reactionUntil = now + 3000;
+  if (target === 'muka') {
+    const head = lastFrameData.muka.points[0] || lastFrameData.pos;
+    burst('spark', head.x, head.y - 14, 7);
+  } else {
+    renderer.triggerSquish?.(0.16);
+    burst('heart', lastFrameData.pos.x, lastFrameData.pos.y - 96, 6);
+  }
+  const updated = await window.mukaOverlay?.pet(target);
+  if (updated) {
+    applySnapshot(updated);
+    if (updated.reaction?.text) reactionText = updated.reaction.text;
+  } else {
+    reactionText = target === 'muka' ? 'muka wiggled happily!' : 'nene smiled softly under her hoodie.';
+  }
+  maybeSpeak(reactionText, target === 'muka' ? 'muka' : 'nene', false);
+}
+
+async function triggerFeed(snack: string) {
+  const now = performance.now();
+  reactionKind = 'snack';
+  reactionUntil = now + 3400;
+  renderer.triggerSquish?.(0.15);
+  burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 72, 7);
+  burst('heart', lastFrameData.pos.x, lastFrameData.pos.y - 95, 3);
+  const updated = await window.mukaOverlay?.feed(snack);
+  if (updated) {
+    applySnapshot(updated);
+    if (updated.reaction?.text) reactionText = updated.reaction.text;
+  }
+  maybeSpeak(reactionText || 'yum!', 'nene', false);
+}
+
+function applySnapshot(next: PetSnapshot) {
+  const prevState = snap.state;
+  const prevLocked = snap.lockedIn;
+  snap = next;
+  if (next.state !== 'sleeping' && (next.lockedIn || next.state !== 'idle')) {
+    recordActivitySample(Date.now());
+  }
+  if (prevLocked && !next.lockedIn) {
+    lastStopAt = Date.now();
+  }
+  syncBabiesFromSnapshot(next);
+  syncBrainForce();
+
+  if (next.state === 'celebrating' && prevState !== 'celebrating') {
+    burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 90, 14);
+  } else if (next.state === 'error' && prevState !== 'error') {
+    burst('sweat', lastFrameData.pos.x + 20, lastFrameData.pos.y - 90, 3);
+  }
+
+  if (next.reaction && next.reaction.ts > lastReactionTs) {
+    lastReactionTs = next.reaction.ts;
+    reactionKind = next.reaction.kind;
+    reactionText = next.reaction.text;
+    reactionUntil = performance.now() + 3400;
+    if (next.reaction.kind !== 'muka') {
+      renderer.triggerSquish?.(0.14);
+    }
+    maybeSpeak(next.reaction.text, next.reaction.kind === 'muka' ? 'muka' : 'nene', false);
+  }
+}
+
+function layoutSig(n: NamedRects | null): string {
+  if (!n) return 'none';
+  const r = (x?: { x: number; y: number; width: number; height: number }) =>
+    x ? `${Math.round(x.x)},${Math.round(x.y)},${Math.round(x.width)},${Math.round(x.height)}` : '';
+  return `${r(n.chatInput)}|${r(n.sidePane)}|${r(n.terminal)}|${(n.editorTabs || [])
+    .map((t) => `${t.label}:${r(t.rect)}`)
+    .join(';')}`;
+}
+
+function getEffectiveLayout(now = Date.now()): NamedRects | null {
+  return resolveEffectiveLayout({
+    uiaLayout,
+    calibratedLayout,
+    win: { x: 0, y: 0, width: boundsW, height: boundsH },
+    now,
+    lastUiaMatchAt,
+    firstVisibleAt,
+    fallbackMs: UIA_FALLBACK_MS,
+  });
+}
+
+function rebuildSurfaces() {
+  const effective = getEffectiveLayout();
+  lastLayoutSig = layoutSig(effective);
+  const base = windowSurfaces(boundsW, boundsH);
+  surfaces = namedToSurfaces(effective, base);
+}
+
+function updateViewport(w: number, h: number) {
+  boundsW = Math.max(300, w);
+  boundsH = Math.max(220, h);
+  rebuildSurfaces();
+  renderer.resize(boundsW, boundsH);
+  resizeCanvas();
+}
+
+mountWorkStack(workStack);
+window.mukaOverlay?.onBounds((b) => updateViewport(b.width, b.height));
+window.mukaOverlay?.onState((next) => applySnapshot(next));
+window.mukaOverlay?.onLayout?.((layout) => {
+  uiaLayout = layout;
+  if (hasAnyLayoutRegion(layout)) {
+    lastUiaMatchAt = Date.now();
+  }
+  rebuildSurfaces();
+});
+window.mukaOverlay?.onWork((item) => {
+  recordActivitySample(Date.now());
+  if (item?.file) lastFileWorkItem = item;
+  if (!focusMode) pushWorkCard(item);
+});
+window.mukaOverlay?.onWorkUpdate((upd) => {
+  if (!focusMode) updateWorkCardOutput(upd.id, upd);
+});
+window.mukaOverlay?.onGitEvent?.((ev) => {
+  if (!ev) return;
+  const pos = lastFrameData.pos;
+  if (ev.kind === 'commit' || ev.kind === 'initial') {
+    const shortMsg = String(ev.msg || '').slice(0, 50);
+    reactionKind = 'pet';
+    reactionText = `committed: ${shortMsg}`;
+    reactionUntil = performance.now() + 3200;
+    setOneShot('cheer', 'happy', 3000);
+    burst('confetti', pos.x, pos.y - 90, 16);
+    maybeSpeak(reactionText, 'nene', false);
+  } else if (ev.kind === 'amend') {
+    reactionKind = 'pet';
+    reactionText = 'quietly amended that commit...';
+    reactionUntil = performance.now() + 3000;
+    setOneShot('flustered', 'surprised', 3000);
+    maybeSpeak(reactionText, 'nene', false);
+  } else if (ev.kind === 'checkout') {
+    reactionKind = 'pet';
+    reactionText = `switched to ${ev.to || 'branch'}`;
+    reactionUntil = performance.now() + 3000;
+    setOneShot('peek', 'default', 3000);
+    maybeSpeak(reactionText, 'nene', false);
+  } else if (ev.kind === 'reset') {
+    reactionKind = 'pet';
+    reactionText = 'whoa, git reset!';
+    reactionUntil = performance.now() + 3000;
+    setOneShot('flustered', 'surprised', 3000);
+    burst('sweat', pos.x + 20, pos.y - 90, 3);
+    maybeSpeak(reactionText, 'nene', false);
+  } else if (ev.kind === 'merge') {
+    reactionKind = 'pet';
+    reactionText = 'clean merge! high-five!';
+    reactionUntil = performance.now() + 3000;
+    setOneShot('cheer', 'happy', 3000);
+    burst('spark', pos.x, pos.y - 80, 12);
+    maybeSpeak(reactionText, 'muka', false);
+  } else if (ev.kind === 'push') {
+    reactionKind = 'pet';
+    reactionText = 'pushed! paper plane away~';
+    reactionUntil = performance.now() + 3000;
+    setOneShot('cheer', 'happy', 3000);
+    particles.push({
+      x: pos.x + 18,
+      y: pos.y - 88,
+      vx: 70,
+      vy: -150,
+      life: 0,
+      maxLife: 2.6,
+      size: 10,
+      color: '#EFE9DF',
+      kind: 'plane',
+    });
+    maybeSpeak(reactionText, 'muka', false);
+  }
+});
+window.mukaOverlay?.onTestSummary?.((summary) => {
+  if (!summary) return;
+  scoreboardText = `✓ ${summary.passed}  ✗ ${summary.failed}`;
+  scoreboardUntil = performance.now() + 6000;
+  if (summary.failed > 0) {
+    setOneShot('flustered', 'error', 3000);
+    burst('sweat', lastFrameData.pos.x + 20, lastFrameData.pos.y - 90, 3);
+    maybeSpeak('uh oh, tests failed', 'nene', false);
+  } else {
+    burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 80, 8);
+    maybeSpeak('tests passed!', 'muka', false);
+  }
+});
+window.mukaOverlay?.onUnlock?.((item) => {
+  if (!item) return;
+  reactionKind = 'pet';
+  reactionText = `unlocked: ${String(item.label || item.id).toLowerCase()}!`;
+  reactionUntil = performance.now() + 4000;
+  setOneShot('cheer', 'happy', 3000);
+  burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 90, 16);
+  maybeSpeak(reactionText, 'nene', false);
+});
+
+function applyPrefs(p: OverlayPrefs, initial = false) {
+  const nextRoam = Boolean(p.roam);
+  if (nextRoam && !roamEnabled) customAnchor = null;
+  roamEnabled = nextRoam;
+  showBubble = Boolean(p.bubble);
+  focusMode = Boolean(p.focusMode);
+  dockEnabled = Boolean(p.dockEnabled);
+  voiceEnabled = p.voice !== false;
+  voiceVolume = typeof p.volume === 'number' ? p.volume : 0.25;
+  voice?.setVolume(voiceVolume);
+  if (focusMode || !voiceEnabled) voice?.cancel();
+  breakNudgesEnabled = p.breakNudges !== false;
+  if (!breakNudgesEnabled || focusMode) breakNudgeActive = false;
+  streamWindowEnabled = Boolean(p.streamWindow);
+  autostartEnabled = p.autostart !== false;
+  if (p.streamBg === 'transparent' || p.streamBg === 'chroma' || p.streamBg === 'dark') {
+    streamBg = p.streamBg;
+    applyStreamBackground();
+  }
+  currentOutfit = p.outfit ?? null;
+  renderer.setOutfit?.(effectiveOutfit());
+  if (p.layout !== undefined) {
+    calibratedLayout = p.layout;
+    rebuildSurfaces();
+  }
+  if ((!initial || !userSetRenderer) && (p.renderer === '3d' || p.renderer === 'svg')) {
+    rendererPref = p.renderer;
+    switchRenderer(rendererPref);
+  }
+  syncBrainForce();
+}
+
+window.mukaOverlay?.onPrefsChanged((p) => {
+  if (p) applyPrefs(p, false);
+});
+window.mukaOverlay?.getPrefs().then((p) => {
+  if (p) applyPrefs(p, true);
+});
+window.mukaOverlay?.onExit(() => {
+  closeMenu();
+  calibration.cancel();
+  cancelActivePointer();
+  cancelExitTimer();
+  voice?.cancel();
+  exiting = true;
+  renderer.setOpacity?.(0);
+  exitFadeTimer = window.setTimeout(() => {
+    exitFadeTimer = null;
+    exiting = false;
+    window.mukaOverlay?.ackExit();
+  }, 205);
+});
+window.mukaOverlay?.onEnter(() => {
+  cancelExitTimer();
+  exiting = false;
+  renderer.setOpacity?.(1);
+  brain.summon(clampPosToWindow({ x: boundsW - 96, y: floorY() - 28 }));
+});
+window.mukaOverlay?.onSummon((pt) => {
+  if (!pt) return;
+  cancelExitTimer();
+  exiting = false;
+  renderer.setOpacity?.(1);
+  const clamped = clampPosToWindow(pt);
+  brain.summon(clamped);
+  customAnchor = { x: clamped.x, y: floorY() };
+  renderer.triggerSquish?.(0.16);
+  burst('spark', clamped.x, clamped.y - 70, 9);
+});
+window.mukaOverlay?.onRasterizeLogo((svgText) => {
+  if (!svgText) return;
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const g = c.getContext('2d');
+    if (g) {
+      g.drawImage(img, 0, 0, 128, 128);
+      window.mukaOverlay?.sendIconDataUrl(c.toDataURL('image/png'));
+    }
+  };
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`;
+});
+window.mukaOverlay?.onVisibility((visible) => {
+  isOverlayVisible = visible;
+  renderer.setVisible?.(visible);
+  if (visible) {
+    if (firstVisibleAt === 0) firstVisibleAt = Date.now();
+    renderer.setOpacity?.(1);
+    scheduleTick();
+  } else {
+    calibration.cancel();
+    cancelActivePointer();
+    cancelExitTimer();
+    voice?.cancel();
+    exiting = false;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
+});
+
+window.addEventListener('resize', () => {
+  updateViewport(window.innerWidth, window.innerHeight);
+});
+
+resizeCanvas();
+scheduleTick();

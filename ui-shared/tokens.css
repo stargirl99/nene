@@ -1,0 +1,66 @@
+/* Shared 2am desk notebook tokens — single source of truth for side pane, overlay, and dock. */
+:root {
+  --desk: #131216;
+  --paper: #1B1A1F;
+  --paper-raised: #232128;
+  --line: rgba(236, 226, 208, 0.10);
+  --line-strong: rgba(236, 226, 208, 0.18);
+
+  --ink: #ECE3D2;
+  --ink-2: #B3A994;
+  /* Tuned slightly lighter than #8C8475 so --ink-3 clears 4.5:1 WCAG AA on --paper-raised. */
+  --ink-3: #968E7F;
+
+  --bubble-paper: #E9E0CD;
+  --bubble-ink: #1E1B17;
+
+  --amber: #D9A45B;
+  --terra: #C97A5C;
+  --sage: #7EA88C;
+  /* Tuned to #D2777F so dark --rose clears 4.5:1 on --paper-raised (#232128). */
+  --rose: #D2777F;
+  --slate: #7F97B8;
+
+  --chroma-bg: #00FF00;
+  --stream-dark: #11131B;
+
+  --r-1: 3px;
+  --r-2: 6px;
+  --r-bubble: 14px;
+
+  --shadow-1: 0 1px 0 rgba(0, 0, 0, 0.35), 0 8px 20px -6px rgba(0, 0, 0, 0.50);
+  --shadow-approval: 0 1px 0 rgba(0, 0, 0, 0.35), 0 0 0 2px rgba(217, 164, 91, 0.55), 0 8px 20px -6px rgba(0, 0, 0, 0.50);
+
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --font-display: 'Instrument Serif', Georgia, serif;
+  --font-ui: 'IBM Plex Sans', 'Segoe UI', sans-serif;
+  --font-pixel: 'Departure Mono', 'IBM Plex Mono', monospace;
+  --font-code: 'IBM Plex Mono', Consolas, monospace;
+}
+
+[data-theme="light"] {
+  --desk: #EFE9DC;
+  --paper: #F7F2E7;
+  --paper-raised: #FCF9F2;
+  --line: rgba(31, 27, 22, 0.11);
+  --line-strong: rgba(31, 27, 22, 0.22);
+
+  --ink: #1F1B16;
+  --ink-2: #4A433A;
+  --ink-3: #635B50;
+
+  --bubble-paper: #FAF5E8;
+  --bubble-ink: #1E1B17;
+
+  /* Darkened to #80500D so light --amber clears 4.5:1 on all three paper/desk surfaces and --desk on --amber. */
+  --amber: #80500D;
+  --terra: #A45238;
+  --sage: #3D6E4E;
+  --rose: #9E3B45;
+  --slate: #435D80;
+
+  --shadow-1: 0 1px 0 rgba(31, 27, 22, 0.08), 0 8px 20px -6px rgba(31, 27, 22, 0.16);
+  --shadow-approval: 0 1px 0 rgba(31, 27, 22, 0.08), 0 0 0 2px rgba(166, 110, 36, 0.55), 0 8px 20px -6px rgba(31, 27, 22, 0.16);
+}
+

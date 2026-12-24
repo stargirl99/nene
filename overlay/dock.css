@@ -1,0 +1,402 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+button:focus-visible {
+  outline: 1.5px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.dock-card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px 6px;
+  border-radius: var(--r-2);
+  background: var(--paper-raised);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-1);
+  color: var(--ink);
+  cursor: pointer;
+  opacity: 1;
+  transform: translateX(0);
+  transition: border-color 160ms var(--ease);
+}
+
+.dock-card:hover {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line-strong));
+}
+
+.dock-card.entering {
+  animation: dock-in 180ms var(--ease) forwards;
+}
+
+.dock-card.exiting {
+  animation: dock-out 150ms var(--ease) forwards;
+}
+
+@keyframes dock-in {
+  from { opacity: 0; transform: translateX(20px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes dock-out {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(20px); }
+}
+
+.dock-card[data-state="error"] {
+  border-color: var(--rose);
+}
+
+.dock-card[data-state="celebrating"] {
+  border-color: var(--sage);
+}
+
+.dock-card[data-approval="true"] {
+  border-color: var(--amber);
+  animation: dock-approval-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes dock-approval-pulse {
+  0%, 100% {
+    box-shadow: var(--shadow-1);
+    border-color: color-mix(in srgb, var(--amber) 55%, var(--line-strong));
+  }
+  50% {
+    box-shadow: var(--shadow-approval);
+    border-color: var(--amber);
+  }
+}
+
+.dock-main {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.dock-mascot {
+  width: 72px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.dock-mascot svg {
+  width: 72px;
+  height: 82px;
+}
+
+.dock-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dock-top {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.dock-glyph {
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  color: var(--amber);
+  flex-shrink: 0;
+}
+
+.dock-card[data-state="coding"] .dock-glyph { color: var(--terra); }
+.dock-card[data-state="thinking"] .dock-glyph { color: var(--slate); }
+.dock-card[data-state="reading"] .dock-glyph { color: var(--sage); }
+.dock-card[data-state="error"] .dock-glyph { color: var(--rose); }
+.dock-card[data-state="celebrating"] .dock-glyph { color: var(--sage); }
+.dock-card[data-state="sleeping"] .dock-glyph { color: var(--ink-3); }
+
+.dock-tag {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 14px;
+  line-height: 1.1;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock-card[data-approval="true"] .dock-tag { color: var(--amber); }
+.dock-card[data-state="error"] .dock-tag { color: var(--rose); }
+
+.dock-caret {
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  color: var(--amber);
+  flex-shrink: 0;
+  animation: dock-caret-blink 1.06s steps(2) infinite;
+}
+
+@keyframes dock-caret-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.dock-level {
+  margin-left: auto;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.dock-icon-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-1);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), color 150ms var(--ease), border-color 150ms var(--ease);
+}
+
+.dock-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.dock-icon-btn:hover {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.dock-icon-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--amber) 14%, var(--paper));
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.dock-reason {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.dock-ticker {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: auto;
+  overflow: hidden;
+}
+
+.ticker-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 2px 6px 2px 8px;
+  border-radius: var(--r-1);
+  border: none;
+  background: var(--paper);
+  box-shadow: inset 3px 0 0 var(--amber);
+  color: var(--ink-2);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.ticker-row[data-kind="edit"] { box-shadow: inset 3px 0 0 var(--terra); }
+.ticker-row[data-kind="write"] { box-shadow: inset 3px 0 0 var(--sage); }
+.ticker-row[data-kind="command"] { box-shadow: inset 3px 0 0 var(--amber); }
+
+.ticker-row:hover,
+.ticker-row.active {
+  background: var(--desk);
+  color: var(--ink);
+}
+
+.dock-card.showing-diff .dock-main {
+  display: none;
+}
+
+.dock-expand {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-code);
+  font-size: 10px;
+  line-height: 1.35;
+  overflow: hidden;
+}
+
+.dock-expand[hidden] {
+  display: none;
+}
+
+.dock-expand-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.dock-expand-title {
+  color: var(--amber);
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock-expand-close {
+  width: 20px;
+  height: 18px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.dock-expand-lines {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.dock-diff-line {
+  padding: 0 6px;
+  border-left: 2px solid transparent;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+
+.dock-diff-line.add {
+  border-left-color: var(--sage);
+  color: var(--ink);
+}
+
+.dock-diff-line.del {
+  border-left-color: var(--rose);
+  color: var(--ink);
+}
+
+.dock-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.dock-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 8px;
+}
+
+.turn-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--sage);
+}
+
+.turn-dot.err {
+  background: var(--rose);
+}
+
+.turn-more {
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  color: var(--ink-3);
+}
+
+.dock-babies {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.dock-baby {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 12px;
+  border-radius: var(--r-1);
+  background: color-mix(in srgb, var(--terra) 25%, var(--paper));
+  border: 1px solid var(--line-strong);
+}
+
+.dock-baby-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.dock-baby[data-state="coding"] .dock-baby-dot { background: var(--terra); }
+.dock-baby[data-state="thinking"] .dock-baby-dot { background: var(--slate); }
+.dock-baby[data-state="reading"] .dock-baby-dot { background: var(--sage); }
+.dock-baby[data-state="error"] .dock-baby-dot { background: var(--rose); }
+.dock-baby[data-state="celebrating"] .dock-baby-dot { background: var(--sage); }
+
+.dock-baby-more {
+  font-family: var(--font-pixel);
+  font-size: 9px;
+  color: var(--amber);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nene &amp; Muka Overlay</title>
+  <style>/*__OVERLAY_CSS__*/</style>
+</head>
+<body>
+  <canvas id="fx-canvas" class="fx-canvas" aria-hidden="true"></canvas>
+
+  <div id="work-stack" class="work-stack" aria-live="polite"></div>
+
+  <div id="thought-bubble" class="thought-bubble interactive" data-state="idle" data-approval="false" hidden>
+    <div class="bubble-head">
+      <span id="bubble-tag" class="bubble-tag">idle</span>
+    </div>
+    <div id="bubble-body" class="bubble-body"></div>
+    <div id="bubble-sub" class="bubble-sub" hidden></div>
+    <div id="bubble-actions" class="bubble-actions" hidden>
+      <button type="button" class="bubble-action-btn" id="nudge-stretch">ok, stretching</button>
+      <button type="button" class="bubble-action-btn secondary" id="nudge-later">later</button>
+    </div>
+    <svg id="bubble-tail" class="bubble-tail" viewBox="0 0 18 10" width="18" height="10" aria-hidden="true">
+      <path class="bubble-tail-fill" d="M1 0 L9 9 L17 0 Z"/>
+      <path class="bubble-tail-stroke" d="M1 0 L9 9 L17 0" fill="none"/>
+    </svg>
+  </div>
+
+  <div id="actor-stage" class="actor-stage"></div>
+
+  <div id="ctx-menu" class="ctx-menu interactive" hidden role="menu" tabindex="-1"></div>
+
+  <script>/*__OVERLAY_JS__*/</script>
+</body>
+</html>

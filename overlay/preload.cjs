@@ -1,0 +1,106 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('mukaOverlay', {
+  isDebug: process.env.MUKA_DEBUG === '1',
+  setIgnoreMouse: (ignore) => ipcRenderer.send('muka:ignore-mouse', Boolean(ignore)),
+  pet: (target) => ipcRenderer.invoke('muka:pet', target),
+  feed: (snack) => ipcRenderer.invoke('muka:feed', snack),
+  setPreview: (state) => ipcRenderer.invoke('muka:preview', state),
+  getPrefs: () => ipcRenderer.invoke('muka:prefs-get'),
+  setPrefs: (patch) => ipcRenderer.invoke('muka:prefs-set', patch),
+  focusAntigravity: () => ipcRenderer.invoke('muka:focus-ag'),
+  sendIconDataUrl: (url) => ipcRenderer.send('muka:icon-data-url', String(url || '')),
+  ackExit: () => ipcRenderer.send('muka:exit-done'),
+  ackDockExit: () => ipcRenderer.send('muka:dock-exit-done'),
+  setFollowFocus: (onlyWhenFocused) => ipcRenderer.send('muka:follow-focus', Boolean(onlyWhenFocused)),
+  setCalibrating: (active) => ipcRenderer.send('muka:set-calibrating', Boolean(active)),
+  setMenuFocus: (open) => ipcRenderer.send('muka:set-menu-focus', Boolean(open)),
+  markBabyHome: (childId) => ipcRenderer.send('muka:baby-home', String(childId || '')),
+  getTurn: () => ipcRenderer.invoke('muka:get-turn'),
+  quit: () => ipcRenderer.send('muka:quit'),
+  onState: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('muka:state', handler);
+    return () => ipcRenderer.removeListener('muka:state', handler);
+  },
+  onWork: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('muka:work', handler);
+    return () => ipcRenderer.removeListener('muka:work', handler);
+  },
+  onWorkUpdate: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('muka:work-update', handler);
+    return () => ipcRenderer.removeListener('muka:work-update', handler);
+  },
+  onBounds: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('muka:bounds', handler);
+    return () => ipcRenderer.removeListener('muka:bounds', handler);
+  },
+  onVisibility: (cb) => {
+    const handler = (_e, visible) => cb(Boolean(visible));
+    ipcRenderer.on('muka:visibility', handler);
+    return () => ipcRenderer.removeListener('muka:visibility', handler);
+  },
+  onPrefsChanged: (cb) => {
+    const handler = (_e, prefs) => cb(prefs);
+    ipcRenderer.on('muka:prefs-changed', handler);
+    return () => ipcRenderer.removeListener('muka:prefs-changed', handler);
+  },
+  onExit: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('muka:exit', handler);
+    return () => ipcRenderer.removeListener('muka:exit', handler);
+  },
+  onEnter: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('muka:enter', handler);
+    return () => ipcRenderer.removeListener('muka:enter', handler);
+  },
+  onDockEnter: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('muka:dock-enter', handler);
+    return () => ipcRenderer.removeListener('muka:dock-enter', handler);
+  },
+  onDockExit: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('muka:dock-exit', handler);
+    return () => ipcRenderer.removeListener('muka:dock-exit', handler);
+  },
+  onSummon: (cb) => {
+    const handler = (_e, pt) => cb(pt);
+    ipcRenderer.on('muka:summon', handler);
+    return () => ipcRenderer.removeListener('muka:summon', handler);
+  },
+  onRasterizeLogo: (cb) => {
+    const handler = (_e, svgText) => cb(svgText);
+    ipcRenderer.on('muka:rasterize-logo', handler);
+    return () => ipcRenderer.removeListener('muka:rasterize-logo', handler);
+  },
+  onDebugAction: (cb) => {
+    const handler = (_e, action) => cb(action);
+    ipcRenderer.on('muka:debug-action', handler);
+    return () => ipcRenderer.removeListener('muka:debug-action', handler);
+  },
+  onLayout: (cb) => {
+    const handler = (_e, layout) => cb(layout);
+    ipcRenderer.on('muka:layout', handler);
+    return () => ipcRenderer.removeListener('muka:layout', handler);
+  },
+  onGitEvent: (cb) => {
+    const handler = (_e, ev) => cb(ev);
+    ipcRenderer.on('muka:git-event', handler);
+    return () => ipcRenderer.removeListener('muka:git-event', handler);
+  },
+  onTestSummary: (cb) => {
+    const handler = (_e, summary) => cb(summary);
+    ipcRenderer.on('muka:test-summary', handler);
+    return () => ipcRenderer.removeListener('muka:test-summary', handler);
+  },
+  onUnlock: (cb) => {
+    const handler = (_e, item) => cb(item);
+    ipcRenderer.on('muka:unlock', handler);
+    return () => ipcRenderer.removeListener('muka:unlock', handler);
+  },
+});

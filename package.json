@@ -1,0 +1,31 @@
+{
+  "name": "muka-pet",
+  "version": "0.9.0-beta.1",
+  "description": "Antigravity companion plugin and desktop shimeji overlay (Nene & Muka)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"tests/*.test.mjs\"",
+    "build:ui": "node scripts/build-ui.mjs",
+    "build": "npm run build:ui",
+    "install-plugin": "node scripts/install-plugin.mjs",
+    "shimeji": "electron overlay/main.mjs",
+    "float": "node scripts/float-window.mjs",
+    "float:mini": "node scripts/float-window.mjs --mini"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "highlight.js": "^11.13.0",
+    "three": "0.188.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@fontsource/departure-mono": "^5.2.2",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@fontsource/instrument-serif": "^5.3.1",
+    "@modelcontextprotocol/ext-apps": "latest",
+    "@types/three": "0.188.0",
+    "electron": "^45.8.2",
+    "esbuild": "^0.25.0"
+  }
+}

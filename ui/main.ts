@@ -1,0 +1,707 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps';
+import { cardTitle, collapseDiff } from '../server/work-items.mjs';
+import { formatHeaderMeta, type WorkItem } from '../overlay/work-card-helpers.ts';
+import { COPY } from '../ui-shared/copy.mjs';
+import {
+  SNACK_ICONS,
+  STATE_GLYPH,
+  UI_ICONS,
+  tickMeter,
+  type SnackId,
+} from '../ui-shared/icons.ts';
+import { MascotStage, type MascotState } from './mascot';
+
+interface TurnStep {
+  ts: number;
+  state: string;
+  tool: string;
+  reason: string;
+  work: WorkItem | null;
+  error?: string;
+}
+
+interface DiaryResponse {
+  date: string;
+  markdown: string;
+  availableDates?: string[];
+}
+
+interface LogEntry {
+  id: string;
+  ts: number;
+  state: MascotState;
+  event: string;
+  tool: string;
+  detail: string;
+}
+
+interface PetSnapshot {
+  now: number;
+  names: { girl: string; pet: string };
+  state: MascotState;
+  detail: string;
+  reasoning?: string;
+  tool: string;
+  isPreview: boolean;
+  reaction: { kind: 'pet' | 'muka' | 'snack'; text: string; ts: number } | null;
+  idleSeconds: number;
+  stats: {
+    affection: number;
+    energy: number;
+    xp: number;
+    level: number;
+    nextLevelXp: number;
+    pats: number;
+    snacks: number;
+    tasksCompleted: number;
+    toolsObserved: number;
+    errorsSurvived: number;
+    streak: number;
+  };
+  work?: WorkItem[];
+  log: LogEntry[];
+}
+
+const ALL_STATES: Array<{ id: MascotState | null; label: string }> = [
+  { id: null, label: 'live' },
+  { id: 'idle', label: 'idle' },
+  { id: 'thinking', label: 'thinking' },
+  { id: 'reading', label: 'reading' },
+  { id: 'analyzing', label: 'analyzing' },
+  { id: 'coding', label: 'coding' },
+  { id: 'running', label: 'running' },
+  { id: 'browsing', label: 'browsing' },
+  { id: 'delegating', label: 'agents' },
+  { id: 'error', label: 'error' },
+  { id: 'celebrating', label: 'done' },
+  { id: 'sleeping', label: 'sleep' },
+];
+
+const STATE_LABELS: Record<MascotState, string> = {
+  idle: 'idle',
+  thinking: 'thinking',
+  reading: 'reading',
+  analyzing: 'analyzing',
+  coding: 'coding',
+  running: 'running',
+  browsing: 'browsing',
+  delegating: 'delegating',
+  error: 'error',
+  celebrating: 'done',
+  sleeping: 'asleep',
+};
+
+const el = {
+  shell: document.getElementById('app') as HTMLElement,
+  stageFrame: document.getElementById('stage-frame') as HTMLElement,
+  fxCanvas: document.getElementById('fx-canvas') as HTMLCanvasElement,
+  puppetMount: document.getElementById('puppet-mount') as HTMLElement,
+  levelPill: document.getElementById('level-pill') as HTMLElement,
+  statusLine: document.getElementById('status-line') as HTMLElement,
+  stateGlyph: document.getElementById('state-glyph') as HTMLElement,
+  captionText: document.getElementById('caption-text') as HTMLElement,
+  pinBtn: document.getElementById('toggle-pin') as HTMLButtonElement,
+  compactBtn: document.getElementById('toggle-compact') as HTMLButtonElement,
+  previewBtn: document.getElementById('toggle-preview') as HTMLButtonElement,
+  previewBar: document.getElementById('preview-bar') as HTMLElement,
+  previewChips: document.getElementById('preview-chips') as HTMLElement,
+  previewIndicator: document.getElementById('preview-indicator') as HTMLElement,
+  exitPreviewBtn: document.getElementById('exit-preview') as HTMLButtonElement,
+  meterAffection: document.getElementById('meter-affection') as HTMLElement,
+  valAffection: document.getElementById('val-affection') as HTMLElement,
+  meterEnergy: document.getElementById('meter-energy') as HTMLElement,
+  valEnergy: document.getElementById('val-energy') as HTMLElement,
+  meterXp: document.getElementById('meter-xp') as HTMLElement,
+  valXp: document.getElementById('val-xp') as HTMLElement,
+  btnPetNene: document.getElementById('btn-pet-nene') as HTMLButtonElement,
+  btnPetMuka: document.getElementById('btn-pet-muka') as HTMLButtonElement,
+  statSummary: document.getElementById('stat-summary') as HTMLElement,
+  tabLog: document.getElementById('tab-log') as HTMLButtonElement,
+  tabWork: document.getElementById('tab-work') as HTMLButtonElement,
+  tabTurn: document.getElementById('tab-turn') as HTMLButtonElement,
+  tabDiary: document.getElementById('tab-diary') as HTMLButtonElement,
+  activityPane: document.getElementById('activity-pane') as HTMLElement,
+  activityLog: document.getElementById('activity-log') as HTMLElement,
+  workFeed: document.getElementById('work-feed') as HTMLElement,
+  turnFeed: document.getElementById('turn-feed') as HTMLElement,
+  diaryFeed: document.getElementById('diary-feed') as HTMLElement,
+};
+
+// Mount hand-drawn SVG icons on header buttons and snack shelf
+el.pinBtn.innerHTML = UI_ICONS.pin;
+el.compactBtn.innerHTML = UI_ICONS.mini;
+el.previewBtn.innerHTML = UI_ICONS.poses;
+document.querySelectorAll<HTMLButtonElement>('.snack-btn').forEach((btn) => {
+  const id = btn.dataset.snack as SnackId | undefined;
+  if (id && SNACK_ICONS[id]) {
+    btn.innerHTML = SNACK_ICONS[id];
+  }
+});
+
+let transportMode: 'none' | 'mcp' | 'http' = 'none';
+let activeTab: 'log' | 'work' | 'turn' | 'diary' = 'log';
+let selectedDiaryDate = '';
+let pinned = true;
+let pollInFlight = false;
+let lastState: MascotState = 'idle';
+let lastReactionTs = 0;
+let currentPreview: MascotState | null = null;
+let lastLogSignature = '';
+let lastWorkSignature = '';
+
+const stage = new MascotStage(el.puppetMount, el.fxCanvas, {
+  onPetNene: () => handlePet('nene'),
+  onPetMuka: () => handlePet('muka'),
+});
+
+const app = new App({ name: 'Nene & Muka', version: '1.0.0' }, {});
+
+function applyTheme(ctx: { theme?: string; styles?: { variables?: Record<string, string | undefined> } } | undefined) {
+  if (!ctx) return;
+  if (ctx.theme) {
+    applyDocumentTheme(ctx.theme as 'light' | 'dark');
+    document.documentElement.dataset.theme = ctx.theme;
+  }
+  if (ctx.styles?.variables) {
+    applyHostStyleVariables(ctx.styles.variables);
+  }
+}
+
+function formatTime(ts: number): string {
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function renderSnapshot(snap: PetSnapshot | undefined) {
+  if (!snap || !snap.state) return;
+
+  const prevState = lastState;
+  lastState = snap.state;
+  currentPreview = snap.isPreview ? snap.state : null;
+
+  stage.setState(snap.state);
+
+  if (snap.state === 'error' && prevState !== 'error') {
+    el.stageFrame.classList.remove('shake');
+    void el.stageFrame.offsetWidth;
+    el.stageFrame.classList.add('shake');
+  }
+
+  if (snap.reaction && snap.reaction.ts > lastReactionTs) {
+    lastReactionTs = snap.reaction.ts;
+    stage.triggerReaction(snap.reaction.kind);
+  }
+
+  el.stageFrame.dataset.state = snap.state;
+  el.statusLine.dataset.state = snap.state;
+  el.stateGlyph.textContent = STATE_GLYPH[snap.state] || '·';
+  el.levelPill.textContent = `lv ${snap.stats.level}`;
+
+  const caption = snap.reaction?.text || snap.reasoning || snap.detail;
+  el.captionText.textContent = caption;
+  el.captionText.title = caption;
+
+  el.previewIndicator.hidden = !snap.isPreview;
+  syncPreviewChipHighlight();
+
+  // Vitals as Departure Mono pixel tick meters
+  const aff = Math.max(0, Math.min(100, Math.round(snap.stats.affection)));
+  const eng = Math.max(0, Math.min(100, Math.round(snap.stats.energy)));
+  const xpPct = Math.max(0, Math.min(100, Math.round((snap.stats.xp / Math.max(1, snap.stats.nextLevelXp)) * 100)));
+
+  el.meterAffection.textContent = tickMeter(aff);
+  el.valAffection.textContent = String(aff);
+  el.meterEnergy.textContent = tickMeter(eng);
+  el.valEnergy.textContent = String(eng);
+  el.meterXp.textContent = tickMeter(xpPct);
+  el.valXp.textContent = `${snap.stats.xp}/${snap.stats.nextLevelXp}`;
+
+  // Quiet single-sentence counters summary
+  const tCount = snap.stats.tasksCompleted;
+  el.statSummary.textContent = `${tCount} ${tCount === 1 ? 'task' : 'tasks'} · ${snap.stats.toolsObserved} tool calls · streak ${snap.stats.streak}`;
+
+  // Activity Log (only repaint DOM when entries change)
+  const sig = snap.log.map((item) => item.id).join('|');
+  if (sig !== lastLogSignature) {
+    lastLogSignature = sig;
+    if (!snap.log.length) {
+      const empty = document.createElement('div');
+      empty.className = 'log-empty';
+      empty.textContent = COPY.logEmpty;
+      el.activityLog.replaceChildren(empty);
+    } else {
+      const frag = document.createDocumentFragment();
+      for (const item of snap.log) {
+        const row = document.createElement('div');
+        row.className = 'log-item';
+
+        const tsSpan = document.createElement('span');
+        tsSpan.className = 'log-ts';
+        tsSpan.textContent = formatTime(item.ts);
+
+        const glyphSpan = document.createElement('span');
+        glyphSpan.className = 'log-glyph';
+        glyphSpan.dataset.state = item.state;
+        glyphSpan.textContent = STATE_GLYPH[item.state] || '·';
+
+        const detailSpan = document.createElement('span');
+        detailSpan.className = 'log-detail';
+        detailSpan.textContent = item.detail;
+        detailSpan.title = item.detail;
+
+        row.append(tsSpan, glyphSpan, detailSpan);
+        frag.appendChild(row);
+      }
+      el.activityLog.replaceChildren(frag);
+    }
+  }
+
+  const workItems = Array.isArray(snap.work) ? snap.work : [];
+  const workSig = workItems.map((w) => `${w.id}:${w.exitCode ?? ''}`).join('|');
+  if (workSig !== lastWorkSignature) {
+    lastWorkSignature = workSig;
+    renderWorkFeed(workItems);
+  }
+}
+
+function renderWorkFeed(items: WorkItem[]) {
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = COPY.workEmpty;
+    el.workFeed.replaceChildren(empty);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const item of items) {
+    const meta = formatHeaderMeta(item);
+    const card = document.createElement('div');
+    card.className = 'pane-card';
+    card.dataset.kind = item.kind;
+
+    const head = document.createElement('div');
+    head.className = 'pane-card-head';
+    const fileEl = document.createElement('span');
+    fileEl.className = 'pane-card-file';
+    fileEl.textContent = meta.label;
+    fileEl.title = meta.label;
+    const metaEl = document.createElement('span');
+    metaEl.className = 'pane-card-meta';
+    if (meta.added) {
+      const a = document.createElement('span');
+      a.className = 'pane-add';
+      a.textContent = meta.added;
+      metaEl.appendChild(a);
+    }
+    if (meta.removed) {
+      const r = document.createElement('span');
+      r.className = 'pane-del';
+      r.textContent = meta.removed;
+      metaEl.appendChild(r);
+    }
+    if (meta.badge) {
+      const b = document.createElement('span');
+      b.className = 'pane-badge';
+      b.textContent = meta.badge;
+      metaEl.appendChild(b);
+    }
+    head.append(fileEl, metaEl);
+    card.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'pane-card-body';
+    if (item.kind === 'edit') {
+      const lines = collapseDiff(item.diff || [], 2, 10);
+      for (const l of lines) {
+        const row = document.createElement('div');
+        row.className = l.op === '+' ? 'pane-line add' : l.op === '-' ? 'pane-line del' : 'pane-line';
+        row.textContent = l.op === '…' ? '…' : `${l.op} ${l.text}`;
+        body.appendChild(row);
+      }
+    } else if (item.kind === 'write') {
+      const allLines = (item.preview || '').split('\n');
+      const lines = allLines.slice(0, 8);
+      for (const l of lines) {
+        const row = document.createElement('div');
+        row.className = item.hidden ? 'pane-line' : 'pane-line add';
+        row.textContent = item.hidden ? l : `+ ${l}`;
+        body.appendChild(row);
+      }
+      if (allLines.length > 8 || item.truncated) {
+        const more = document.createElement('div');
+        more.className = 'pane-line';
+        more.textContent = item.truncated ? '… [truncated]' : `… +${allLines.length - 8} lines`;
+        body.appendChild(more);
+      }
+    } else if (item.kind === 'command') {
+      const cmdRow = document.createElement('div');
+      cmdRow.className = 'pane-line';
+      cmdRow.textContent = item.command || '';
+      body.appendChild(cmdRow);
+      if (item.output) {
+        for (const outLine of item.output.split('\n').slice(-6)) {
+          const outRow = document.createElement('div');
+          outRow.className = 'pane-line';
+          outRow.textContent = outLine;
+          body.appendChild(outRow);
+        }
+      }
+    }
+    card.appendChild(body);
+    frag.appendChild(card);
+  }
+  el.workFeed.replaceChildren(frag);
+}
+
+function buildPreviewChips() {
+  const frag = document.createDocumentFragment();
+  for (const item of ALL_STATES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'preview-chip';
+    btn.dataset.preview = item.id ?? 'live';
+    btn.textContent = item.label;
+    btn.addEventListener('click', () => handlePreview(item.id));
+    frag.appendChild(btn);
+  }
+  el.previewChips.replaceChildren(frag);
+  syncPreviewChipHighlight();
+}
+
+function syncPreviewChipHighlight() {
+  const activeKey = currentPreview ?? 'live';
+  el.previewChips.querySelectorAll<HTMLButtonElement>('.preview-chip').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.preview === activeKey);
+  });
+}
+
+async function callTool<T = PetSnapshot>(name: string, args: Record<string, unknown> = {}): Promise<T | undefined> {
+  if (transportMode === 'mcp') {
+    try {
+      const res = await app.callServerTool({ name, arguments: args });
+      return res?.structuredContent as T | undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (transportMode === 'http') {
+    const endpointMap: Record<string, string> = {
+      app_get_state: '/api/state',
+      app_pet: '/api/pet',
+      app_feed: '/api/feed',
+      app_set_preview: '/api/preview',
+      app_get_diary: '/api/diary',
+      app_get_turn: '/api/turn',
+    };
+    const url = endpointMap[name];
+    if (!url) return undefined;
+    try {
+      const isGet = name === 'app_get_state' || name === 'app_get_turn';
+      const reqUrl =
+        name === 'app_get_diary' && typeof args.date === 'string' && args.date
+          ? `${url}?date=${encodeURIComponent(args.date)}`
+          : url;
+      const method = isGet || name === 'app_get_diary' ? 'GET' : 'POST';
+      const res = await fetch(reqUrl, {
+        method,
+        headers: method === 'GET' ? undefined : { 'Content-Type': 'application/json' },
+        body: method === 'GET' ? undefined : JSON.stringify(args),
+      });
+      if (!res.ok) return undefined;
+      return (await res.json()) as T;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+async function handlePet(target: 'nene' | 'muka') {
+  stage.triggerReaction(target === 'muka' ? 'muka' : 'pet');
+  if (transportMode === 'none') {
+    el.captionText.textContent =
+      target === 'muka'
+        ? 'muka wiggled all its tiny legs happily!'
+        : 'nene smiled softly under her hoodie.';
+    return;
+  }
+  const snap = await callTool<PetSnapshot>('app_pet', { target });
+  if (snap) renderSnapshot(snap);
+}
+
+async function handleFeed(snackId: string) {
+  stage.triggerReaction('snack');
+  if (transportMode === 'none') {
+    el.captionText.textContent = `tossed ${snackId} onto the desk!`;
+    return;
+  }
+  const snap = await callTool<PetSnapshot>('app_feed', { snack: snackId });
+  if (snap) renderSnapshot(snap);
+}
+
+async function handlePreview(state: MascotState | null) {
+  currentPreview = state;
+  syncPreviewChipHighlight();
+  if (transportMode === 'none') {
+    const next = state ?? 'idle';
+    stage.setState(next);
+    el.stageFrame.dataset.state = next;
+    el.statusLine.dataset.state = next;
+    el.stateGlyph.textContent = STATE_GLYPH[next] || '·';
+    el.previewIndicator.hidden = !state;
+    el.captionText.textContent = state ? `previewing ${STATE_LABELS[next]} pose` : 'keeping an eye on things.';
+    return;
+  }
+  const snap = await callTool<PetSnapshot>('app_set_preview', { state: state ?? '' });
+  if (snap) renderSnapshot(snap);
+}
+
+async function pollState() {
+  if (transportMode === 'none' || pollInFlight || document.hidden) return;
+  pollInFlight = true;
+  try {
+    const snap = await callTool<PetSnapshot>('app_get_state');
+    if (snap) renderSnapshot(snap);
+    if (activeTab === 'turn') {
+      await loadTurnTab();
+    }
+  } finally {
+    pollInFlight = false;
+  }
+}
+
+function renderTurnSteps(steps: TurnStep[]) {
+  if (!steps.length) {
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = COPY.turnEmpty;
+    el.turnFeed.replaceChildren(empty);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const step of steps) {
+    const row = document.createElement('div');
+    row.className = 'turn-step-card' + (step.state === 'error' || step.error ? ' is-error' : '');
+
+    const head = document.createElement('div');
+    head.className = 'turn-step-head';
+
+    const tsSpan = document.createElement('span');
+    tsSpan.className = 'log-ts';
+    tsSpan.textContent = formatTime(step.ts);
+
+    const tagSpan = document.createElement('span');
+    tagSpan.className = 'turn-step-state';
+    tagSpan.textContent = step.state;
+
+    const toolSpan = document.createElement('span');
+    toolSpan.className = 'turn-step-tool';
+    toolSpan.textContent = step.tool;
+
+    head.append(tsSpan, tagSpan, toolSpan);
+    row.appendChild(head);
+
+    const reason = document.createElement('div');
+    reason.className = 'turn-step-reason';
+    reason.textContent = step.reason;
+    row.appendChild(reason);
+
+    if (step.work) {
+      const workMeta = document.createElement('div');
+      workMeta.className = 'turn-step-work';
+      workMeta.textContent = cardTitle(step.work);
+      row.appendChild(workMeta);
+    }
+
+    if (step.error) {
+      const errEl = document.createElement('div');
+      errEl.className = 'turn-step-error';
+      errEl.textContent = step.error;
+      row.appendChild(errEl);
+    }
+
+    frag.appendChild(row);
+  }
+  el.turnFeed.replaceChildren(frag);
+}
+
+async function loadTurnTab() {
+  if (transportMode === 'none') {
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = COPY.turnEmpty;
+    el.turnFeed.replaceChildren(empty);
+    return;
+  }
+  const res = await callTool<{ steps?: TurnStep[] }>('app_get_turn');
+  renderTurnSteps(Array.isArray(res?.steps) ? res.steps : []);
+}
+
+async function loadDiaryTab(date?: string) {
+  if (transportMode === 'none') {
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = COPY.diaryOffline;
+    el.diaryFeed.replaceChildren(empty);
+    return;
+  }
+  const res = await callTool<DiaryResponse>('app_get_diary', date ? { date } : {});
+  if (!res) {
+    el.diaryFeed.innerHTML = '<div class="log-empty">no diary entry available yet.</div>';
+    return;
+  }
+  selectedDiaryDate = res.date;
+  const page = document.createElement('div');
+  page.className = 'diary-page';
+
+  const bar = document.createElement('div');
+  bar.className = 'diary-toolbar';
+  const heading = document.createElement('span');
+  heading.className = 'diary-date-heading';
+  heading.textContent = res.date;
+  const select = document.createElement('select');
+  select.className = 'diary-select';
+  select.setAttribute('aria-label', 'select diary date');
+  const dates = Array.isArray(res.availableDates) && res.availableDates.length ? res.availableDates : [res.date];
+  for (const d of dates) {
+    const opt = document.createElement('option');
+    opt.value = d;
+    opt.textContent = d;
+    opt.selected = d === res.date;
+    select.appendChild(opt);
+  }
+  select.addEventListener('change', () => {
+    loadDiaryTab(select.value);
+  });
+  bar.append(heading, select);
+  page.appendChild(bar);
+
+  const body = document.createElement('div');
+  body.className = 'diary-body';
+  const lines = String(res.markdown || '').trim().split(/\r?\n/).filter((l) => !l.startsWith('# '));
+  body.textContent = lines.join('\n').trim() || 'quiet day today.';
+  page.appendChild(body);
+
+  el.diaryFeed.replaceChildren(page);
+}
+
+// Wire controls
+el.btnPetNene.addEventListener('click', () => handlePet('nene'));
+el.btnPetMuka.addEventListener('click', () => handlePet('muka'));
+document.querySelectorAll<HTMLButtonElement>('.snack-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const snackId = btn.dataset.snack;
+    if (snackId) handleFeed(snackId);
+  });
+});
+
+el.compactBtn.addEventListener('click', () => {
+  const isCompact = el.shell.classList.toggle('compact');
+  el.compactBtn.setAttribute('aria-pressed', String(isCompact));
+  if (transportMode === 'http') {
+    fetch('/api/compact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ compact: isCompact }),
+    }).catch(() => {});
+  }
+});
+
+el.pinBtn.addEventListener('click', async () => {
+  if (transportMode !== 'http') return;
+  pinned = !pinned;
+  el.pinBtn.setAttribute('aria-pressed', String(pinned));
+  try {
+    await fetch('/api/pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned }),
+    });
+  } catch {
+    // ignore
+  }
+});
+
+el.previewBtn.addEventListener('click', () => {
+  const expanded = el.previewBtn.getAttribute('aria-expanded') === 'true';
+  el.previewBtn.setAttribute('aria-expanded', String(!expanded));
+  el.previewBar.hidden = expanded;
+});
+
+el.exitPreviewBtn.addEventListener('click', () => handlePreview(null));
+
+function setActiveTab(tab: 'log' | 'work' | 'turn' | 'diary') {
+  activeTab = tab;
+  const pairs: Array<[typeof tab, HTMLButtonElement, HTMLElement]> = [
+    ['log', el.tabLog, el.activityPane],
+    ['work', el.tabWork, el.workFeed],
+    ['turn', el.tabTurn, el.turnFeed],
+    ['diary', el.tabDiary, el.diaryFeed],
+  ];
+  for (const [id, btn, panel] of pairs) {
+    const active = id === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+    panel.hidden = !active;
+  }
+  if (tab === 'turn') {
+    loadTurnTab();
+  } else if (tab === 'diary') {
+    loadDiaryTab(selectedDiaryDate || undefined);
+  }
+}
+
+el.tabLog.addEventListener('click', () => setActiveTab('log'));
+el.tabWork.addEventListener('click', () => setActiveTab('work'));
+el.tabTurn.addEventListener('click', () => setActiveTab('turn'));
+el.tabDiary.addEventListener('click', () => setActiveTab('diary'));
+
+buildPreviewChips();
+
+// Register MCP App handlers BEFORE connect() so initial tool payloads are never dropped.
+app.ontoolinput = () => {};
+app.ontoolresult = (result) => {
+  const snap = result?.structuredContent as PetSnapshot | undefined;
+  if (snap) renderSnapshot(snap);
+};
+app.onhostcontextchanged = (ctx) => applyTheme(ctx);
+
+async function boot() {
+  const isLocalHttp =
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+    (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') &&
+    window.parent === window;
+
+  if (isLocalHttp) {
+    transportMode = 'http';
+    el.pinBtn.hidden = false;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('compact') === '1') {
+      el.shell.classList.add('compact');
+      el.compactBtn.setAttribute('aria-pressed', 'true');
+    }
+    await pollState();
+    window.setInterval(pollState, 900);
+    return;
+  }
+
+  try {
+    await app.connect();
+    transportMode = 'mcp';
+    applyTheme(app.getHostContext());
+    await pollState();
+    window.setInterval(pollState, 1200);
+  } catch {
+    transportMode = 'none';
+  }
+}
+
+boot();
+

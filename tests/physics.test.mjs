@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { flingVelocity } from '../overlay/actor/fling.ts';
+import { PHYS, physicsStep } from '../overlay/actor/physics.ts';
+import { mulberry32 } from '../overlay/actor/rng.ts';
+import { addLedges, windowSurfaces } from '../overlay/actor/surfaces.ts';
+
+const IDLE_INPUT = { moveX: 0, run: false, climb: 0, jump: false, release: false };
+
+test('falls and lands exactly on the floor y', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const floorY = surfaces.find((s) => s.kind === 'floor').a.y;
+  let body = { pos: { x: 500, y: 300 }, vel: { x: 0, y: 0 }, mode: 'air', surfaceId: null, facing: 1 };
+  for (let i = 0; i < 360; i++) {
+    body = physicsStep(body, surfaces, IDLE_INPUT, 1 / 120);
+  }
+  assert.equal(body.mode, 'ground');
+  assert.equal(body.pos.y, floorY);
+  assert.equal(body.vel.y, 0);
+});
+
+test('walk stops at wall without climb input', () => {
+  const surfaces = windowSurfaces(800, 600);
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  let body = { pos: { x: floor.b.x - 10, y: floor.a.y }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: floor.id, facing: 1 };
+  for (let i = 0; i < 120; i++) {
+    body = physicsStep(body, surfaces, { ...IDLE_INPUT, moveX: 1 }, 1 / 120);
+  }
+  assert.equal(body.mode, 'ground');
+  assert.equal(body.pos.x, floor.b.x);
+});
+
+test('climbs wall to ceiling, hangs, and release goes to air', () => {
+  const surfaces = windowSurfaces(800, 600);
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  const ceiling = surfaces.find((s) => s.kind === 'ceiling');
+  let body = { pos: { x: floor.b.x, y: floor.a.y }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: floor.id, facing: 1 };
+
+  body = physicsStep(body, surfaces, { ...IDLE_INPUT, moveX: 1, climb: 1 }, 1 / 120);
+  assert.equal(body.mode, 'wall');
+
+  for (let i = 0; i < 1200 && body.mode === 'wall'; i++) {
+    body = physicsStep(body, surfaces, { ...IDLE_INPUT, climb: 1 }, 1 / 120);
+  }
+  assert.equal(body.mode, 'ceiling');
+  assert.equal(body.pos.y, ceiling.a.y);
+
+  body = physicsStep(body, surfaces, { ...IDLE_INPUT, release: true }, 1 / 120);
+  assert.equal(body.mode, 'air');
+});
+
+test('no tunneling at max speed (vy 2400 lands on floor)', () => {
+  const surfaces = windowSurfaces(800, 600);
+  const floorY = surfaces.find((s) => s.kind === 'floor').a.y;
+  let body = { pos: { x: 400, y: floorY - 5 }, vel: { x: 0, y: 2400 }, mode: 'air', surfaceId: null, facing: 1 };
+  body = physicsStep(body, surfaces, IDLE_INPUT, 1 / 120);
+  assert.ok(body.pos.y <= floorY, `tunneled past floor: ${body.pos.y} > ${floorY}`);
+  // Bounced with restitution because |vy| > 900
+  assert.ok(body.vel.y < 0);
+});
+
+test('resnaps after resize when on wall or ceiling', () => {
+  const big = windowSurfaces(1280, 800);
+  const rightWall = big.find((s) => s.kind === 'wall-right');
+  const onWall = { pos: { x: rightWall.a.x, y: 700 }, vel: { x: 0, y: 0 }, mode: 'wall', surfaceId: rightWall.id, facing: 1 };
+
+  const small = windowSurfaces(600, 400);
+  const smallRight = small.find((s) => s.kind === 'wall-right');
+  const after = physicsStep(onWall, small, IDLE_INPUT, 1 / 120);
+  assert.equal(after.pos.x, smallRight.a.x);
+  assert.ok(after.pos.y <= smallRight.b.y && after.pos.y >= smallRight.a.y);
+});
+
+test('10,000 random physics steps always stay inside window bounds', () => {
+  const surfaces = windowSurfaces(900, 600);
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  const ceiling = surfaces.find((s) => s.kind === 'ceiling');
+  const rng = mulberry32(1337);
+  let body = { pos: { x: 450, y: floor.a.y }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: floor.id, facing: 1 };
+
+  for (let i = 0; i < 10000; i++) {
+    const input = {
+      moveX: rng() < 0.33 ? -1 : rng() < 0.66 ? 1 : 0,
+      run: rng() < 0.3,
+      climb: rng() < 0.25 ? 1 : rng() < 0.4 ? -1 : 0,
+      jump: rng() < 0.05,
+      release: rng() < 0.04,
+    };
+    body = physicsStep(body, surfaces, input, 1 / 120);
+    assert.ok(Number.isFinite(body.pos.x) && Number.isFinite(body.pos.y));
+    assert.ok(body.pos.x >= floor.a.x && body.pos.x <= floor.b.x, `x out of bounds: ${body.pos.x}`);
+    assert.ok(body.pos.y >= ceiling.a.y && body.pos.y <= floor.a.y, `y out of bounds: ${body.pos.y}`);
+  }
+});
+
+test('flingVelocity computes linear velocity, caps at 2400, and returns zero for single sample', () => {
+  assert.deepEqual(flingVelocity([{ t: 100, x: 50, y: 50 }]), { x: 0, y: 0 });
+  assert.deepEqual(flingVelocity([]), { x: 0, y: 0 });
+
+  const linear = flingVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: 50, x: 50, y: -25 },
+    { t: 100, x: 100, y: -50 },
+  ]);
+  assert.equal(Math.round(linear.x), 1000);
+  assert.equal(Math.round(linear.y), -500);
+
+  const fast = flingVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: 10, x: 500, y: 0 },
+  ]);
+  assert.equal(Math.round(Math.hypot(fast.x, fast.y)), 2400);
+  assert.equal(PHYS.GRAVITY, 2200);
+});
+
+test('flingVelocity zeroes stale paused releases and handles duplicate timestamps', () => {
+  const paused = flingVelocity(
+    [
+      { t: 100, x: 0, y: 0 },
+      { t: 150, x: 100, y: 0 },
+    ],
+    100,
+    2400,
+    500
+  );
+  assert.deepEqual(paused, { x: 0, y: 0 });
+
+  const dup = flingVelocity([
+    { t: 100, x: 10, y: 20 },
+    { t: 100, x: 50, y: 60 },
+  ]);
+  assert.deepEqual(dup, { x: 0, y: 0 });
+
+  // Window trims old samples before cutoff
+  const trimmed = flingVelocity(
+    [
+      { t: 0, x: 0, y: 0 },
+      { t: 200, x: 10, y: 0 },
+      { t: 250, x: 60, y: 0 },
+    ],
+    100,
+    2400,
+    260
+  );
+  assert.equal(Math.round(trimmed.x), 1000);
+});
+
+test('mid-air physics preserves facing instead of flipping toward moveX', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const body = { pos: { x: 500, y: 300 }, vel: { x: 400, y: -200 }, mode: 'air', surfaceId: null, facing: 1 };
+  const next = physicsStep(body, surfaces, { ...IDLE_INPUT, moveX: -1 }, 1 / 120);
+  assert.equal(next.facing, 1);
+});
+
+test('ledges catch falling body, release drops through, and resize resnaps ceiling and held', () => {
+  const base = windowSurfaces(1280, 800);
+  const withLedge = addLedges(base, [{ id: 'panel', x: 300, y: 500, w: 300, h: 40 }]);
+  let body = { pos: { x: 450, y: 490 }, vel: { x: 0, y: 300 }, mode: 'air', surfaceId: null, facing: 1 };
+  for (let i = 0; i < 60 && body.mode === 'air'; i++) {
+    body = physicsStep(body, withLedge, IDLE_INPUT, 1 / 120);
+  }
+  assert.equal(body.mode, 'ground');
+  assert.equal(body.surfaceId, 'ledge:panel');
+  assert.equal(body.pos.y, 500);
+
+  const dropped = physicsStep(body, withLedge, { ...IDLE_INPUT, release: true }, 1 / 120);
+  assert.equal(dropped.mode, 'air');
+
+  const small = windowSurfaces(400, 300);
+  const ceilBody = { pos: { x: 1100, y: 32 }, vel: { x: 0, y: 0 }, mode: 'ceiling', surfaceId: 'ceiling', facing: -1 };
+  const resnappedCeil = physicsStep(ceilBody, small, IDLE_INPUT, 1 / 120);
+  assert.ok(resnappedCeil.pos.x <= small.find((s) => s.kind === 'ceiling').b.x);
+
+  const heldBody = { pos: { x: 1100, y: 700 }, vel: { x: 0, y: 0 }, mode: 'held', surfaceId: null, facing: 1 };
+  const clampedHeld = physicsStep(heldBody, small, IDLE_INPUT, 1 / 120);
+  assert.ok(clampedHeld.pos.x <= 400 && clampedHeld.pos.y <= 300);
+});
+

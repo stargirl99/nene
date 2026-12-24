@@ -1,0 +1,13 @@
+{
+  "name": "muka-pet",
+  "displayName": "Nene & Muka",
+  "version": "0.9.0-beta.1",
+  "description": "A cozy late-night coder anime mascot (Nene) and her little centipede companion (Muka) that live in your side pane and react live to Antigravity thinking, reading, analyzing, coding, running commands, errors, and idle breaks.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Nene & Muka in the side pane",
+    "Toss Muka a snack and check how Nene is doing",
+    "Check Nene & Muka's current mood, XP, and recent activity"
+  ]
+}
+

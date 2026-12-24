@@ -1,0 +1,219 @@
+{
+  "win": {
+    "x": 0,
+    "y": 0,
+    "width": 1920,
+    "height": 1032
+  },
+  "scale": 1,
+  "els": [
+    {
+      "depth": 8,
+      "role": "Document",
+      "name": "pet - Antigravity IDE - Diff: animator.ts (Resolved) (animator.ts)",
+      "aid": "RootWebArea",
+      "cls": "",
+      "rect": [
+        0,
+        0,
+        1920,
+        1032
+      ]
+    },
+    {
+      "depth": 11,
+      "role": "Group",
+      "name": "",
+      "aid": "workbench.parts.editor",
+      "cls": "part editor",
+      "rect": [
+        416,
+        35,
+        969,
+        975
+      ]
+    },
+    {
+      "depth": 13,
+      "role": "Tab",
+      "name": "",
+      "aid": "",
+      "cls": "tabs-container",
+      "rect": [
+        416,
+        35,
+        749,
+        30
+      ]
+    },
+    {
+      "depth": 14,
+      "role": "TabItem",
+      "name": "package.json",
+      "aid": "",
+      "cls": "tab tab-actions-right sizing-fit has-icon tab-border-bottom",
+      "rect": [
+        416,
+        35,
+        136,
+        30
+      ]
+    },
+    {
+      "depth": 14,
+      "role": "TabItem",
+      "name": "2026-12-24-p1-event-bus-live-feed.md",
+      "aid": "",
+      "cls": "tab tab-actions-right sizing-fit has-icon tab-border-bottom",
+      "rect": [
+        551,
+        35,
+        287,
+        30
+      ]
+    },
+    {
+      "depth": 14,
+      "role": "TabItem",
+      "name": "Diff: animator.ts (Resolved) (animator.ts), preview",
+      "aid": "",
+      "cls": "tab tab-actions-right sizing-fit has-icon tab-border-bottom active selected tab-border-top",
+      "rect": [
+        837,
+        35,
+        213,
+        30
+      ]
+    },
+    {
+      "depth": 14,
+      "role": "TabItem",
+      "name": "three-scene.test.mjs",
+      "aid": "",
+      "cls": "tab tab-actions-right sizing-fit has-icon tab-border-bottom",
+      "rect": [
+        1049,
+        35,
+        177,
+        30
+      ]
+    },
+    {
+      "depth": 14,
+      "role": "TabItem",
+      "name": "progress.md",
+      "aid": "",
+      "cls": "tab tab-actions-right sizing-fit has-icon tab-border-bottom",
+      "rect": [
+        1225,
+        35,
+        296,
+        30
+      ]
+    },
+    {
+      "depth": 14,
+      "role": "TabItem",
+      "name": "three-renderer.ts",
+      "aid": "",
+      "cls": "tab tab-actions-right sizing-fit has-icon tab-border-bottom",
+      "rect": [
+        1520,
+        35,
+        159,
+        30
+      ]
+    },
+    {
+      "depth": 12,
+      "role": "Document",
+      "name": "",
+      "aid": "RootWebArea",
+      "cls": "",
+      "rect": [
+        1386,
+        35,
+        534,
+        975
+      ]
+    },
+    {
+      "depth": 15,
+      "role": "Document",
+      "name": "",
+      "aid": "RootWebArea",
+      "cls": "",
+      "rect": [
+        1386,
+        35,
+        534,
+        975
+      ]
+    },
+    {
+      "depth": 17,
+      "role": "Document",
+      "name": "Design antigravity app pet or mascot - pet - Antigravity",
+      "aid": "RootWebArea",
+      "cls": "",
+      "rect": [
+        1386,
+        35,
+        534,
+        975
+      ]
+    },
+    {
+      "depth": 20,
+      "role": "Button",
+      "name": "New Conversation",
+      "aid": "",
+      "cls": "agy-button agy-button-icon-lg inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 h-7 w-7 shrink-0 flex items-center justify-center rounded-lg group bg-transparent text-secondary-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary",
+      "rect": [
+        1852,
+        41,
+        28,
+        28
+      ]
+    },
+    {
+      "depth": 21,
+      "role": "ComboBox",
+      "name": "Message input",
+      "aid": "",
+      "cls": "max-h-[300px] rounded-md cursor-text overflow-x-hidden overflow-y-auto leading-6 p-2 outline-none transition-all duration-100 [&_p]:[unicode-bidi:plaintext] [&_li]:[unicode-bidi:plaintext] [&>ol.ol-3d]:ps-9 [&>ol.ol-4d]:ps-12 [&_ol.ol0]:list-decimal [&_ol.ol1]:list-[lower-alpha] [&_ol.ol2]:list-[lower-roman] [&_ul.ul0]:list-disc [&_ul.ul1]:list-[circle] [&_ul.ul2]:list-[square]",
+      "rect": [
+        1407,
+        917,
+        492,
+        40
+      ]
+    },
+    {
+      "depth": 21,
+      "role": "Button",
+      "name": "Add Context",
+      "aid": "base-ui-:rbn:",
+      "cls": "p-1.5 rounded-full text-secondary-foreground hover:bg-secondary cursor-pointer",
+      "rect": [
+        1409,
+        959,
+        28,
+        28
+      ]
+    },
+    {
+      "depth": 11,
+      "role": "Group",
+      "name": "Terminal",
+      "aid": "workbench.parts.panel",
+      "cls": "part panel basepanel bottom",
+      "rect": [
+        416,
+        730,
+        969,
+        280
+      ]
+    }
+  ]
+}

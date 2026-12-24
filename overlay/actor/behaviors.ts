@@ -1,0 +1,817 @@
+import { PHYS } from './physics.ts';
+import { nearestSurface } from './surfaces.ts';
+import {
+  IDLE_PHYS_INPUT,
+  type Behavior,
+  type BrainCtx,
+  type MascotState,
+  type PhysInput,
+  type PoseId,
+  type PropId,
+  type Surface,
+  type Vec,
+} from './types.ts';
+
+export function poseForState(state: MascotState): { pose: PoseId; prop: PropId } {
+  switch (state) {
+    case 'thinking':
+      return { pose: 'think', prop: null };
+    case 'reading':
+      return { pose: 'read', prop: 'book' };
+    case 'analyzing':
+    case 'browsing':
+    case 'delegating':
+      return { pose: 'inspect', prop: 'magnifier' };
+    case 'coding':
+      return { pose: 'type', prop: 'keyboard' };
+    case 'running':
+      return { pose: 'terminal', prop: 'terminal' };
+    case 'error':
+      return { pose: 'flustered', prop: null };
+    case 'celebrating':
+      return { pose: 'cheer', prop: null };
+    case 'sleeping':
+      return { pose: 'sleep', prop: null };
+    default:
+      return { pose: 'sip', prop: 'mug' };
+  }
+}
+
+function getFloor(surfaces: Surface[]): Surface {
+  return surfaces.find((s) => s.kind === 'floor') || surfaces[0];
+}
+
+function clampToFloor(x: number, floor: Surface): number {
+  return Math.max(floor.a.x, Math.min(floor.b.x, x));
+}
+
+function isNearMovingCursor(x: number, y: number, c: BrainCtx): boolean {
+  if (!c.cursor || c.cursorMovedMs >= 800) return false;
+  return Math.hypot(x - c.cursor.x, y - c.cursor.y) < 160;
+}
+
+function pickPoliteTargetX(c: BrainCtx, minDist = 110): number {
+  const floor = getFloor(c.surfaces);
+  const ledges = c.surfaces.filter((s) => s.kind === 'ledge');
+  if (ledges.length > 0 && c.rng() < 0.3) {
+    const l = ledges[Math.floor(c.rng() * ledges.length)];
+    const mid = clampToFloor((l.a.x + l.b.x) / 2, floor);
+    if (!isNearMovingCursor(mid, l.a.y, c)) return mid;
+  }
+  const span = Math.max(1, floor.b.x - floor.a.x);
+  // Prefer targets on the same side of a moving cursor so she doesn't walk straight through it.
+  for (let tries = 0; tries < 14; tries++) {
+    const cand = floor.a.x + c.rng() * span;
+    if (Math.abs(cand - c.body.pos.x) < minDist && span > minDist * 2) continue;
+    if (isNearMovingCursor(cand, floor.a.y, c)) continue;
+    if (c.cursor && c.cursorMovedMs < 800 && Math.abs(floor.a.y - c.cursor.y) < 180) {
+      const crossesCursor =
+        (c.body.pos.x < c.cursor.x && cand > c.cursor.x - 160) ||
+        (c.body.pos.x > c.cursor.x && cand < c.cursor.x + 160);
+      if (crossesCursor && tries < 10) continue;
+    }
+    return cand;
+  }
+  if (c.cursor) {
+    return c.cursor.x > (floor.a.x + floor.b.x) / 2
+      ? clampToFloor(floor.a.x + 20, floor)
+      : clampToFloor(floor.b.x - 20, floor);
+  }
+  return floor.a.x + span * 0.5;
+}
+
+function moveTowardX(curX: number, targetX: number, run: boolean, tol = 8): PhysInput {
+  const dx = targetX - curX;
+  if (Math.abs(dx) <= tol) return IDLE_PHYS_INPUT;
+  return {
+    moveX: dx > 0 ? 1 : -1,
+    run,
+    climb: 0,
+    jump: false,
+    release: false,
+  };
+}
+
+function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: PhysInput; pose: PoseId; arrived: boolean } {
+  const floor = getFloor(c.surfaces);
+  const tx = clampToFloor(target.x, floor);
+  const ty = target.y;
+  const dx = tx - c.body.pos.x;
+  const dy = c.body.pos.y - ty; // positive means target is higher than Nene
+
+  // Already at target elevation
+  if (Math.abs(dy) <= 16) {
+    if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+      const dir: -1 | 0 | 1 = Math.abs(dx) > 4 ? (dx > 0 ? 1 : -1) : 0;
+      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true }, pose: 'fall', arrived: false };
+    }
+    if (c.body.mode === 'air') {
+      const dir: -1 | 0 | 1 = Math.abs(dx) > 8 ? (dx > 0 ? 1 : -1) : 0;
+      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run }, pose: 'fall', arrived: false };
+    }
+    if (Math.abs(dx) <= 12) {
+      return { input: IDLE_PHYS_INPUT, pose: 'stand', arrived: true };
+    }
+    const fast = run && Math.abs(dx) > 40;
+    return {
+      input: moveTowardX(c.body.pos.x, tx, fast, 12),
+      pose: fast ? 'run' : 'walk',
+      arrived: false,
+    };
+  }
+
+  // Target is lower than Nene -> drop down toward it
+  if (dy < -16) {
+    const dir: -1 | 0 | 1 = Math.abs(dx) > 10 ? (dx > 0 ? 1 : -1) : 0;
+    if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true }, pose: 'fall', arrived: false };
+    }
+    if (c.body.mode === 'ground' && c.body.surfaceId?.startsWith('ledge:')) {
+      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true }, pose: 'fall', arrived: false };
+    }
+    if (c.body.mode === 'air') {
+      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run }, pose: 'fall', arrived: false };
+    }
+    const fast = run && Math.abs(dx) > 40;
+    return {
+      input: moveTowardX(c.body.pos.x, tx, fast, 12),
+      pose: fast ? 'run' : 'walk',
+      arrived: Math.abs(dx) <= 12,
+    };
+  }
+
+  // Target is higher than Nene (dy > 16)
+  if (c.body.mode === 'air') {
+    const dir: -1 | 0 | 1 = Math.abs(dx) > 6 ? (dx > 0 ? 1 : -1) : 0;
+    return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run: true }, pose: 'fall', arrived: false };
+  }
+
+  // Within single-jump height (<= 82px): approach and hop up onto the ledge
+  if (dy <= 82 && c.body.mode === 'ground') {
+    if (Math.abs(dx) > 75) {
+      const fast = run && Math.abs(dx) > 40;
+      return { input: moveTowardX(c.body.pos.x, tx, fast, 10), pose: fast ? 'run' : 'walk', arrived: false };
+    }
+    const dir: -1 | 0 | 1 = Math.abs(dx) > 6 ? (dx > 0 ? 1 : -1) : 0;
+    return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run: true, jump: true }, pose: 'fall', arrived: false };
+  }
+
+  // Higher than a single jump: climb nearest wall (including interior sidePane) up past target.y, then wall-hop
+  const walls = c.surfaces.filter((s) => (s.kind === 'wall-left' || s.kind === 'wall-right') && s.a.y <= ty + 8);
+  let bestWall = walls[0];
+  for (const w of walls) {
+    if (!bestWall || Math.abs(w.a.x - tx) < Math.abs(bestWall.a.x - tx)) {
+      bestWall = w;
+    }
+  }
+
+  if (c.body.mode === 'wall') {
+    if (c.body.pos.y <= ty - 14) {
+      const dir: -1 | 0 | 1 = dx >= 0 ? 1 : -1;
+      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run: true, release: true }, pose: 'fall', arrived: false };
+    }
+    return { input: { ...IDLE_PHYS_INPUT, climb: 1 }, pose: 'climb', arrived: false };
+  }
+
+  if (c.body.mode === 'ceiling') {
+    const dir: -1 | 0 | 1 = dx >= 0 ? 1 : -1;
+    return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true }, pose: 'fall', arrived: false };
+  }
+
+  if (bestWall) {
+    const wdx = bestWall.a.x - c.body.pos.x;
+    if (Math.abs(wdx) <= 4) {
+      const pushDir: -1 | 0 | 1 = bestWall.kind === 'wall-left' ? -1 : 1;
+      return { input: { ...IDLE_PHYS_INPUT, moveX: pushDir, climb: 1 }, pose: 'climb', arrived: false };
+    }
+    const fast = run && Math.abs(wdx) > 40;
+    return { input: moveTowardX(c.body.pos.x, bestWall.a.x, fast, 3), pose: fast ? 'run' : 'walk', arrived: false };
+  }
+
+  return { input: IDLE_PHYS_INPUT, pose: 'stand', arrived: true };
+}
+
+export function createBehaviors(): Behavior[] {
+  // 1. tap-glass (approval alarm — preempts lock-in)
+  let tapElapsed = 0;
+  const tapGlass: Behavior = {
+    id: 'tap-glass',
+    cooldownMs: 0,
+    score: (c) => (c.snap.awaitingApproval ? 1100 : 0),
+    start() {
+      tapElapsed = 0;
+    },
+    tick(c, dt) {
+      tapElapsed += dt;
+      if (!c.snap.awaitingApproval) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, expr: 'surprised', done: false };
+      }
+      if (c.body.mode === 'air') {
+        return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, expr: 'surprised', done: false };
+      }
+      const floor = getFloor(c.surfaces);
+      const centerX = (floor.a.x + floor.b.x) / 2;
+      const dx = centerX - c.body.pos.x;
+      if (Math.abs(dx) > 14 && tapElapsed < 8) {
+        const fast = Math.abs(dx) > 40;
+        return {
+          input: moveTowardX(c.body.pos.x, centerX, fast, 14),
+          pose: fast ? 'run' : 'walk',
+          prop: null,
+          expr: 'surprised',
+          done: false,
+        };
+      }
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'knock',
+        prop: null,
+        expr: 'surprised',
+        done: false,
+      };
+    },
+  };
+
+  // 2. lock-in
+  let lockElapsed = 0;
+  const lockIn: Behavior = {
+    id: 'lock-in',
+    cooldownMs: 0,
+    score: (c) => (c.snap.lockedIn ? 1000 : 0),
+    start() {
+      lockElapsed = 0;
+    },
+    tick(c, dt) {
+      lockElapsed += dt;
+      if (!c.snap.lockedIn) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      const floor = getFloor(c.surfaces);
+      const defaultTarget: Vec = { x: clampToFloor(c.bounds.w - 145, floor), y: floor.a.y };
+      const target: Vec = c.anchor
+        ? { x: clampToFloor(c.anchor.x, floor), y: c.anchor.y }
+        : defaultTarget;
+      const maxTravel = Math.max(10, (floor.b.x - floor.a.x) / PHYS.RUN + (floor.a.y / PHYS.CLIMB) + 4);
+
+      if (lockElapsed < maxTravel) {
+        const nav = navigateToAnchor(c, target, true);
+        if (!nav.arrived) {
+          return { input: nav.input, pose: nav.pose, prop: null, done: false };
+        }
+      } else if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      } else if (c.body.mode === 'air') {
+        return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+      }
+
+      const mapped = poseForState(c.snap.state);
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: mapped.pose,
+        prop: mapped.prop,
+        expr: c.snap.state === 'error' ? 'error' : 'focused',
+        done: false,
+      };
+    },
+  };
+
+  // 3. flustered (error reaction)
+  let flustT = 0;
+  const flustered: Behavior = {
+    id: 'flustered',
+    cooldownMs: 3000,
+    score: (c) => (c.snap.state === 'error' ? 950 : 0),
+    start() {
+      flustT = 0;
+    },
+    tick(c, dt) {
+      flustT += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, expr: 'error', done: false };
+      }
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'flustered',
+        prop: null,
+        expr: 'error',
+        done: flustT >= 2.5 && c.snap.state !== 'error',
+      };
+    },
+  };
+
+  // 4. celebrate (2.5 s cheer + 2 hops)
+  let celT = 0;
+  let celHops = 0;
+  const celebrate: Behavior = {
+    id: 'celebrate',
+    cooldownMs: 3000,
+    score: (c) => (c.snap.state === 'celebrating' ? 900 : 0),
+    start() {
+      celT = 0;
+      celHops = 0;
+    },
+    tick(c, dt) {
+      celT += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, expr: 'happy', done: false };
+      }
+      let jump = false;
+      if (c.body.mode === 'ground' && ((celHops === 0 && celT > 0.25) || (celHops === 1 && celT > 1.25))) {
+        jump = true;
+        celHops++;
+      }
+      return {
+        input: { ...IDLE_PHYS_INPUT, jump },
+        pose: 'cheer',
+        prop: null,
+        expr: 'happy',
+        done: celT >= 2.5,
+      };
+    },
+  };
+
+  // 5. flee-cursor (run 220px away after 2s hover)
+  let fleeTargetX = 0;
+  let fleeT = 0;
+  const fleeCursor: Behavior = {
+    id: 'flee-cursor',
+    cooldownMs: 4000,
+    score: (c) => (c.hoverMs > 2000 && c.cursor ? 800 : 0),
+    start(c) {
+      fleeT = 0;
+      const floor = getFloor(c.surfaces);
+      const cx = c.cursor ? c.cursor.x : c.body.pos.x;
+      const dir = c.body.pos.x >= cx ? 1 : -1;
+      let target = c.body.pos.x + dir * 220;
+      if (target < floor.a.x + 20 || target > floor.b.x - 20) {
+        target = c.body.pos.x - dir * 220;
+      }
+      fleeTargetX = Math.max(floor.a.x, Math.min(floor.b.x, target));
+    },
+    tick(c, dt) {
+      fleeT += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      const dx = fleeTargetX - c.body.pos.x;
+      if (Math.abs(dx) <= 12 || fleeT >= 3.5) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      return {
+        input: moveTowardX(c.body.pos.x, fleeTargetX, true, 12),
+        pose: 'run',
+        prop: null,
+        expr: 'surprised',
+        done: false,
+      };
+    },
+  };
+
+  // 6. nap
+  let napTargetX = 0;
+  const nap: Behavior = {
+    id: 'nap',
+    cooldownMs: 2000,
+    score: (c) => (c.snap.state === 'sleeping' ? 700 : 0),
+    start(c) {
+      const near = nearestSurface(c.body.pos, c.surfaces, ['floor', 'ledge']);
+      napTargetX = near.point.x;
+    },
+    tick(c) {
+      if (c.snap.state !== 'sleeping') {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (c.body.mode === 'air') {
+        return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+      }
+      if (Math.abs(napTargetX - c.body.pos.x) > 10) {
+        return {
+          input: moveTowardX(c.body.pos.x, napTargetX, false, 10),
+          pose: 'walk',
+          prop: null,
+          done: false,
+        };
+      }
+      return { input: IDLE_PHYS_INPUT, pose: 'sleep', prop: null, expr: 'sleep', done: false };
+    },
+  };
+
+  // 7. wander
+  let wanderTargetX = 0;
+  let wanderT = 0;
+  let wanderMaxT = 12;
+  let wanderRepickAt = 0;
+  const wander: Behavior = {
+    id: 'wander',
+    cooldownMs: 1500,
+    score: (c) => 40 + (c.snap.stats?.energy ?? 80) * 0.2,
+    start(c) {
+      wanderT = 0;
+      wanderRepickAt = 0;
+      wanderTargetX = pickPoliteTargetX(c, 110);
+      const dist = Math.abs(wanderTargetX - c.body.pos.x);
+      wanderMaxT = Math.min(40, Math.max(12, dist / PHYS.WALK + 4));
+    },
+    tick(c, dt) {
+      wanderT += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      const floor = getFloor(c.surfaces);
+      if (wanderT >= wanderRepickAt && isNearMovingCursor(wanderTargetX, floor.a.y, c)) {
+        wanderTargetX = pickPoliteTargetX(c, 110);
+        wanderRepickAt = wanderT + 0.4;
+      }
+      if (Math.abs(wanderTargetX - c.body.pos.x) <= 8 || wanderT >= wanderMaxT) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      return {
+        input: moveTowardX(c.body.pos.x, wanderTargetX, false, 8),
+        pose: 'walk',
+        prop: null,
+        done: false,
+      };
+    },
+  };
+
+  // 8. sip
+  let sipDur = 5;
+  let sipT = 0;
+  const sip: Behavior = {
+    id: 'sip',
+    cooldownMs: 3000,
+    score: (c) => 30 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0),
+    start(c) {
+      sipT = 0;
+      sipDur = 4 + c.rng() * 4;
+    },
+    tick(c, dt) {
+      sipT += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'sip',
+        prop: 'mug',
+        done: sipT >= sipDur,
+      };
+    },
+  };
+
+  // 9. play-muka
+  let playDur = 5;
+  let playT = 0;
+  const playMuka: Behavior = {
+    id: 'play-muka',
+    cooldownMs: 4000,
+    score: (c) => 20 + (c.snap.stats?.affection ?? 70) * 0.1,
+    start(c) {
+      playT = 0;
+      playDur = 4 + c.rng() * 2;
+    },
+    tick(c, dt) {
+      playT += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'stand',
+        prop: null,
+        expr: 'happy',
+        done: playT >= playDur,
+      };
+    },
+  };
+
+  // 10. sit-ledge
+  let sitTargetX = 0;
+  let sitDur = 8;
+  let sitT = 0;
+  let sitElapsed = 0;
+  let sitMaxWalk = 14;
+  const sitLedge: Behavior = {
+    id: 'sit-ledge',
+    cooldownMs: 4000,
+    score: () => 25,
+    start(c) {
+      sitT = 0;
+      sitElapsed = 0;
+      sitDur = 6 + c.rng() * 6;
+      const floor = getFloor(c.surfaces);
+      const ledges = c.surfaces.filter((s) => s.kind === 'ledge' && !isNearMovingCursor((s.a.x + s.b.x) / 2, s.a.y, c));
+      if (ledges.length > 0 && c.rng() < 0.6) {
+        const l = ledges[Math.floor(c.rng() * ledges.length)];
+        sitTargetX = (l.a.x + l.b.x) / 2;
+      } else {
+        const leftCand = clampToFloor(floor.a.x + 28, floor);
+        const rightCand = clampToFloor(floor.b.x - 28, floor);
+        if (isNearMovingCursor(rightCand, floor.a.y, c)) sitTargetX = leftCand;
+        else if (isNearMovingCursor(leftCand, floor.a.y, c)) sitTargetX = rightCand;
+        else sitTargetX = c.rng() < 0.5 ? leftCand : rightCand;
+      }
+      sitMaxWalk = Math.min(45, Math.max(14, (floor.b.x - floor.a.x) / PHYS.WALK + 4));
+    },
+    tick(c, dt) {
+      sitElapsed += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (Math.abs(sitTargetX - c.body.pos.x) > 10) {
+        if (sitElapsed >= sitMaxWalk) {
+          return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+        }
+        return {
+          input: moveTowardX(c.body.pos.x, sitTargetX, false, 10),
+          pose: 'walk',
+          prop: null,
+          done: false,
+        };
+      }
+      sitT += dt;
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'sit-ledge',
+        prop: null,
+        done: sitT >= sitDur,
+      };
+    },
+  };
+
+  // 11. climb-wall
+  let climbWallSide: -1 | 1 = 1;
+  let climbTargetY = 300;
+  let climbHoldDur = 4;
+  let climbPhase: 'approach' | 'up' | 'hold' | 'down' = 'approach';
+  let climbHoldT = 0;
+  let climbTotalT = 0;
+  let climbMaxT = 26;
+  let climbDrop = false;
+  const climbWall: Behavior = {
+    id: 'climb-wall',
+    cooldownMs: 6000,
+    score: (c) => {
+      const energy = c.snap.stats?.energy ?? 80;
+      return energy > 40 ? 18 + energy * 0.15 : 0;
+    },
+    start(c) {
+      const floor = getFloor(c.surfaces);
+      const ceil = c.surfaces.find((s) => s.kind === 'ceiling');
+      const topY = ceil ? ceil.a.y : 32;
+      const spanY = Math.max(40, floor.a.y - topY);
+      if (c.cursor && c.cursorMovedMs < 800) {
+        climbWallSide = c.body.pos.x <= c.cursor.x ? -1 : 1;
+      } else {
+        climbWallSide = c.rng() < 0.5 ? -1 : 1;
+      }
+      climbTargetY = floor.a.y - spanY * (0.3 + c.rng() * 0.5);
+      climbHoldDur = 3 + c.rng() * 3;
+      climbHoldT = 0;
+      climbTotalT = 0;
+      climbPhase = 'approach';
+      const energy = c.snap.stats?.energy ?? 80;
+      climbDrop = energy > 70 && c.rng() < 0.4;
+      const walkTime = (floor.b.x - floor.a.x) / PHYS.WALK;
+      const climbTime = (spanY * 2) / PHYS.CLIMB;
+      climbMaxT = Math.min(80, Math.max(26, walkTime + climbTime + climbHoldDur + 8));
+    },
+    tick(c, dt) {
+      climbTotalT += dt;
+      if (climbTotalT > climbMaxT) {
+        return {
+          input: { ...IDLE_PHYS_INPUT, release: c.body.mode === 'wall' || c.body.mode === 'ceiling' },
+          pose: 'fall',
+          prop: null,
+          done: true,
+        };
+      }
+      const floor = getFloor(c.surfaces);
+      const wallX = climbWallSide === 1 ? floor.b.x : floor.a.x;
+
+      if (climbPhase === 'approach') {
+        if (c.body.mode === 'wall') {
+          climbPhase = 'up';
+        } else if (c.body.mode === 'ceiling') {
+          return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+        } else if (Math.abs(wallX - c.body.pos.x) > 3) {
+          return {
+            input: moveTowardX(c.body.pos.x, wallX, false, 3),
+            pose: 'walk',
+            prop: null,
+            done: false,
+          };
+        } else {
+          return {
+            input: { ...IDLE_PHYS_INPUT, moveX: climbWallSide, climb: 1 },
+            pose: 'climb',
+            prop: null,
+            done: false,
+          };
+        }
+      }
+
+      if (climbPhase === 'up') {
+        if (c.body.mode !== 'wall') {
+          return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: true };
+        }
+        if (c.body.pos.y <= climbTargetY) {
+          climbPhase = 'hold';
+          return { input: IDLE_PHYS_INPUT, pose: 'climb', prop: null, done: false };
+        }
+        return { input: { ...IDLE_PHYS_INPUT, climb: 1 }, pose: 'climb', prop: null, done: false };
+      }
+
+      if (climbPhase === 'hold') {
+        climbHoldT += dt;
+        if (climbHoldT >= climbHoldDur) {
+          if (climbDrop) {
+            return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: true };
+          }
+          climbPhase = 'down';
+        }
+        return { input: IDLE_PHYS_INPUT, pose: 'climb', prop: null, done: false };
+      }
+
+      // down
+      if (c.body.mode === 'ground') {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      return { input: { ...IDLE_PHYS_INPUT, climb: -1 }, pose: 'climb', prop: null, done: false };
+    },
+  };
+
+  // 12. peek-edge
+  let peekSide: -1 | 1 = 1;
+  let peekT = 0;
+  let peekTotal = 0;
+  let peekMaxWalk = 16;
+  const peekEdge: Behavior = {
+    id: 'peek-edge',
+    cooldownMs: 6000,
+    score: () => 15,
+    start(c) {
+      const floor = getFloor(c.surfaces);
+      if (c.cursor && c.cursorMovedMs < 800) {
+        peekSide = c.body.pos.x <= c.cursor.x ? -1 : 1;
+      } else {
+        peekSide = c.rng() < 0.5 ? -1 : 1;
+      }
+      peekT = 0;
+      peekTotal = 0;
+      peekMaxWalk = Math.min(50, Math.max(16, (floor.b.x - floor.a.x) / PHYS.WALK + 4));
+    },
+    tick(c, dt) {
+      peekTotal += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      const floor = getFloor(c.surfaces);
+      const edgeX = peekSide === 1 ? floor.b.x : floor.a.x;
+      if (Math.abs(edgeX - c.body.pos.x) > 6) {
+        if (peekTotal >= peekMaxWalk) {
+          return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+        }
+        return {
+          input: moveTowardX(c.body.pos.x, edgeX, false, 6),
+          pose: 'walk',
+          prop: null,
+          done: false,
+        };
+      }
+      peekT += dt;
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'peek',
+        prop: null,
+        done: peekT >= 4,
+      };
+    },
+  };
+
+  // 13. hang-ceiling
+  let hangSide: -1 | 1 = 1;
+  let hangDur = 4;
+  let hangT = 0;
+  let hangTotal = 0;
+  let hangMaxT = 28;
+  const hangCeiling: Behavior = {
+    id: 'hang-ceiling',
+    cooldownMs: 8000,
+    score: (c) => ((c.snap.stats?.energy ?? 80) > 55 ? 10 : 0),
+    start(c) {
+      const floor = getFloor(c.surfaces);
+      const ceil = c.surfaces.find((s) => s.kind === 'ceiling');
+      const topY = ceil ? ceil.a.y : 32;
+      const spanY = Math.max(40, floor.a.y - topY);
+      if (c.cursor && c.cursorMovedMs < 800) {
+        hangSide = c.body.pos.x <= c.cursor.x ? -1 : 1;
+      } else {
+        hangSide = c.rng() < 0.5 ? -1 : 1;
+      }
+      hangDur = 3 + c.rng() * 4;
+      hangT = 0;
+      hangTotal = 0;
+      const walkTime = (floor.b.x - floor.a.x) / PHYS.WALK;
+      const climbTime = spanY / PHYS.CLIMB;
+      hangMaxT = Math.min(80, Math.max(28, walkTime + climbTime + hangDur + 10));
+    },
+    tick(c, dt) {
+      hangTotal += dt;
+      if (hangTotal > hangMaxT) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: true };
+      }
+      const floor = getFloor(c.surfaces);
+      const wallX = hangSide === 1 ? floor.b.x : floor.a.x;
+
+      if (c.body.mode === 'ground') {
+        if (Math.abs(wallX - c.body.pos.x) > 3) {
+          return {
+            input: moveTowardX(c.body.pos.x, wallX, false, 3),
+            pose: 'walk',
+            prop: null,
+            done: false,
+          };
+        }
+        return { input: { ...IDLE_PHYS_INPUT, moveX: hangSide, climb: 1 }, pose: 'climb', prop: null, done: false };
+      }
+
+      if (c.body.mode === 'wall') {
+        return { input: { ...IDLE_PHYS_INPUT, climb: 1 }, pose: 'climb', prop: null, done: false };
+      }
+
+      if (c.body.mode === 'ceiling') {
+        hangT += dt;
+        const shimmy: -1 | 0 | 1 = hangT < 1.5 ? (hangSide === 1 ? -1 : 1) : 0;
+        if (hangT >= hangDur) {
+          return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: true };
+        }
+        return {
+          input: { ...IDLE_PHYS_INPUT, moveX: shimmy },
+          pose: 'hang',
+          prop: null,
+          done: false,
+        };
+      }
+
+      return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+    },
+  };
+
+  // 14. perch-chat (idle post-stop anchor on chatInput ledge)
+  let perchElapsed = 0;
+  let perchSitT = 0;
+  const perchChat: Behavior = {
+    id: 'perch-chat',
+    cooldownMs: 8000,
+    score: (c) => {
+      if (c.snap.lockedIn || c.snap.state !== 'idle' || !c.anchor) return 0;
+      const floor = getFloor(c.surfaces);
+      return c.anchor.y < floor.a.y - 8 ? 720 : 0;
+    },
+    start() {
+      perchElapsed = 0;
+      perchSitT = 0;
+    },
+    tick(c, dt) {
+      perchElapsed += dt;
+      if (!c.anchor || c.snap.lockedIn) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      const nav = navigateToAnchor(c, c.anchor, false);
+      if (!nav.arrived && perchElapsed < 14) {
+        return { input: nav.input, pose: nav.pose, prop: null, done: false };
+      }
+      perchSitT += dt;
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'sit-ledge',
+        prop: null,
+        done: perchSitT >= 8 || perchElapsed >= 22,
+      };
+    },
+  };
+
+  return [
+    tapGlass,
+    lockIn,
+    flustered,
+    celebrate,
+    fleeCursor,
+    nap,
+    wander,
+    sip,
+    playMuka,
+    sitLedge,
+    climbWall,
+    peekEdge,
+    hangCeiling,
+    perchChat,
+  ];
+}

@@ -1,0 +1,1143 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  nativeImage,
+  Notification,
+  screen,
+} from 'electron';
+import { recordDiaryEvent } from '../server/diary.mjs';
+import { appendEvent } from '../server/events.mjs';
+import { watchEvents } from '../server/event-watcher.mjs';
+import { deriveSnapshot, loadSnapshot, resolveDataDir } from '../server/state.mjs';
+import { parseTestSummary } from '../server/test-summary.mjs';
+import {
+  extractLatestReasoningFromTranscript,
+  findChildReport,
+  findSpawnedConversation,
+  findToolOutput,
+} from '../server/transcript.mjs';
+import { readRecentEvents, turnSteps } from '../server/turn.mjs';
+import { toWorkItem } from '../server/work-items.mjs';
+import { dockBounds, pickDisplay } from './display.mjs';
+import { createDockWindow } from './dock-window.mjs';
+import { focusAntigravity } from './focus.mjs';
+import { watchGit } from './git-watch.mjs';
+import { loadPrefs, savePrefs } from './prefs.mjs';
+import {
+  createPresenceDebouncer,
+  nextPresence,
+  shouldQuitForMissingAg,
+} from './presence.mjs';
+import { createStreamWindow, STREAM_HEIGHT, STREAM_WIDTH } from './stream-window.mjs';
+import { approvalToastFor, toastFor } from './toasts.mjs';
+import { classifyUia, createLayoutMemory } from './uia-classify.mjs';
+import { DEFAULT_UIA_RULES } from './uia-rules.mjs';
+import { UiaTracker } from './uia-tracker.mjs';
+import { newlyUnlocked } from './wardrobe.mjs';
+import { AntigravityWindowTracker } from './window-tracker.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const root = path.resolve(__dirname, '..');
+const dataDir = resolveDataDir();
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('dev.muka-pet.overlay');
+}
+
+// Keep one single-instance lock across both dev (npm run shimeji) and installed plugin copies.
+app.setName('muka-pet');
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+
+let win = null;
+let dockWin = null;
+let streamWin = null;
+let tracker = null;
+let uiaTracker = null;
+let stopWatcher = null;
+let stopGitWatch = null;
+let watchedWs = '';
+let slowTimer = null;
+let cursorTimer = null;
+let dockMoveTimer = null;
+let transitionTimer = null;
+let debounceTimer = null;
+
+let prefs = loadPrefs(dataDir);
+let userHidden = false;
+let forceDock = false;
+let dockFocused = false;
+let isCalibrating = false;
+let menuOpen = false;
+let lastTrack = null;
+const overlayStartedAt = Date.now();
+let agEverSeen = false;
+let agMissingSince = null;
+let currentPresence = 'hidden';
+let pendingTransition = null;
+let lastDockDisplayId = null;
+let lastSentJson = '';
+let lastToastAt = 0;
+let toastIcon = null;
+let uiaApproval = false;
+let approvalNotified = false;
+let latestLayout = null;
+const layoutMemory = createLayoutMemory();
+
+let currentState = loadSnapshot(dataDir).state;
+let lastKnownLevel = currentState.stats?.level || 1;
+const debouncer = createPresenceDebouncer(250);
+const pendingCommands = new Map();
+const commandPollers = new Set();
+const spawnPollers = new Set();
+const SPAWN_TOOL_RE = /invoke_subagent|swarm|run_workflow/i;
+
+function logOverlay(msg) {
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.appendFileSync(
+      path.join(dataDir, 'overlay.log'),
+      `[${new Date().toISOString()}] ${msg}\n`,
+      'utf8'
+    );
+  } catch {
+    // ignore log failures
+  }
+}
+
+function buildLiveSnapshot() {
+  const snap = deriveSnapshot(currentState);
+  snap.awaitingApproval = Boolean(uiaApproval || snap.awaitingApproval);
+  if (snap.transcriptPath) {
+    if (snap.lockedIn && !snap.isPreview) {
+      const freshThought = extractLatestReasoningFromTranscript(snap.transcriptPath);
+      if (freshThought) {
+        snap.reasoning = freshThought;
+      }
+    }
+    if (Array.isArray(snap.work) && snap.work.length) {
+      snap.work = snap.work.map((item) => {
+        if (item.kind !== 'command' || typeof item.exitCode === 'number') return item;
+        const found = findToolOutput(snap.transcriptPath, new Date(item.ts).toISOString());
+        return found ? { ...item, exitCode: found.exitCode, output: found.output } : item;
+      });
+    }
+  }
+  return snap;
+}
+
+function sanitizeWorkForStream(item) {
+  if (!item || typeof item !== 'object') return item;
+  const safeCmd =
+    typeof item.command === 'string'
+      ? item.command.replace(/\r?\n[\s\S]*/, '').trim().slice(0, 48)
+      : undefined;
+  return {
+    id: item.id,
+    kind: item.kind,
+    ts: item.ts,
+    file: item.file,
+    added: item.added,
+    removed: item.removed,
+    exitCode: item.exitCode,
+    command: safeCmd,
+  };
+}
+
+function sanitizeSnapshotForStream(snap) {
+  if (!snap || typeof snap !== 'object') return snap;
+  return {
+    ...snap,
+    detail: snap.awaitingApproval ? 'waiting for approval' : snap.state || 'idle',
+    reasoning: '',
+    work: Array.isArray(snap.work) ? snap.work.map(sanitizeWorkForStream) : [],
+  };
+}
+
+function broadcast(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  if (dockWin && !dockWin.isDestroyed()) dockWin.webContents.send(channel, payload);
+  if (streamWin && !streamWin.isDestroyed()) {
+    const streamPayload =
+      channel === 'muka:state'
+        ? sanitizeSnapshotForStream(payload)
+        : channel === 'muka:work-update' && payload && typeof payload === 'object'
+          ? { id: payload.id, exitCode: payload.exitCode, output: '', item: sanitizeWorkForStream(payload.item) }
+          : payload;
+    streamWin.webContents.send(channel, streamPayload);
+  }
+}
+
+function showDesktopNotification(title, body) {
+  if (!Notification.isSupported()) return;
+  try {
+    const n = new Notification({
+      title,
+      body,
+      icon: toastIcon || undefined,
+      silent: false,
+    });
+    n.on('click', () => {
+      focusAntigravity();
+    });
+    n.show();
+  } catch (err) {
+    logOverlay(`toast error: ${err?.message || err}`);
+  }
+}
+
+function checkApprovalToast(snap) {
+  if (!snap.awaitingApproval) {
+    approvalNotified = false;
+    return;
+  }
+  const info = approvalToastFor(snap, {
+    agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
+    focusMode: Boolean(prefs.focusMode),
+    alreadyNotified: approvalNotified,
+  });
+  if (info) {
+    approvalNotified = true;
+    showDesktopNotification(info.title, info.body);
+  }
+}
+
+function checkLevelUnlocks(snap) {
+  const lv = snap.stats?.level || 1;
+  if (lv > lastKnownLevel) {
+    const unlockedItems = newlyUnlocked(lastKnownLevel, lv);
+    lastKnownLevel = lv;
+    for (const item of unlockedItems) {
+      broadcast('muka:unlock', item);
+      if (!prefs.focusMode) {
+        showDesktopNotification('Nene & Muka', `unlocked: ${item.label.toLowerCase()}`);
+      }
+    }
+  } else if (lv < lastKnownLevel) {
+    lastKnownLevel = lv;
+  }
+}
+
+function syncGitWatcher(ws) {
+  const nextWs = typeof ws === 'string' ? ws.trim() : '';
+  if (!nextWs || nextWs === watchedWs) return;
+  if (stopGitWatch) {
+    stopGitWatch();
+    stopGitWatch = null;
+  }
+  watchedWs = nextWs;
+  stopGitWatch = watchGit(nextWs, (gitEv) => {
+    broadcast('muka:git-event', gitEv);
+  });
+}
+
+function syncStreamWindow() {
+  if (prefs.streamWindow) {
+    if (!streamWin || streamWin.isDestroyed()) {
+      const preloadPath = path.join(__dirname, 'preload.cjs');
+      streamWin = createStreamWindow({
+        root,
+        preloadPath,
+        streamBg: prefs.streamBg,
+      });
+      streamWin.webContents.on('did-finish-load', () => {
+        if (!streamWin || streamWin.isDestroyed()) return;
+        streamWin.webContents.send('muka:bounds', { width: STREAM_WIDTH, height: STREAM_HEIGHT });
+        streamWin.webContents.send('muka:prefs-changed', prefs);
+        streamWin.webContents.send('muka:visibility', true);
+        pushState(true);
+      });
+      streamWin.on('closed', () => {
+        streamWin = null;
+      });
+    }
+  } else if (streamWin && !streamWin.isDestroyed()) {
+    streamWin.close();
+    streamWin = null;
+  }
+}
+
+function pollSpawnedChild({ transcriptPath, sinceIso, parentConv, fallbackRole }) {
+  if (!transcriptPath) return;
+  const deadline = Date.now() + 20_000;
+  const timer = setInterval(() => {
+    if (Date.now() > deadline) {
+      clearInterval(timer);
+      spawnPollers.delete(timer);
+      return;
+    }
+    const excludeIds = new Set(Object.keys(currentState.babies || {}));
+    const found = findSpawnedConversation(transcriptPath, sinceIso, excludeIds);
+    if (found && found.conversationId) {
+      clearInterval(timer);
+      spawnPollers.delete(timer);
+      emitCareAndPush({
+        action: 'baby_link',
+        childId: found.conversationId,
+        label: found.role || fallbackRole || 'agent',
+        parent: parentConv || '',
+        parentTranscript: transcriptPath,
+      });
+    }
+  }, 900);
+  timer.unref();
+  spawnPollers.add(timer);
+}
+
+function pollAwayBabies() {
+  const babies = currentState.babies;
+  if (!babies || typeof babies !== 'object') return;
+  const stageVisible = Boolean(win && !win.isDestroyed() && win.isVisible());
+  const now = Date.now();
+
+  for (const [childId, b] of Object.entries(babies)) {
+    if (!b) continue;
+    // If overlay is hidden while a baby is returning, complete it in main so dock does not stick for 20m.
+    if (b.phase === 'returning' && !stageVisible && now - (b.returningAt || b.spawnedAt || 0) >= 4000) {
+      emitCareAndPush({ action: 'baby_home', childId });
+      continue;
+    }
+    if (b.phase !== 'away' && b.phase !== 'out' && b.phase !== 'hatch') continue;
+    const tPath = b.parentTranscript || currentState.transcriptPath || '';
+    if (!tPath) continue;
+    const sinceIso = new Date(Math.max(0, (b.spawnedAt || 0) - 5000)).toISOString();
+    if (findChildReport(tPath, childId, sinceIso)) {
+      emitCareAndPush({ action: 'baby_returning', childId });
+    }
+  }
+}
+
+function pushState(force = false) {
+  const snap = buildLiveSnapshot();
+  checkApprovalToast(snap);
+  checkLevelUnlocks(snap);
+
+  const stageVis = Boolean(win && !win.isDestroyed() && win.isVisible());
+  const dockVis = Boolean(dockWin && !dockWin.isDestroyed() && dockWin.isVisible());
+  const streamVis = Boolean(streamWin && !streamWin.isDestroyed() && streamWin.isVisible());
+  if (!force && !stageVis && !dockVis && !streamVis) return;
+
+  const babiesSig = Object.entries(snap.babies || {})
+    .map(([id, b]) => `${id}:${b.phase}:${b.state}`)
+    .sort()
+    .join('|');
+  const sig = JSON.stringify({
+    state: snap.state,
+    awaitingApproval: snap.awaitingApproval,
+    detail: snap.detail,
+    reasoning: snap.reasoning,
+    reaction: snap.reaction?.ts || 0,
+    level: snap.stats.level,
+    affection: snap.stats.affection,
+    energy: snap.stats.energy,
+    xp: snap.stats.xp,
+    work: (snap.work || []).map((w) => `${w.id}:${w.exitCode ?? ''}`).join('|'),
+    dots: (snap.turnDots || []).length,
+    babies: babiesSig,
+  });
+  if (force || sig !== lastSentJson) {
+    lastSentJson = sig;
+    broadcast('muka:state', snap);
+  }
+}
+
+function pollCommandOutput(cmdInfo) {
+  if (!cmdInfo.transcriptPath) return;
+  const deadline = Date.now() + 15000;
+  const timer = setInterval(() => {
+    if (Date.now() > deadline) {
+      clearInterval(timer);
+      commandPollers.delete(timer);
+      return;
+    }
+    const found = findToolOutput(cmdInfo.transcriptPath, cmdInfo.sinceIso);
+    if (found) {
+      clearInterval(timer);
+      commandPollers.delete(timer);
+      broadcast('muka:work-update', {
+        id: cmdInfo.id,
+        item: cmdInfo.item,
+        exitCode: found.exitCode,
+        output: found.output,
+      });
+      const summary = parseTestSummary(found.summaryOutput || found.output);
+      if (summary) {
+        broadcast('muka:test-summary', summary);
+      }
+      pushState(true);
+    }
+  }, 700);
+  timer.unref();
+  commandPollers.add(timer);
+}
+
+function maybeNotifyToast(ev) {
+  const snap = buildLiveSnapshot();
+  const now = Date.now();
+  const info = toastFor(ev, snap, {
+    agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
+    focusMode: Boolean(prefs.focusMode),
+    lastToastAt,
+    now,
+  });
+  if (!info || !Notification.isSupported()) return;
+
+  lastToastAt = now;
+  try {
+    const n = new Notification({
+      title: info.title,
+      body: info.body,
+      icon: toastIcon || undefined,
+      silent: false,
+    });
+    n.on('click', () => {
+      focusAntigravity();
+    });
+    n.show();
+  } catch (err) {
+    logOverlay(`toast error: ${err?.message || err}`);
+  }
+}
+
+function handleEvent(ev) {
+  if (!ev || typeof ev !== 'object') return;
+  recordDiaryEvent(dataDir, ev);
+  currentState = loadSnapshot(dataDir).state;
+  pushState(false);
+
+  if (ev.kind === 'stop') {
+    maybeNotifyToast(ev);
+  }
+
+  const isChild = Boolean(ev.conv && currentState.children?.[ev.conv]);
+  if (isChild) return;
+  if (ev.conv && currentState.activeConv && ev.conv !== currentState.activeConv) return;
+
+  syncGitWatcher(ev.ws || currentState.workspacePath);
+
+  const convKey = ev.conv || '';
+  if (ev.kind === 'tool_pre') {
+    if (SPAWN_TOOL_RE.test(String(ev.tool || ''))) {
+      const transcriptPath = ev.transcript || currentState.transcriptPath || '';
+      const fallbackRole =
+        (typeof ev.args?.Role === 'string' && ev.args.Role) ||
+        (typeof ev.args?.TypeName === 'string' && ev.args.TypeName) ||
+        'agent';
+      pollSpawnedChild({
+        transcriptPath,
+        sinceIso: new Date(Math.max(0, (ev.ts || Date.now()) - 1000)).toISOString(),
+        parentConv: convKey,
+        fallbackRole,
+      });
+    }
+    const item = toWorkItem(ev);
+    if (item) {
+      if (win && !win.isDestroyed()) win.webContents.send('muka:work', item);
+      if (streamWin && !streamWin.isDestroyed()) {
+        streamWin.webContents.send('muka:work', sanitizeWorkForStream(item));
+      }
+      if (item.kind === 'command') {
+        const queue = pendingCommands.get(convKey) || [];
+        queue.push({
+          id: item.id,
+          item,
+          sinceIso: new Date(ev.ts || Date.now()).toISOString(),
+          transcriptPath: ev.transcript || currentState.transcriptPath || '',
+        });
+        pendingCommands.set(convKey, queue.slice(-4));
+      }
+    }
+  } else if (ev.kind === 'tool_post') {
+    const tool = String(ev.tool || '').toLowerCase();
+    if (tool.includes('run_command')) {
+      const queue = pendingCommands.get(convKey);
+      const pending = queue?.shift();
+      if (queue && queue.length === 0) pendingCommands.delete(convKey);
+      if (pending) {
+        if (!pending.transcriptPath) {
+          pending.transcriptPath = ev.transcript || currentState.transcriptPath || '';
+        }
+        pollCommandOutput(pending);
+      }
+    }
+  } else if (ev.kind === 'stop') {
+    pendingCommands.delete(convKey);
+  }
+}
+
+function positionDockForCursor(animate = false) {
+  if (!dockWin || dockWin.isDestroyed()) return;
+  if (dockMoveTimer) {
+    clearInterval(dockMoveTimer);
+    dockMoveTimer = null;
+  }
+  const pt = screen.getCursorScreenPoint();
+  const display = pickDisplay(screen.getAllDisplays(), pt);
+  if (!display) return;
+  if (animate && display.id === lastDockDisplayId) return;
+  lastDockDisplayId = display.id;
+
+  const target = dockBounds(display.workArea);
+  if (!animate || !dockWin.isVisible()) {
+    dockWin.setBounds(target, false);
+    return;
+  }
+
+  const start = dockWin.getBounds();
+  const steps = 6;
+  let step = 0;
+  dockMoveTimer = setInterval(() => {
+    step++;
+    if (!dockWin || dockWin.isDestroyed()) {
+      clearInterval(dockMoveTimer);
+      dockMoveTimer = null;
+      return;
+    }
+    const t = step / steps;
+    const ease = 1 - Math.pow(1 - t, 3);
+    dockWin.setBounds(
+      {
+        x: Math.round(start.x + (target.x - start.x) * ease),
+        y: Math.round(start.y + (target.y - start.y) * ease),
+        width: target.width,
+        height: target.height,
+      },
+      false
+    );
+    if (step >= steps) {
+      clearInterval(dockMoveTimer);
+      dockMoveTimer = null;
+    }
+  }, 30);
+}
+
+function syncStageBounds(info) {
+  if (!win || win.isDestroyed() || !info || !info.found || info.minimized) return;
+  if (info.width < 260 || info.height < 180) return;
+
+  const physRect = { x: info.left, y: info.top, width: info.width, height: info.height };
+  // Pass null so Electron resolves DPI from the display containing physRect across mixed-DPI monitors.
+  const dipRect =
+    typeof screen.screenToDipRect === 'function' ? screen.screenToDipRect(null, physRect) : physRect;
+
+  const targetBounds = {
+    x: Math.round(dipRect.x),
+    y: Math.round(dipRect.y),
+    width: Math.max(300, Math.round(dipRect.width)),
+    height: Math.max(220, Math.round(dipRect.height)),
+  };
+
+  const cur = win.getBounds();
+  if (
+    cur.x !== targetBounds.x ||
+    cur.y !== targetBounds.y ||
+    cur.width !== targetBounds.width ||
+    cur.height !== targetBounds.height
+  ) {
+    win.setBounds(targetBounds, false);
+    win.webContents.send('muka:bounds', {
+      width: targetBounds.width,
+      height: targetBounds.height,
+    });
+  }
+}
+
+function clearPendingTransition() {
+  if (transitionTimer) {
+    clearTimeout(transitionTimer);
+    transitionTimer = null;
+  }
+  pendingTransition = null;
+}
+
+function finishShowStage() {
+  if (dockWin && !dockWin.isDestroyed() && dockWin.isVisible()) {
+    dockWin.hide();
+  }
+  if (win && !win.isDestroyed()) {
+    if (lastTrack) syncStageBounds(lastTrack);
+    if (!win.isVisible()) {
+      win.showInactive();
+      win.setAlwaysOnTop(true, 'pop-up-menu');
+    }
+    win.webContents.send('muka:visibility', true);
+    win.webContents.send('muka:enter');
+    pushState(true);
+  }
+}
+
+function finishShowDock() {
+  if (win && !win.isDestroyed()) {
+    if (win.isVisible()) win.hide();
+    win.webContents.send('muka:visibility', false);
+  }
+  if (dockWin && !dockWin.isDestroyed()) {
+    positionDockForCursor(false);
+    if (!dockWin.isVisible()) {
+      dockWin.showInactive();
+      dockWin.setAlwaysOnTop(true, 'pop-up-menu');
+    }
+    dockWin.webContents.send('muka:dock-enter');
+    pushState(true);
+  }
+}
+
+function finishHideAll() {
+  if (win && !win.isDestroyed()) {
+    if (win.isVisible()) win.hide();
+    win.webContents.send('muka:visibility', false);
+  }
+  if (dockWin && !dockWin.isDestroyed() && dockWin.isVisible()) {
+    dockWin.hide();
+  }
+}
+
+function applyPresence(next) {
+  if (next === currentPresence && !pendingTransition) return;
+  const prev = currentPresence;
+  currentPresence = next;
+  clearPendingTransition();
+
+  if (next === 'hidden') {
+    finishHideAll();
+    return;
+  }
+
+  if (prev === 'stage' && next === 'dock' && win && !win.isDestroyed() && win.isVisible()) {
+    pendingTransition = { kind: 'stage->dock', finish: finishShowDock };
+    win.webContents.send('muka:exit');
+    transitionTimer = setTimeout(() => {
+      if (pendingTransition?.kind === 'stage->dock') {
+        const fn = pendingTransition.finish;
+        clearPendingTransition();
+        fn();
+      }
+    }, 900);
+    return;
+  }
+
+  if (prev === 'dock' && next === 'stage' && dockWin && !dockWin.isDestroyed() && dockWin.isVisible()) {
+    pendingTransition = { kind: 'dock->stage', finish: finishShowStage };
+    dockWin.webContents.send('muka:dock-exit');
+    transitionTimer = setTimeout(() => {
+      if (pendingTransition?.kind === 'dock->stage') {
+        const fn = pendingTransition.finish;
+        clearPendingTransition();
+        fn();
+      }
+    }, 900);
+    return;
+  }
+
+  if (next === 'stage') finishShowStage();
+  else if (next === 'dock') finishShowDock();
+}
+
+function clearDebounceTimer() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+}
+
+function evaluatePresence(immediate = false) {
+  // window-tracker.ps1 reports focused strictly for Antigravity's own HWND,
+  // so focusing the dock window never masquerades as Antigravity focus.
+  const desired = forceDock
+    ? userHidden
+      ? 'hidden'
+      : 'dock'
+    : nextPresence({
+        agFound: Boolean(lastTrack?.found),
+        agMinimized: Boolean(lastTrack?.minimized),
+        agFocused: Boolean(lastTrack?.focused),
+        overlayFocused: isCalibrating || menuOpen,
+        userHidden,
+        dockEnabled: Boolean(prefs.dockEnabled),
+      });
+
+  if (immediate) {
+    clearDebounceTimer();
+    debouncer.reset(desired);
+    applyPresence(desired);
+    return;
+  }
+
+  const stable = debouncer(desired, Date.now());
+  if (stable) {
+    clearDebounceTimer();
+    applyPresence(stable);
+  } else if (desired !== currentPresence && !debounceTimer) {
+    // Re-evaluate right after the 250ms debounce window instead of waiting for cursorTimer.
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      evaluatePresence(false);
+    }, 255);
+    debounceTimer.unref();
+  }
+}
+
+function applyWindowTrack(info) {
+  lastTrack = info;
+  if (info?.found) {
+    agEverSeen = true;
+    agMissingSince = null;
+  } else if (agEverSeen && agMissingSince === null) {
+    agMissingSince = Date.now();
+  }
+  const agActive = Boolean(info?.focused && !info?.minimized);
+  if (agActive) {
+    forceDock = false;
+    uiaTracker?.resume();
+  } else {
+    uiaTracker?.pause();
+    if (uiaApproval) {
+      uiaApproval = false;
+      pushState(false);
+    }
+  }
+  syncStageBounds(info);
+  evaluatePresence(false);
+}
+
+function handleUiaScan(scan) {
+  if (!scan?.win) return;
+  if (!lastTrack?.focused || lastTrack?.minimized) return;
+  let scale = 1;
+  try {
+    const physRect = {
+      x: Math.round(scan.win.x),
+      y: Math.round(scan.win.y),
+      width: Math.max(1, Math.round(scan.win.width)),
+      height: Math.max(1, Math.round(scan.win.height)),
+    };
+    const dipRect =
+      process.platform === 'win32' && typeof screen.screenToDipRect === 'function'
+        ? screen.screenToDipRect(null, physRect)
+        : physRect;
+    const display = screen.getDisplayMatching(dipRect);
+    scale = display?.scaleFactor || 1;
+  } catch {
+    scale = 1;
+  }
+  const raw = classifyUia(scan.els, scan.win, DEFAULT_UIA_RULES, scale);
+  const named = layoutMemory(raw);
+  latestLayout = named;
+  const prevApproval = uiaApproval;
+  uiaApproval = Boolean(named.approval);
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('muka:layout', named);
+  }
+  if (uiaApproval !== prevApproval) {
+    pushState(true);
+  }
+}
+
+function registerHotkeys() {
+  const okHide = globalShortcut.register('CommandOrControl+Alt+N', () => {
+    userHidden = !userHidden;
+    evaluatePresence(true);
+  });
+  if (!okHide) {
+    logOverlay('failed to register global shortcut Ctrl+Alt+N');
+  }
+
+  const okSummon = globalShortcut.register('CommandOrControl+Alt+M', () => {
+    userHidden = false;
+    const pt = screen.getCursorScreenPoint();
+    if (win && !win.isDestroyed() && lastTrack?.found && !lastTrack.minimized) {
+      syncStageBounds(lastTrack);
+      const b = win.getBounds();
+      const inside =
+        pt.x >= b.x && pt.x <= b.x + b.width && pt.y >= b.y && pt.y <= b.y + b.height;
+      if (inside) {
+        forceDock = false;
+        debouncer.reset('stage');
+        applyPresence('stage');
+        win.webContents.send('muka:summon', { x: pt.x - b.x, y: pt.y - b.y });
+        return;
+      }
+    }
+    forceDock = true;
+    debouncer.reset('dock');
+    applyPresence('dock');
+    positionDockForCursor(false);
+  });
+  if (!okSummon) {
+    logOverlay('failed to register global shortcut Ctrl+Alt+M');
+  }
+
+  if (process.env.MUKA_DEBUG === '1') {
+    globalShortcut.register('F9', () => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('muka:debug-action', 'cycle-behavior');
+      }
+    });
+    globalShortcut.register('F10', () => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('muka:debug-action', 'toggle-surfaces');
+      }
+    });
+  }
+}
+
+function resetCalibrationState() {
+  isCalibrating = false;
+  menuOpen = false;
+  if (win && !win.isDestroyed()) {
+    try {
+      win.setFocusable(false);
+      win.setIgnoreMouseEvents(true, { forward: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function writePidFile() {
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'overlay.pid'), String(process.pid), 'utf8');
+  } catch {
+    // ignore pid write failure
+  }
+}
+
+function removeOwnPidFile() {
+  const pidPath = path.join(dataDir, 'overlay.pid');
+  try {
+    const raw = fs.readFileSync(pidPath, 'utf8').trim();
+    if (raw === String(process.pid)) {
+      fs.unlinkSync(pidPath);
+    }
+  } catch {
+    // ignore missing pid file
+  }
+}
+
+function cleanup() {
+  removeOwnPidFile();
+  resetCalibrationState();
+  clearPendingTransition();
+  clearDebounceTimer();
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // ignore
+  }
+  if (tracker) tracker.stop();
+  if (uiaTracker) uiaTracker.stop();
+  if (stopWatcher) {
+    stopWatcher();
+    stopWatcher = null;
+  }
+  if (stopGitWatch) {
+    stopGitWatch();
+    stopGitWatch = null;
+  }
+  if (streamWin && !streamWin.isDestroyed()) {
+    streamWin.close();
+    streamWin = null;
+  }
+  if (slowTimer) {
+    clearInterval(slowTimer);
+    slowTimer = null;
+  }
+  if (cursorTimer) {
+    clearInterval(cursorTimer);
+    cursorTimer = null;
+  }
+  if (dockMoveTimer) {
+    clearInterval(dockMoveTimer);
+    dockMoveTimer = null;
+  }
+  for (const t of commandPollers) clearInterval(t);
+  commandPollers.clear();
+  for (const t of spawnPollers) clearInterval(t);
+  spawnPollers.clear();
+}
+
+function createWindow() {
+  writePidFile();
+  const primary = screen.getPrimaryDisplay();
+  const workArea = primary.workArea;
+  const preloadPath = path.join(__dirname, 'preload.cjs');
+
+  win = new BrowserWindow({
+    title: 'Nene & Muka Overlay',
+    x: workArea.x,
+    y: workArea.y,
+    width: workArea.width,
+    height: workArea.height,
+    transparent: true,
+    frame: false,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: false,
+    alwaysOnTop: true,
+    show: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+
+  win.setAlwaysOnTop(true, 'pop-up-menu');
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.loadFile(path.join(root, 'dist', 'overlay.html'));
+
+  dockWin = createDockWindow({
+    root,
+    preloadPath,
+    initialBounds: dockBounds(workArea),
+  });
+
+  dockWin.on('focus', () => {
+    dockFocused = true;
+  });
+  dockWin.on('blur', () => {
+    dockFocused = false;
+  });
+
+  win.webContents.on('did-finish-load', () => {
+    resetCalibrationState();
+    const b = win.getBounds();
+    win.webContents.send('muka:bounds', { width: b.width, height: b.height });
+    win.webContents.send('muka:prefs-changed', prefs);
+    if (latestLayout) win.webContents.send('muka:layout', latestLayout);
+    win.webContents.send('muka:visibility', win.isVisible());
+    currentState = loadSnapshot(dataDir).state;
+    pushState(true);
+
+    // Rasterize assets/logo.svg once inside the renderer canvas for Windows toast icons.
+    try {
+      const svgText = fs.readFileSync(path.join(root, 'assets', 'logo.svg'), 'utf8');
+      win.webContents.send('muka:rasterize-logo', svgText);
+    } catch {
+      // optional toast icon
+    }
+  });
+
+  win.webContents.on('render-process-gone', () => {
+    resetCalibrationState();
+  });
+  win.on('closed', () => {
+    isCalibrating = false;
+    menuOpen = false;
+  });
+
+  dockWin.webContents.on('did-finish-load', () => {
+    dockWin.webContents.send('muka:prefs-changed', prefs);
+    pushState(true);
+  });
+
+  tracker = new AntigravityWindowTracker(process.pid);
+  tracker.on('update', applyWindowTrack);
+  tracker.on('error', (err) => logOverlay(`window-tracker error: ${err?.message || err}`));
+  tracker.start();
+
+  uiaTracker = new UiaTracker();
+  uiaTracker.on('scan', handleUiaScan);
+  uiaTracker.start();
+
+  stopWatcher = watchEvents(dataDir, handleEvent, { fromEnd: true });
+  syncGitWatcher(currentState.workspacePath);
+  syncStreamWindow();
+  registerHotkeys();
+
+  slowTimer = setInterval(() => {
+    if (
+      shouldQuitForMissingAg({
+        startedAt: overlayStartedAt,
+        agFound: Boolean(lastTrack?.found),
+        missingSince: agMissingSince,
+        now: Date.now(),
+      })
+    ) {
+      cleanup();
+      app.quit();
+      return;
+    }
+    pollAwayBabies();
+    evaluatePresence(false);
+    pushState(false);
+  }, 1500);
+  slowTimer.unref();
+
+  cursorTimer = setInterval(() => {
+    if (currentPresence === 'dock') {
+      positionDockForCursor(true);
+    }
+    evaluatePresence(false);
+  }, 400);
+  cursorTimer.unref();
+}
+
+ipcMain.on('muka:ignore-mouse', (e, ignore) => {
+  if (!win || win.isDestroyed()) return;
+  if (e.sender !== win.webContents) return;
+  if (ignore) {
+    win.setIgnoreMouseEvents(true, { forward: true });
+  } else {
+    win.setIgnoreMouseEvents(false);
+  }
+});
+
+ipcMain.on('muka:exit-done', () => {
+  if (pendingTransition?.kind === 'stage->dock') {
+    const fn = pendingTransition.finish;
+    clearPendingTransition();
+    fn();
+  }
+});
+
+ipcMain.on('muka:dock-exit-done', () => {
+  if (pendingTransition?.kind === 'dock->stage') {
+    const fn = pendingTransition.finish;
+    clearPendingTransition();
+    fn();
+  }
+});
+
+ipcMain.on('muka:icon-data-url', (_e, dataUrl) => {
+  if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
+    try {
+      toastIcon = nativeImage.createFromDataURL(dataUrl);
+    } catch {
+      toastIcon = null;
+    }
+  }
+});
+
+ipcMain.on('muka:follow-focus', (_e, flag) => {
+  prefs = savePrefs(dataDir, { onlyInAntigravity: Boolean(flag) });
+  broadcast('muka:prefs-changed', prefs);
+  evaluatePresence(true);
+});
+
+ipcMain.on('muka:set-calibrating', (_e, active) => {
+  if (!win || win.isDestroyed()) return;
+  const on = Boolean(active);
+  isCalibrating = on;
+  try {
+    win.setFocusable(on || menuOpen);
+    if (on) {
+      win.setIgnoreMouseEvents(false);
+      win.focus();
+      evaluatePresence(true);
+    } else if (!menuOpen) {
+      win.setIgnoreMouseEvents(true, { forward: true });
+      if (lastTrack?.found && !lastTrack.minimized) {
+        focusAntigravity();
+      }
+      evaluatePresence(false);
+    }
+  } catch {
+    // ignore focus errors on platforms where setFocusable is restricted
+  }
+});
+
+ipcMain.on('muka:set-menu-focus', (e, open) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  const on = Boolean(open);
+  menuOpen = on;
+  try {
+    win.setFocusable(on || isCalibrating);
+    if (on) {
+      win.setIgnoreMouseEvents(false);
+      win.focus();
+      evaluatePresence(true);
+    } else if (!isCalibrating) {
+      win.setIgnoreMouseEvents(true, { forward: true });
+      if (lastTrack?.found && !lastTrack.minimized) {
+        focusAntigravity();
+      }
+      evaluatePresence(false);
+    }
+  } catch {
+    // ignore focus errors on platforms where setFocusable is restricted
+  }
+});
+
+ipcMain.on('muka:baby-home', (e, childId) => {
+  // Ignore completions from streamWin so the smaller 480x300 window cannot vanish babies mid-scurry on win.
+  if (win && !win.isDestroyed() && e.sender !== win.webContents) return;
+  if (typeof childId === 'string' && childId) {
+    emitCareAndPush({ action: 'baby_home', childId });
+  }
+});
+
+ipcMain.on('muka:quit', () => {
+  prefs = savePrefs(dataDir, { dismissedAt: Date.now() });
+  cleanup();
+  app.quit();
+});
+
+ipcMain.handle('muka:get-turn', () => {
+  return turnSteps(readRecentEvents(dataDir), currentState.activeConv);
+});
+
+ipcMain.handle('muka:prefs-get', () => prefs);
+
+ipcMain.handle('muka:prefs-set', (_e, patch) => {
+  prefs = savePrefs(dataDir, patch || {});
+  syncStreamWindow();
+  broadcast('muka:prefs-changed', prefs);
+  evaluatePresence(true);
+  return prefs;
+});
+
+ipcMain.handle('muka:focus-ag', () => focusAntigravity());
+
+function emitCareAndPush(care) {
+  const ev = {
+    v: 1,
+    ts: Date.now(),
+    kind: 'care',
+    conv: '',
+    care,
+  };
+  appendEvent(dataDir, ev);
+  currentState = loadSnapshot(dataDir).state;
+  const snap = buildLiveSnapshot();
+  pushState(true);
+  return snap;
+}
+
+ipcMain.handle('muka:pet', (_e, target = 'nene') => {
+  return emitCareAndPush({ action: target === 'muka' ? 'pet_muka' : 'pet_nene' });
+});
+
+ipcMain.handle('muka:feed', (_e, snackId = 'matcha') => {
+  return emitCareAndPush({ action: 'feed', snack: snackId });
+});
+
+ipcMain.handle('muka:preview', (_e, requested = '') => {
+  return emitCareAndPush({ action: 'preview', state: typeof requested === 'string' ? requested : '' });
+});
+
+app.whenReady().then(createWindow);
+
+app.on('before-quit', cleanup);
+
+app.on('window-all-closed', () => {
+  cleanup();
+  app.quit();
+});

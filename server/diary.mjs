@@ -1,0 +1,343 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { shortFileName } from './work-items.mjs';
+
+const DIARY_DIR = 'diary';
+const TODAY_FILE = 'today.json';
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const EDIT_TOOL_RE = /edit|write|replace|patch|create_file|save/i;
+const CMD_TOOL_RE = /run_command|command|terminal|bash|exec|shell/i;
+const READ_TOOL_RE = /read_file|view_file|find_by_name|grep/i;
+
+export function defaultLocalDate(ts = Date.now()) {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function createEmptyDiaryDay(date = defaultLocalDate()) {
+  return {
+    date,
+    files: {},
+    edits: 0,
+    commands: 0,
+    errors: 0,
+    tasks: 0,
+    longestStreak: 0,
+    currentStreak: 0,
+    firstTs: 0,
+    lastTs: 0,
+  };
+}
+
+function extractFileArg(args) {
+  if (!args || typeof args !== 'object') return '';
+  const raw = args.Path || args.path || args.TargetFile || args.AbsolutePath;
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  return shortFileName(raw.trim());
+}
+
+export function foldDiary(day, ev, localDate = defaultLocalDate) {
+  if (!ev || typeof ev !== 'object') {
+    return day || createEmptyDiaryDay(localDate(Date.now()));
+  }
+  const ts = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : Date.now();
+  const evDate = localDate(ts);
+
+  const base =
+    day && day.date === evDate
+      ? {
+          ...day,
+          files: { ...(day.files || {}) },
+          currentStreak: Number.isFinite(day.currentStreak) ? day.currentStreak : 0,
+        }
+      : createEmptyDiaryDay(evDate);
+
+  if (ev.kind === 'care') {
+    return base;
+  }
+
+  base.firstTs = base.firstTs ? Math.min(base.firstTs, ts) : ts;
+  base.lastTs = Math.max(base.lastTs || 0, ts);
+
+  if (ev.kind === 'tool_pre') {
+    const tool = String(ev.tool || '');
+    if (EDIT_TOOL_RE.test(tool)) {
+      base.edits += 1;
+      const file = extractFileArg(ev.args);
+      if (file) {
+        base.files[file] = (base.files[file] || 0) + 1;
+      }
+    } else if (CMD_TOOL_RE.test(tool)) {
+      base.commands += 1;
+    } else if (READ_TOOL_RE.test(tool)) {
+      const file = extractFileArg(ev.args);
+      if (file) {
+        base.files[file] = (base.files[file] || 0) + 1;
+      }
+    }
+  } else if (ev.kind === 'tool_post') {
+    if (ev.error) {
+      base.errors += 1;
+      base.currentStreak = 0;
+    } else {
+      base.currentStreak += 1;
+      if (base.currentStreak > base.longestStreak) {
+        base.longestStreak = base.currentStreak;
+      }
+    }
+  } else if (ev.kind === 'stop') {
+    const reason = String(ev.reason || '');
+    if (ev.error || reason === 'ERROR') {
+      base.errors += 1;
+      base.currentStreak = 0;
+    } else if (reason !== 'USER_CANCELED') {
+      base.tasks += 1;
+    }
+  }
+
+  return base;
+}
+
+export function topFiles(day, limit = 5) {
+  if (!day || !day.files || typeof day.files !== 'object') return [];
+  return Object.entries(day.files)
+    .filter(([, count]) => typeof count === 'number' && count > 0)
+    .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+    .slice(0, limit);
+}
+
+function seededRng(seedStr) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return () => {
+    h = (h + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pick(rng, list) {
+  return list[Math.floor(rng() * list.length) % list.length];
+}
+
+function formatFileList(entries) {
+  const names = entries.map(([name]) => `\`${name}\``);
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+}
+
+export function renderDiary(day) {
+  const date = day?.date || defaultLocalDate();
+  const rng = seededRng(date);
+  const edits = Number(day?.edits || 0);
+  const commands = Number(day?.commands || 0);
+  const errors = Number(day?.errors || 0);
+  const tasks = Number(day?.tasks || 0);
+  const streak = Number(day?.longestStreak || 0);
+  const top = topFiles(day, 5);
+
+  const isEmpty = edits === 0 && commands === 0 && errors === 0 && tasks === 0 && top.length === 0;
+  if (isEmpty) {
+    const quietLine = pick(rng, [
+      'quiet day at the desk, nothing stirred in the editor while nene sipped cold tea.',
+      'a quiet day overall, with muka curled up by the warm corner of the monitor.',
+      'quiet day today, so nene just kept the workspace tidy and waited for the next session.',
+    ]);
+    return `# ${date}\n\n${quietLine}\n`;
+  }
+
+  const sentences = [];
+
+  const opening = pick(rng, [
+    `today brought ${edits} ${edits === 1 ? 'edit' : 'edits'} and ${commands} ${commands === 1 ? 'command' : 'commands'} across the workspace.`,
+    `settled in for ${edits} ${edits === 1 ? 'edit' : 'edits'} and ${commands} terminal ${commands === 1 ? 'run' : 'runs'} today.`,
+    `logged ${edits} ${edits === 1 ? 'file change' : 'file changes'} alongside ${commands} ${commands === 1 ? 'command' : 'commands'} before wrapping up.`,
+  ]);
+  sentences.push(opening);
+
+  if (top.length > 0) {
+    const fileList = formatFileList(top);
+    sentences.push(
+      pick(rng, [
+        `most of our attention went into ${fileList}.`,
+        `spent the bulk of the session orbiting ${fileList}.`,
+        `muka left the most tiny footprints across ${fileList}.`,
+      ]),
+    );
+  }
+
+  if (errors > 0) {
+    sentences.push(
+      pick(rng, [
+        `we bumped into ${errors} ${errors === 1 ? 'snag' : 'snags'} along the way, though our best clean run hit ${streak} steps.`,
+        `hit ${errors} ${errors === 1 ? 'error' : 'errors'} during the push, with a longest clean streak of ${streak}.`,
+      ]),
+    );
+  } else {
+    sentences.push(
+      pick(rng, [
+        `not a single error tripped us up, peaking at a clean ${streak}-step streak.`,
+        `everything stayed green without errors, stretching a tidy ${streak}-step run.`,
+      ]),
+    );
+  }
+
+  const taskLine =
+    tasks > 0
+      ? pick(rng, [
+          `wrapped up ${tasks} ${tasks === 1 ? 'task' : 'tasks'} and left the desk ready for tomorrow.`,
+          `closed out ${tasks} ${tasks === 1 ? 'completed turn' : 'completed turns'} before muka finally yawned.`,
+        ])
+      : pick(rng, [
+          'left a few threads warm on the bench for the next sitting.',
+          'nene tucked the notes away so we can pick right back up next time.',
+        ]);
+  sentences.push(taskLine);
+
+  return `# ${date}\n\n${sentences.join(' ')}\n`;
+}
+
+function writeFileAtomic(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+export function loadTodayDiary(dataDir, localDate = defaultLocalDate, now = Date.now()) {
+  const today = localDate(now);
+  if (!dataDir) return createEmptyDiaryDay(today);
+  const todayPath = path.join(dataDir, DIARY_DIR, TODAY_FILE);
+  try {
+    const raw = fs.readFileSync(todayPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.date === 'string' && DATE_RE.test(parsed.date)) {
+      return {
+        ...createEmptyDiaryDay(parsed.date),
+        ...parsed,
+        files: parsed.files && typeof parsed.files === 'object' ? parsed.files : {},
+      };
+    }
+  } catch {
+    // missing or invalid today.json
+  }
+  return createEmptyDiaryDay(today);
+}
+
+export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate) {
+  if (!dataDir || !ev) return null;
+  const ts = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : Date.now();
+  const evDate = localDate(ts);
+  const diaryDir = path.join(dataDir, DIARY_DIR);
+  const todayPath = path.join(diaryDir, TODAY_FILE);
+
+  let current = null;
+  try {
+    const raw = fs.readFileSync(todayPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.date === 'string' && DATE_RE.test(parsed.date)) {
+      current = parsed;
+    }
+  } catch {
+    // no prior today.json
+  }
+
+  // Only roll forward on a newer local date; ignore stale/out-of-order older events so today.json is never wiped backwards.
+  if (current && evDate < current.date) {
+    return current;
+  }
+  if (current && evDate > current.date) {
+    const archivePath = path.join(diaryDir, `${current.date}.md`);
+    try {
+      writeFileAtomic(archivePath, renderDiary(current));
+    } catch {
+      // fail open if disk is busy
+    }
+    current = createEmptyDiaryDay(evDate);
+  }
+
+  const next = foldDiary(current || createEmptyDiaryDay(evDate), ev, localDate);
+  try {
+    writeFileAtomic(todayPath, JSON.stringify(next, null, 2));
+  } catch {
+    // fail open
+  }
+  return next;
+}
+
+export function listDiaryDates(dataDir, localDate = defaultLocalDate, now = Date.now()) {
+  const dates = new Set();
+  const today = localDate(now);
+  dates.add(today);
+
+  if (dataDir) {
+    const diaryDir = path.join(dataDir, DIARY_DIR);
+    try {
+      for (const entry of fs.readdirSync(diaryDir)) {
+        const m = /^(\d{4}-\d{2}-\d{2})\.md$/.exec(entry);
+        if (m) dates.add(m[1]);
+      }
+    } catch {
+      // diary dir may not exist yet
+    }
+    const todayData = loadTodayDiary(dataDir, localDate, now);
+    if (todayData?.date && DATE_RE.test(todayData.date)) {
+      dates.add(todayData.date);
+    }
+  }
+
+  return Array.from(dates).sort((a, b) => b.localeCompare(a));
+}
+
+export function getDiaryEntry(dataDir, requestedDate, localDate = defaultLocalDate, now = Date.now()) {
+  const today = localDate(now);
+  const availableDates = listDiaryDates(dataDir, localDate, now);
+  const target =
+    typeof requestedDate === 'string' && DATE_RE.test(requestedDate.trim())
+      ? requestedDate.trim()
+      : today;
+
+  if (dataDir) {
+    const todayData = loadTodayDiary(dataDir, localDate, now);
+    if (todayData.date === target) {
+      return {
+        date: target,
+        markdown: renderDiary(todayData),
+        day: todayData,
+        availableDates,
+      };
+    }
+
+    const archivePath = path.join(dataDir, DIARY_DIR, `${target}.md`);
+    try {
+      const markdown = fs.readFileSync(archivePath, 'utf8');
+      return {
+        date: target,
+        markdown,
+        day: null,
+        availableDates,
+      };
+    } catch {
+      // fall through to quiet day entry
+    }
+  }
+
+  const empty = createEmptyDiaryDay(target);
+  return {
+    date: target,
+    markdown: renderDiary(empty),
+    day: empty,
+    availableDates,
+  };
+}
+
