@@ -7,6 +7,7 @@ export const DEFAULT_PREFS = {
   focusMode: false,
   dockEnabled: true,
   voice: true,
+  foley: true,
   volume: 0.25,
   renderer: 'svg',
   roam: true,
@@ -23,6 +24,8 @@ export const DEFAULT_PREFS = {
   breakNudges: true,
   autostart: true,
   dismissedAt: 0,
+  lastMemoryDate: '',
+  sprintEndsAt: 0,
 };
 
 function mergePrefs(base, patch) {
@@ -48,10 +51,16 @@ function mergePrefs(base, patch) {
   } else {
     merged.volume = Math.max(0, Math.min(1, merged.volume));
   }
+  merged.foley = Boolean(merged.foley);
   merged.autostart = Boolean(merged.autostart);
   merged.dismissedAt =
     typeof merged.dismissedAt === 'number' && Number.isFinite(merged.dismissedAt) && merged.dismissedAt >= 0
       ? merged.dismissedAt
+      : 0;
+  merged.lastMemoryDate = typeof merged.lastMemoryDate === 'string' ? merged.lastMemoryDate : '';
+  merged.sprintEndsAt =
+    typeof merged.sprintEndsAt === 'number' && Number.isFinite(merged.sprintEndsAt) && merged.sprintEndsAt >= 0
+      ? merged.sprintEndsAt
       : 0;
   return merged;
 }
