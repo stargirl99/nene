@@ -19,6 +19,7 @@ function sampleState(overrides = {}) {
     stream: false,
     streamBg: 'transparent',
     autostart: true,
+    sprintActive: false,
     ...overrides,
   };
 }
@@ -86,6 +87,17 @@ test('buildMenuModel reflects wardrobe locks, equipped state, stream control, an
   const foleyOff = lv5Green.settings.find((i) => i.id === 'foley');
   assert.equal(foleyOff?.kind, 'toggle');
   assert.equal(foleyOff?.on, false);
+});
+
+test('menu care tab shows focus sprint when inactive and end sprint when active', () => {
+  const idle = buildMenuModel(sampleState({ sprintActive: false }));
+  assert.equal(idle.care.length, 7);
+  const startItem = idle.care.find((i) => i.id === 'sprint');
+  assert.deepEqual(startItem, { kind: 'action', id: 'sprint', label: 'focus sprint' });
+
+  const active = buildMenuModel(sampleState({ sprintActive: true }));
+  const endItem = active.care.find((i) => i.id === 'sprint');
+  assert.deepEqual(endItem, { kind: 'action', id: 'sprint', label: 'end sprint' });
 });
 
 test('nextFocusIndex skips locked swatches and wraps Home/End cleanly', () => {
