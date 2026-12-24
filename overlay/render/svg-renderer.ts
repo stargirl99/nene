@@ -600,7 +600,8 @@ export class SvgRenderer implements Renderer {
 
     const sitDrop = pose === 'sit' || pose === 'sit-ledge' ? 8 : 0;
     const sleepDrop = pose === 'sleep' ? 14 : 0;
-    const walkFreq = pose === 'run' ? 16.6 : 9.7;
+    const gait = pose === 'walk' ? Math.max(0.5, Math.min(2, frame.gait ?? 1)) : 1;
+    const walkFreq = pose === 'run' ? 16.6 : 9.7 * gait;
     // Rise on passing stance (cos peak) and plant feet cleanly at full stride (sin peak).
     const bobY =
       pose === 'walk' || pose === 'run'

@@ -1,4 +1,5 @@
 import { createBehaviors } from './behaviors.ts';
+import { ZOOM_SPEED_MUL, zoomActive } from './buffs.ts';
 import { createIntroSequence, type IntroHandle, type IntroOptions } from './intro.ts';
 import { createInitialMuka, mukaModeForState, mukaStep } from './muka.ts';
 import { createMukaDirector } from './muka-director.ts';
@@ -321,8 +322,13 @@ export function createBrain(rng: () => number): BrainHandle {
       }
     }
 
+    const zoomed = zoomActive(c.buffs, c.now);
     const stepRes = active!.tick(ctx, dt);
-    const nextBody = physicsStep(body, c.surfaces, stepRes.input, dt);
+    const physInput =
+      zoomed && stepRes.pose === 'walk'
+        ? { ...stepRes.input, speedMul: ZOOM_SPEED_MUL }
+        : stepRes.input;
+    const nextBody = physicsStep(body, c.surfaces, physInput, dt);
     recordImpact(nextBody.impact, c.now);
 
     if (prevMode === 'air' && nextBody.mode === 'ground') {
@@ -437,6 +443,7 @@ export function createBrain(rng: () => number): BrainHandle {
         facing: mukaFacing,
       },
       behavior: active?.id || 'wander',
+      gait: zoomed && pose === 'walk' ? ZOOM_SPEED_MUL : 1,
     };
   }
 

@@ -141,7 +141,8 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       const climbMoving = currentPose !== 'climb' || Math.abs(vy) > 4;
       if (climbMoving) {
         const dir = currentPose === 'climb' && vy > 4 ? -1 : 1;
-        cyclePhase += safeDt * Math.PI * 2 * (curDef.hz ?? 1) * dir;
+        const gait = currentPose === 'walk' ? Math.max(0.5, Math.min(2, frame.gait ?? 1)) : 1;
+        cyclePhase += safeDt * Math.PI * 2 * (curDef.hz ?? 1) * gait * dir;
       }
 
       const targetRots = samplePose(curDef, cyclePhase, climbMoving);

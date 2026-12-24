@@ -1,3 +1,4 @@
+import { cozyActive, zoomActive } from './buffs.ts';
 import { daypartEnergy } from './daypart.ts';
 import { PHYS } from './physics.ts';
 import { nearestSurface } from './surfaces.ts';
@@ -508,11 +509,17 @@ export function createBehaviors(): Behavior[] {
   const wander: Behavior = {
     id: 'wander',
     cooldownMs: 3500,
-    score: (c) => (30 + (c.snap.stats?.energy ?? 80) * 0.12) * daypartEnergy(c.daypart ?? 'day'),
+    score: (c) => {
+      const base = (30 + (c.snap.stats?.energy ?? 80) * 0.12) * daypartEnergy(c.daypart ?? 'day');
+      if (zoomActive(c.buffs, c.now)) return base + 40;
+      if (cozyActive(c.buffs, c.now)) return base * 0.4;
+      return base;
+    },
     start(c) {
       wanderT = 0;
       wanderRepickAt = 0;
-      wanderTargetX = pickPoliteTargetX(c, 130);
+      const minDist = zoomActive(c.buffs, c.now) ? 200 : 130;
+      wanderTargetX = pickPoliteTargetX(c, minDist);
       const dist = Math.abs(wanderTargetX - c.body.pos.x);
       wanderMaxT = Math.min(40, Math.max(12, dist / PHYS.WALK + 4));
     },
@@ -523,7 +530,8 @@ export function createBehaviors(): Behavior[] {
       }
       const floor = getFloor(c.surfaces);
       if (wanderT >= wanderRepickAt && isNearMovingCursor(wanderTargetX, floor.a.y, c)) {
-        wanderTargetX = pickPoliteTargetX(c, 130);
+        const minDist = zoomActive(c.buffs, c.now) ? 200 : 130;
+        wanderTargetX = pickPoliteTargetX(c, minDist);
         wanderRepickAt = wanderT + 1.4;
       }
       if (Math.abs(wanderTargetX - c.body.pos.x) <= 8 || wanderT >= wanderMaxT) {
@@ -544,10 +552,13 @@ export function createBehaviors(): Behavior[] {
   const sip: Behavior = {
     id: 'sip',
     cooldownMs: 3000,
-    score: (c) => 38 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0) + (c.daypart === 'late' ? 10 : 0),
+    score: (c) =>
+      cozyActive(c.buffs, c.now)
+        ? 160
+        : 38 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0) + (c.daypart === 'late' ? 10 : 0),
     start(c) {
       sipT = 0;
-      sipDur = 6 + c.rng() * 5;
+      sipDur = cozyActive(c.buffs, c.now) ? 12 + c.rng() * 4 : 6 + c.rng() * 5;
     },
     tick(c, dt) {
       sipT += dt;
@@ -661,6 +672,7 @@ export function createBehaviors(): Behavior[] {
     id: 'climb-wall',
     cooldownMs: 14000,
     score: (c) => {
+      if (cozyActive(c.buffs, c.now)) return 0;
       const energy = c.snap.stats?.energy ?? 80;
       if (energy <= 40 || pickClearSide(c) === 0) return 0;
       return (12 + energy * 0.08) * daypartEnergy(c.daypart ?? 'day');
@@ -756,7 +768,7 @@ export function createBehaviors(): Behavior[] {
   const peekEdge: Behavior = {
     id: 'peek-edge',
     cooldownMs: 14000,
-    score: (c) => (pickClearSide(c) === 0 ? 0 : 10),
+    score: (c) => (cozyActive(c.buffs, c.now) || pickClearSide(c) === 0 ? 0 : 10),
     start(c) {
       const floor = getFloor(c.surfaces);
       const side = pickClearSide(c);
@@ -802,7 +814,10 @@ export function createBehaviors(): Behavior[] {
   const hangCeiling: Behavior = {
     id: 'hang-ceiling',
     cooldownMs: 18000,
-    score: (c) => ((c.snap.stats?.energy ?? 80) > 55 && pickClearSide(c) !== 0 ? 8 * daypartEnergy(c.daypart ?? 'day') : 0),
+    score: (c) =>
+      !cozyActive(c.buffs, c.now) && (c.snap.stats?.energy ?? 80) > 55 && pickClearSide(c) !== 0
+        ? 8 * daypartEnergy(c.daypart ?? 'day')
+        : 0,
     start(c) {
       const floor = getFloor(c.surfaces);
       const ceil = c.surfaces.find((s) => s.kind === 'ceiling');

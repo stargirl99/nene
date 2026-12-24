@@ -1,3 +1,4 @@
+import type { BuffState } from './buffs.ts';
 import type { Daypart } from './daypart.ts';
 
 export type Vec = { x: number; y: number };
@@ -169,6 +170,7 @@ export type BrainCtx = {
   avoidRects?: Box[];
   daypart?: Daypart;
   muka?: MukaHints;
+  buffs?: BuffState;
   rng: () => number;
 };
 
