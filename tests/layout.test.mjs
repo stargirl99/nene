@@ -321,3 +321,190 @@ test('brain does not oscillate left-right when sidePane has a floor gap or mid-a
   }
 });
 
+test('peek-input stands outside the chat box, leaning toward it', () => {
+  const surfaces = windowSurfaces(1440, 900);
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  const avoidRects = [{ x: 1000, y: 740, width: 440, height: 160 }];
+  const rng = mulberry32(7);
+  const brain = createBrain(rng);
+  let body = { pos: { x: 820, y: floor.a.y }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: floor.id, facing: -1 };
+  const snap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'idle',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+
+  let sawPeekLean = false;
+  let sawFocused = false;
+  let sawHappy = false;
+  for (let i = 0; i < 60 * 20; i++) {
+    const frame = brain.tick(
+      {
+        now: i * (1000 / 60),
+        snap,
+        body,
+        surfaces,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        avoidRects,
+        typingHint: true,
+        rng,
+      },
+      1 / 60
+    );
+    body = brain.getBody();
+    // Feet must never enter avoidRects
+    assert.ok(body.pos.x < 1000, `feet entered chat box avoidRect at x=${body.pos.x}`);
+    if (frame.behavior === 'peek-input' && frame.pose === 'lean') {
+      sawPeekLean = true;
+      assert.equal(frame.facing, 1, 'expected Nene to face right toward the chat box while leaning');
+      if (frame.expr === 'focused') sawFocused = true;
+      if (frame.expr === 'happy') sawHappy = true;
+    }
+  }
+  assert.ok(sawPeekLean, 'expected peek-input with lean pose');
+  assert.ok(sawFocused && sawHappy, 'expected focused for first 3s then happy');
+});
+
+test('peek-input ends within 1.5s after typingHint drops and yields to lock-in', () => {
+  const surfaces = windowSurfaces(1440, 900);
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  const avoidRects = [{ x: 1000, y: 740, width: 440, height: 160 }];
+  const rng = mulberry32(7);
+  const brain = createBrain(rng);
+  let body = { pos: { x: 880, y: floor.a.y }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: floor.id, facing: 1 };
+  const idleSnap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'idle',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+
+  // Trigger peek-input
+  let t = 0;
+  let entered = false;
+  for (let i = 0; i < 60 * 12; i++) {
+    t = i * (1000 / 60);
+    const f = brain.tick(
+      {
+        now: t,
+        snap: idleSnap,
+        body,
+        surfaces,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        avoidRects,
+        typingHint: true,
+        rng,
+      },
+      1 / 60
+    );
+    body = brain.getBody();
+    if (f.behavior === 'peek-input' && f.pose === 'lean') {
+      entered = true;
+      break;
+    }
+  }
+  assert.ok(entered, 'expected to enter peek-input lean');
+
+  // Drop typingHint -> must leave peek-input within 1.5s (<= 95 frames at 60Hz)
+  let exited = false;
+  for (let i = 1; i <= 100; i++) {
+    t += 1000 / 60;
+    const f = brain.tick(
+      {
+        now: t,
+        snap: idleSnap,
+        body,
+        surfaces,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        avoidRects,
+        typingHint: false,
+        rng,
+      },
+      1 / 60
+    );
+    body = brain.getBody();
+    if (f.behavior !== 'peek-input') {
+      exited = true;
+      break;
+    }
+  }
+  assert.ok(exited, 'expected peek-input to end within 1.5s after typingHint drops');
+
+  // Re-enter via forceBehavior and verify lock-in preempts immediately
+  const brain2 = createBrain(mulberry32(7));
+  let body2 = { pos: { x: 910, y: floor.a.y }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: floor.id, facing: 1 };
+  let inPeek = false;
+  for (let i = 0; i < 60 * 10; i++) {
+    const f = brain2.tick(
+      {
+        now: i * (1000 / 60),
+        snap: idleSnap,
+        body: body2,
+        surfaces,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        avoidRects,
+        typingHint: true,
+        rng: mulberry32(7),
+      },
+      1 / 60
+    );
+    body2 = brain2.getBody();
+    if (f.behavior === 'peek-input') {
+      inPeek = true;
+      break;
+    }
+  }
+  assert.ok(inPeek);
+  let locked = false;
+  for (let i = 0; i < 60; i++) {
+    const f = brain2.tick(
+      {
+        now: 12000 + i * (1000 / 60),
+        snap: { ...idleSnap, state: 'coding', lockedIn: true },
+        body: body2,
+        surfaces,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        avoidRects,
+        typingHint: true,
+        rng: mulberry32(7),
+      },
+      1 / 60
+    );
+    body2 = brain2.getBody();
+    if (f.behavior === 'lock-in') {
+      locked = true;
+      break;
+    }
+  }
+  assert.ok(locked, 'expected lock-in to preempt peek-input within 1s');
+});
+

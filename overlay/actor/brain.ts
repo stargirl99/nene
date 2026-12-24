@@ -336,6 +336,9 @@ export function createBrain(rng: () => number): BrainHandle {
     }
     prevMode = nextBody.mode;
     body = stripImpact(nextBody);
+    if (stepRes.facing) {
+      body = { ...body, facing: stepRes.facing };
+    }
 
     if (stepRes.done) {
       if (forcedId && active) {

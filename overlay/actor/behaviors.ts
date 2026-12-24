@@ -938,6 +938,82 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
+  // 16. peek-input (walks beside chat input and leans in curiously while user types)
+  let peekInputTargetX = 0;
+  let peekInputBoxCenterX = 0;
+  let peekInputT = 0;
+  let peekInputLeanT = 0;
+  let peekInputHintFalseMs = 0;
+
+  function resolvePeekInputTarget(c: BrainCtx): { x: number; boxCenterX: number } | null {
+    const rect = c.avoidRects?.[0];
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const floor = getFloor(c.surfaces);
+    const left = findClearFloorX(c, rect.x - 1);
+    if (left < rect.x && !isInAvoidZone(left, floor.a.y, c)) {
+      return { x: left, boxCenterX: rect.x + rect.width / 2 };
+    }
+    const right = findClearFloorX(c, rect.x + rect.width + 1);
+    if (!isInAvoidZone(right, floor.a.y, c)) {
+      return { x: right, boxCenterX: rect.x + rect.width / 2 };
+    }
+    return null;
+  }
+
+  const peekInput: Behavior = {
+    id: 'peek-input',
+    cooldownMs: 40000,
+    score: (c) => {
+      if (!c.typingHint || !c.avoidRects?.[0] || c.body.mode !== 'ground' || c.snap.lockedIn || c.snap.state !== 'idle') {
+        return 0;
+      }
+      return resolvePeekInputTarget(c) ? 320 : 0;
+    },
+    start(c) {
+      peekInputT = 0;
+      peekInputLeanT = 0;
+      peekInputHintFalseMs = 0;
+      const target = resolvePeekInputTarget(c);
+      peekInputTargetX = target ? target.x : c.body.pos.x;
+      peekInputBoxCenterX = target ? target.boxCenterX : c.body.pos.x;
+    },
+    tick(c, dt) {
+      peekInputT += dt;
+      if (c.snap.lockedIn || c.snap.state !== 'idle') {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      if (!c.typingHint) {
+        peekInputHintFalseMs += dt * 1000;
+      } else {
+        peekInputHintFalseMs = 0;
+      }
+      if (peekInputHintFalseMs >= 1500 || peekInputT >= 14) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (Math.abs(peekInputTargetX - c.body.pos.x) > 10) {
+        return {
+          input: moveTowardX(c.body.pos.x, peekInputTargetX, false, 10),
+          pose: 'walk',
+          prop: null,
+          done: false,
+        };
+      }
+      peekInputLeanT += dt;
+      const facing: 1 | -1 = peekInputBoxCenterX >= c.body.pos.x ? 1 : -1;
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'lean',
+        prop: null,
+        expr: peekInputLeanT < 3 ? 'focused' : 'happy',
+        facing,
+        done: false,
+      };
+    },
+  };
+
   return [
     tapGlass,
     lockIn,
@@ -946,6 +1022,7 @@ export function createBehaviors(): Behavior[] {
     fleeCursor,
     avoidInput,
     nap,
+    peekInput,
     wander,
     sip,
     playMuka,

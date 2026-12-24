@@ -171,6 +171,7 @@ export type BrainCtx = {
   daypart?: Daypart;
   muka?: MukaHints;
   buffs?: BuffState;
+  typingHint?: boolean;
   rng: () => number;
 };
 
@@ -179,6 +180,7 @@ export type BehaviorTickResult = {
   pose: PoseId;
   prop: PropId;
   expr?: ExprId;
+  facing?: 1 | -1;
   done: boolean;
 };
 
