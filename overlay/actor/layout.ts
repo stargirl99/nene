@@ -33,16 +33,7 @@ export function namedToSurfaces(n: NamedRects | null, base: Surface[]): Surface[
 
   const rects: Array<{ id: string; x: number; y: number; w: number; h: number; label?: string }> = [];
 
-  if (n.chatInput && n.chatInput.y >= minY && n.chatInput.y <= maxY) {
-    rects.push({
-      id: 'chatInput',
-      x: n.chatInput.x,
-      y: n.chatInput.y,
-      w: n.chatInput.width,
-      h: n.chatInput.height,
-      label: 'chatInput',
-    });
-  }
+  // Keep chatInput clear as an avoid zone rather than a perchable ledge so Nene never blocks typing.
   if (n.terminal && n.terminal.y >= minY && n.terminal.y <= maxY) {
     rects.push({
       id: 'terminal',
@@ -155,15 +146,21 @@ export function chooseAnchor(
     opts.sinceStopMs <= 60_000 &&
     n.chatInput
   ) {
+    // Stand politely beside the chat box instead of blocking the prompt input.
+    const besideX =
+      n.chatInput.x > 160
+        ? Math.max(80, n.chatInput.x - 78)
+        : n.chatInput.x + n.chatInput.width + 78;
     return {
-      x: n.chatInput.x + Math.max(24, n.chatInput.width - 36),
-      y: n.chatInput.y,
+      x: besideX,
+      y: n.chatInput.y + n.chatInput.height + 24,
     };
   }
 
   if (state === 'thinking' && n.sidePane) {
+    const thinkX = n.sidePane.x > 160 ? Math.max(80, n.sidePane.x - 78) : n.sidePane.x + 48;
     return {
-      x: n.sidePane.x + 48,
+      x: thinkX,
       y: n.sidePane.y + 40,
     };
   }

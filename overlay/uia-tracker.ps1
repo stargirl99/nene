@@ -37,18 +37,12 @@ public class AgyUiaScanner {
     uint pid = 0;
     GetWindowThreadProcessId(hWnd, out pid);
     string procName = "";
-    try { procName = Process.GetProcessById((int)pid).ProcessName; } catch { }
-    int len = GetWindowTextLength(hWnd);
-    string title = "";
-    if (len > 0) {
-      var sb = new StringBuilder(len + 1);
-      GetWindowText(hWnd, sb, sb.Capacity);
-      title = sb.ToString();
-    }
-    if (title.Equals("Nene & Muka Overlay", StringComparison.OrdinalIgnoreCase)) return false;
-    if (title.Equals("Nene & Muka Dock", StringComparison.OrdinalIgnoreCase)) return false;
-    return procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0 ||
-           title.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
+    try {
+      using (var p = Process.GetProcessById((int)pid)) {
+        procName = p.ProcessName ?? "";
+      }
+    } catch { }
+    return procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
   }
 
   private static string Esc(string s) {
@@ -193,7 +187,7 @@ public class AgyUiaScanner {
 
       sw.Restart();
       string body = null;
-      try { body = ScanForeground(24, 1500); } catch { body = null; }
+      try { body = ScanForeground(18, 700); } catch { body = null; }
       if (body != null) {
         string hash = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(body)));
         if (hash != prevHash) {
@@ -204,7 +198,7 @@ public class AgyUiaScanner {
         }
       }
       sw.Stop();
-      int sleepMs = (int)Math.Max(50, 500 - sw.ElapsedMilliseconds);
+      int sleepMs = (int)Math.Max(200, 2000 - sw.ElapsedMilliseconds);
       Thread.Sleep(sleepMs);
     }
   }

@@ -34,19 +34,12 @@ public class AgyFocus {
     uint pid = 0;
     GetWindowThreadProcessId(hWnd, out pid);
     string procName = "";
-    try { procName = Process.GetProcessById((int)pid).ProcessName; } catch { }
-    int len = GetWindowTextLength(hWnd);
-    string title = "";
-    if (len > 0) {
-      var sb = new StringBuilder(len + 1);
-      GetWindowText(hWnd, sb, sb.Capacity);
-      title = sb.ToString();
-    }
-    if (title.Equals("Nene & Muka Overlay", StringComparison.OrdinalIgnoreCase)) return false;
-    if (title.Equals("Nene & Muka Dock", StringComparison.OrdinalIgnoreCase)) return false;
-    bool matchProc = procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
-    bool matchTitle = title.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
-    return matchProc || matchTitle;
+    try {
+      using (var p = Process.GetProcessById((int)pid)) {
+        procName = p.ProcessName ?? "";
+      }
+    } catch { }
+    return procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
   }
 
   public static long[] FindTarget() {

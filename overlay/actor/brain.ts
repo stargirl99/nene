@@ -82,7 +82,9 @@ export function createBrain(rng: () => number): BrainHandle {
     }
 
     if (topPriority) return topPriority;
-    if (idleCandidates.length === 0) return behaviors[6]; // wander fallback
+    if (idleCandidates.length === 0) {
+      return behaviors.find((b) => b.id === 'wander') || behaviors[0];
+    }
 
     const total = idleCandidates.reduce((acc, item) => acc + item.weight, 0);
     let roll = rng() * total;

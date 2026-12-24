@@ -81,6 +81,7 @@ let forceDock = false;
 let dockFocused = false;
 let isCalibrating = false;
 let menuOpen = false;
+let menuGraceUntil = 0;
 let lastTrack = null;
 const overlayStartedAt = Date.now();
 let agEverSeen = false;
@@ -586,12 +587,15 @@ function finishShowStage() {
   }
   if (win && !win.isDestroyed()) {
     if (lastTrack) syncStageBounds(lastTrack);
-    if (!win.isVisible()) {
+    const wasHidden = !win.isVisible();
+    if (wasHidden) {
       win.showInactive();
       win.setAlwaysOnTop(true, 'pop-up-menu');
     }
     win.webContents.send('muka:visibility', true);
-    win.webContents.send('muka:enter');
+    if (wasHidden) {
+      win.webContents.send('muka:enter');
+    }
     pushState(true);
   }
 }
@@ -671,8 +675,10 @@ function clearDebounceTimer() {
 }
 
 function evaluatePresence(immediate = false) {
-  // window-tracker.ps1 reports focused strictly for Antigravity's own HWND,
-  // so focusing the dock window never masquerades as Antigravity focus.
+  // Keep stage active while our own overlay menu/calibration/grace window is active
+  // or while clicking Nene on stage, without letting dock focus masquerade as stage.
+  const selfOnStage = Boolean(lastTrack?.selfFocused && currentPresence === 'stage');
+  const inMenuGrace = Date.now() < menuGraceUntil;
   const desired = forceDock
     ? userHidden
       ? 'hidden'
@@ -681,7 +687,7 @@ function evaluatePresence(immediate = false) {
         agFound: Boolean(lastTrack?.found),
         agMinimized: Boolean(lastTrack?.minimized),
         agFocused: Boolean(lastTrack?.focused),
-        overlayFocused: isCalibrating || menuOpen,
+        overlayFocused: isCalibrating || menuOpen || inMenuGrace || selfOnStage,
         userHidden,
         dockEnabled: Boolean(prefs.dockEnabled),
       });
@@ -967,6 +973,7 @@ function createWindow() {
   win.on('blur', () => {
     if (!menuOpen || !win || win.isDestroyed()) return;
     menuOpen = false;
+    menuGraceUntil = 0;
     try {
       win.setFocusable(isCalibrating);
       if (!isCalibrating) {
@@ -1073,16 +1080,16 @@ ipcMain.on('muka:set-calibrating', (_e, active) => {
   const on = Boolean(active);
   isCalibrating = on;
   try {
-    win.setFocusable(on || menuOpen);
     if (on) {
+      win.setFocusable(true);
       win.setIgnoreMouseEvents(false);
       win.focus();
       evaluatePresence(true);
     } else if (!menuOpen) {
+      menuGraceUntil = Date.now() + 900;
+      if (win.isFocused()) win.blur();
+      win.setFocusable(false);
       win.setIgnoreMouseEvents(true, { forward: true });
-      if (lastTrack?.found && !lastTrack.minimized) {
-        focusAntigravity();
-      }
       evaluatePresence(false);
     }
   } catch {
@@ -1099,16 +1106,21 @@ ipcMain.on('muka:set-menu-focus', (e, payload) => {
       : true;
   menuOpen = on;
   try {
-    win.setFocusable(on || isCalibrating);
     if (on) {
+      menuGraceUntil = 0;
+      win.setFocusable(true);
       win.setIgnoreMouseEvents(false);
       win.focus();
       evaluatePresence(true);
     } else if (!isCalibrating) {
-      win.setIgnoreMouseEvents(true, { forward: true });
-      if (restoreFocus && lastTrack?.found && !lastTrack.minimized) {
-        focusAntigravity();
+      // Blurring returns focus to Antigravity synchronously (<1ms) without spawning a PowerShell AppActivate
+      // that would race the presence debouncer or steal focus from another window.
+      menuGraceUntil = restoreFocus ? Date.now() + 900 : 0;
+      if (restoreFocus && win.isFocused()) {
+        win.blur();
       }
+      win.setFocusable(false);
+      win.setIgnoreMouseEvents(true, { forward: true });
       evaluatePresence(false);
     }
   } catch {

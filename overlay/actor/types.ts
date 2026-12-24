@@ -136,6 +136,7 @@ export type BrainCtx = {
   cursorMovedMs: number;
   hoverMs: number;
   anchor: Vec | null;
+  avoidRects?: Array<{ x: number; y: number; width: number; height: number }>;
   rng: () => number;
 };
 

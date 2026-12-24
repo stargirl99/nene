@@ -1,5 +1,6 @@
 Add-Type -TypeDefinition @"
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -19,24 +20,39 @@ public class AgyTracker {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
+  private static readonly Dictionary<uint, string> _procCache = new Dictionary<uint, string>();
+
+  private static string GetProcName(uint pid) {
+    if (pid == 0) return "";
+    string cached;
+    if (_procCache.TryGetValue(pid, out cached)) return cached;
+    if (_procCache.Count > 256) _procCache.Clear();
+    string name = "";
+    try {
+      using (var p = Process.GetProcessById((int)pid)) {
+        name = p.ProcessName ?? "";
+      }
+    } catch { }
+    _procCache[pid] = name;
+    return name;
+  }
+
   private static bool IsAntigravityWindow(IntPtr hWnd) {
     if (!IsWindowVisible(hWnd)) return false;
     uint pid = 0;
     GetWindowThreadProcessId(hWnd, out pid);
-    string procName = "";
-    try { procName = Process.GetProcessById((int)pid).ProcessName; } catch { }
+    // Match strictly by Antigravity process name so browser tabs mentioning "Antigravity" never match.
+    string procName = GetProcName(pid);
+    if (procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) < 0) return false;
     int len = GetWindowTextLength(hWnd);
-    string title = "";
     if (len > 0) {
       var sb = new StringBuilder(len + 1);
       GetWindowText(hWnd, sb, sb.Capacity);
-      title = sb.ToString();
+      string title = sb.ToString();
+      if (title.Equals("Nene & Muka Overlay", StringComparison.OrdinalIgnoreCase)) return false;
+      if (title.Equals("Nene & Muka Dock", StringComparison.OrdinalIgnoreCase)) return false;
     }
-    if (title.Equals("Nene & Muka Overlay", StringComparison.OrdinalIgnoreCase)) return false;
-    if (title.Equals("Nene & Muka Dock", StringComparison.OrdinalIgnoreCase)) return false;
-    bool matchProc = procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
-    bool matchTitle = title.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
-    return matchProc || matchTitle;
+    return true;
   }
 
   public static string Poll(int selfPid) {

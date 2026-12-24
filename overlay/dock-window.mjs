@@ -17,7 +17,7 @@ export function createDockWindow({ root, preloadPath, initialBounds }) {
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: true,
-    focusable: true,
+    focusable: false,
     alwaysOnTop: true,
     show: false,
     backgroundColor: '#00000000',

@@ -71,3 +71,4 @@ export function registerToastIdentity({
   }
   return { registered: true, iconPath };
 }
+

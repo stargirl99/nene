@@ -981,6 +981,16 @@ function tick(now: number) {
   const sinceStopMs = lastStopAt > 0 ? Math.max(0, wallNow - lastStopAt) : undefined;
   const contextualAnchor = chooseAnchor(snap.state, effectiveLayout, lastFileWorkItem, { sinceStopMs });
   const frameAnchor = contextualAnchor ?? customAnchor;
+  const avoidRects = effectiveLayout?.chatInput
+    ? [
+        {
+          x: effectiveLayout.chatInput.x - 16,
+          y: effectiveLayout.chatInput.y - 16,
+          width: effectiveLayout.chatInput.width + 32,
+          height: effectiveLayout.chatInput.height + 48,
+        },
+      ]
+    : undefined;
 
   while (accumulator >= FIXED_DT) {
     simNowMs += FIXED_DT * 1000;
@@ -995,6 +1005,7 @@ function tick(now: number) {
         cursorMovedMs,
         hoverMs,
         anchor: frameAnchor,
+        avoidRects,
         rng,
       },
       FIXED_DT
@@ -1720,8 +1731,11 @@ function rebuildSurfaces() {
 }
 
 function updateViewport(w: number, h: number) {
-  boundsW = Math.max(300, w);
-  boundsH = Math.max(220, h);
+  const nw = Math.max(300, w);
+  const nh = Math.max(220, h);
+  if (nw === boundsW && nh === boundsH) return;
+  boundsW = nw;
+  boundsH = nh;
   rebuildSurfaces();
   renderer.resize(boundsW, boundsH);
   resizeCanvas();

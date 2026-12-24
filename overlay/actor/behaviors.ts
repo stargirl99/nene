@@ -50,19 +50,63 @@ function isNearMovingCursor(x: number, y: number, c: BrainCtx): boolean {
   return Math.hypot(x - c.cursor.x, y - c.cursor.y) < 160;
 }
 
+function isInAvoidZone(x: number, y: number, c: BrainCtx): boolean {
+  const rects = c.avoidRects;
+  if (!Array.isArray(rects) || rects.length === 0) return false;
+  const bodyLeft = x - 52;
+  const bodyRight = x + 52;
+  const bodyTop = y - 126;
+  const bodyBottom = y;
+  for (const r of rects) {
+    if (!r || r.width <= 0 || r.height <= 0) continue;
+    if (bodyRight > r.x && bodyLeft < r.x + r.width && bodyBottom > r.y && bodyTop < r.y + r.height) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findClearFloorX(c: BrainCtx, preferredX: number): number {
+  const floor = getFloor(c.surfaces);
+  const clamped = clampToFloor(preferredX, floor);
+  if (!isInAvoidZone(clamped, floor.a.y, c)) return clamped;
+
+  const rects = c.avoidRects || [];
+  let best = clamped;
+  let bestDist = Infinity;
+  for (const r of rects) {
+    if (!r || r.width <= 0 || r.height <= 0) continue;
+    for (const cand of [clampToFloor(r.x - 68, floor), clampToFloor(r.x + r.width + 68, floor)]) {
+      if (isInAvoidZone(cand, floor.a.y, c)) continue;
+      const d = Math.abs(cand - clamped);
+      if (d < bestDist) {
+        bestDist = d;
+        best = cand;
+      }
+    }
+  }
+  if (bestDist < Infinity) return best;
+  const leftEdge = clampToFloor(floor.a.x + 24, floor);
+  const rightEdge = clampToFloor(floor.b.x - 24, floor);
+  if (!isInAvoidZone(leftEdge, floor.a.y, c)) return leftEdge;
+  if (!isInAvoidZone(rightEdge, floor.a.y, c)) return rightEdge;
+  return clamped;
+}
+
 function pickPoliteTargetX(c: BrainCtx, minDist = 110): number {
   const floor = getFloor(c.surfaces);
   const ledges = c.surfaces.filter((s) => s.kind === 'ledge');
   if (ledges.length > 0 && c.rng() < 0.3) {
     const l = ledges[Math.floor(c.rng() * ledges.length)];
     const mid = clampToFloor((l.a.x + l.b.x) / 2, floor);
-    if (!isNearMovingCursor(mid, l.a.y, c)) return mid;
+    if (!isNearMovingCursor(mid, l.a.y, c) && !isInAvoidZone(mid, l.a.y, c)) return mid;
   }
   const span = Math.max(1, floor.b.x - floor.a.x);
-  // Prefer targets on the same side of a moving cursor so she doesn't walk straight through it.
-  for (let tries = 0; tries < 14; tries++) {
+  // Prefer targets clear of chat input and on the same side of a moving cursor.
+  for (let tries = 0; tries < 18; tries++) {
     const cand = floor.a.x + c.rng() * span;
     if (Math.abs(cand - c.body.pos.x) < minDist && span > minDist * 2) continue;
+    if (isInAvoidZone(cand, floor.a.y, c)) continue;
     if (isNearMovingCursor(cand, floor.a.y, c)) continue;
     if (c.cursor && c.cursorMovedMs < 800 && Math.abs(floor.a.y - c.cursor.y) < 180) {
       const crossesCursor =
@@ -73,11 +117,13 @@ function pickPoliteTargetX(c: BrainCtx, minDist = 110): number {
     return cand;
   }
   if (c.cursor) {
-    return c.cursor.x > (floor.a.x + floor.b.x) / 2
-      ? clampToFloor(floor.a.x + 20, floor)
-      : clampToFloor(floor.b.x - 20, floor);
+    const away =
+      c.cursor.x > (floor.a.x + floor.b.x) / 2
+        ? clampToFloor(floor.a.x + 20, floor)
+        : clampToFloor(floor.b.x - 20, floor);
+    return findClearFloorX(c, away);
   }
-  return floor.a.x + span * 0.5;
+  return findClearFloorX(c, floor.a.x + span * 0.5);
 }
 
 function moveTowardX(curX: number, targetX: number, run: boolean, tol = 8): PhysInput {
@@ -272,7 +318,10 @@ export function createBehaviors(): Behavior[] {
         return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
       }
       const floor = getFloor(c.surfaces);
-      const defaultTarget: Vec = { x: clampToFloor(c.bounds.w - 145, floor), y: floor.a.y };
+      const defaultTarget: Vec = {
+        x: findClearFloorX(c, clampToFloor(c.bounds.w - 145, floor)),
+        y: floor.a.y,
+      };
       const target: Vec = c.anchor
         ? { x: clampToFloor(c.anchor.x, floor), y: c.anchor.y }
         : defaultTarget;
@@ -528,13 +577,18 @@ export function createBehaviors(): Behavior[] {
       sitElapsed = 0;
       sitDur = 6 + c.rng() * 6;
       const floor = getFloor(c.surfaces);
-      const ledges = c.surfaces.filter((s) => s.kind === 'ledge' && !isNearMovingCursor((s.a.x + s.b.x) / 2, s.a.y, c));
+      const ledges = c.surfaces.filter(
+        (s) =>
+          s.kind === 'ledge' &&
+          !isNearMovingCursor((s.a.x + s.b.x) / 2, s.a.y, c) &&
+          !isInAvoidZone((s.a.x + s.b.x) / 2, s.a.y, c)
+      );
       if (ledges.length > 0 && c.rng() < 0.6) {
         const l = ledges[Math.floor(c.rng() * ledges.length)];
         sitTargetX = clampToFloor((l.a.x + l.b.x) / 2, floor);
       } else {
-        const leftCand = clampToFloor(floor.a.x + 28, floor);
-        const rightCand = clampToFloor(floor.b.x - 28, floor);
+        const leftCand = findClearFloorX(c, clampToFloor(floor.a.x + 28, floor));
+        const rightCand = findClearFloorX(c, clampToFloor(floor.b.x - 28, floor));
         if (isNearMovingCursor(rightCand, floor.a.y, c)) sitTargetX = leftCand;
         else if (isNearMovingCursor(leftCand, floor.a.y, c)) sitTargetX = rightCand;
         else sitTargetX = c.rng() < 0.5 ? leftCand : rightCand;
@@ -820,12 +874,43 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
+  // 15. avoid-input (politely sidestep out of the chat input box when idle so typing is never blocked)
+  let avoidTargetX = 0;
+  let avoidT = 0;
+  const avoidInput: Behavior = {
+    id: 'avoid-input',
+    cooldownMs: 1500,
+    score: (c) => {
+      if (c.snap.lockedIn || c.body.mode !== 'ground') return 0;
+      if (!isInAvoidZone(c.body.pos.x, c.body.pos.y, c)) return 0;
+      const clearX = findClearFloorX(c, c.body.pos.x);
+      return Math.abs(clearX - c.body.pos.x) > 20 ? 760 : 0;
+    },
+    start(c) {
+      avoidT = 0;
+      avoidTargetX = findClearFloorX(c, c.body.pos.x);
+    },
+    tick(c, dt) {
+      avoidT += dt;
+      if (c.body.mode !== 'ground' || Math.abs(avoidTargetX - c.body.pos.x) <= 10 || avoidT >= 6) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      return {
+        input: moveTowardX(c.body.pos.x, avoidTargetX, false, 10),
+        pose: 'walk',
+        prop: null,
+        done: false,
+      };
+    },
+  };
+
   return [
     tapGlass,
     lockIn,
     flustered,
     celebrate,
     fleeCursor,
+    avoidInput,
     nap,
     wander,
     sip,

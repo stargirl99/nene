@@ -22,12 +22,12 @@ const sampleNamed = {
   approval: false,
 };
 
-test('namedToSurfaces adds ledges for chatInput, terminal, editorTabs and wall for sidePane', () => {
+test('namedToSurfaces adds ledges for terminal and editorTabs, wall for sidePane, and keeps chatInput clear', () => {
   const base = windowSurfaces(1920, 1032);
   const all = namedToSurfaces(sampleNamed, base);
 
   const ids = all.map((s) => s.id);
-  assert.ok(ids.includes('ledge:chatInput'));
+  assert.ok(!ids.includes('ledge:chatInput'), 'chatInput must stay clear of ledges so Nene does not block typing');
   assert.ok(ids.includes('ledge:terminal'));
   assert.ok(ids.includes('ledge:tab:package.json'));
   assert.ok(ids.includes('wall:sidePane'));
@@ -46,16 +46,16 @@ test('chooseAnchor picks contextual anchor for running, coding, post-stop idle, 
   const codeAnchor = chooseAnchor('coding', sampleNamed, { file: 'overlay/render/three/animator.ts' });
   assert.deepEqual(codeAnchor, { x: 552 + 105, y: 35 });
 
-  // idle within 60s of stop -> top of chatInput, right side
+  // idle within 60s of stop -> stands politely beside chatInput (left of x=1400) rather than blocking it
   const idleRecent = chooseAnchor('idle', sampleNamed, null, { sinceStopMs: 12_000 });
-  assert.ok(idleRecent && idleRecent.y === 910 && idleRecent.x > 1400 + 350);
+  assert.ok(idleRecent && idleRecent.x < 1400 && idleRecent.x >= 80);
 
   // idle after 60s -> null
   assert.equal(chooseAnchor('idle', sampleNamed, null, { sinceStopMs: 90_000 }), null);
 
-  // thinking -> top-left of sidePane
+  // thinking -> politely beside sidePane when room on left
   const thinkAnchor = chooseAnchor('thinking', sampleNamed, null);
-  assert.ok(thinkAnchor && thinkAnchor.x >= 1386 && thinkAnchor.x < 1500 && thinkAnchor.y >= 35);
+  assert.ok(thinkAnchor && thinkAnchor.x < 1386 && thinkAnchor.x >= 80 && thinkAnchor.y >= 35);
 
   // reading / unknown -> null
   assert.equal(chooseAnchor('reading', sampleNamed, null), null);
@@ -206,12 +206,12 @@ test('physics allows climbing interior wall:sidePane and brain reaches high term
   assert.equal(body.mode, 'ground');
   assert.equal(body.surfaceId, 'ledge:terminal', `expected to reach ledge:terminal, ended on ${body.surfaceId} at (${body.pos.x}, ${body.pos.y})`);
 
-  // Idle with post-stop chatInput anchor perches on chatInput ledge
-  const idleAnchor = chooseAnchor('idle', named, null, { sinceStopMs: 5000 });
+  // Idle Nene standing over chatInput politely sidesteps clear of the prompt area
   const idleSnap = { ...snap, state: 'idle', lockedIn: false };
   const brain2 = createBrain(mulberry32(9));
-  let body2 = { pos: { x: 950, y: 776 }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
-  for (let i = 0; i < 120 * 6; i++) {
+  let body2 = { pos: { x: 1080, y: 776 }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
+  const avoidRects = [{ x: 904, y: 694, width: 352, height: 88 }];
+  for (let i = 0; i < 120 * 5; i++) {
     brain2.tick(
       {
         now: i * (1000 / 120),
@@ -222,14 +222,15 @@ test('physics allows climbing interior wall:sidePane and brain reaches high term
         cursor: null,
         cursorMovedMs: 9999,
         hoverMs: 0,
-        anchor: idleAnchor,
+        anchor: null,
+        avoidRects,
         rng,
       },
       1 / 120
     );
     body2 = brain2.getBody();
   }
-  assert.equal(body2.surfaceId, 'ledge:chatInput', `expected idle post-stop perch on ledge:chatInput, got ${body2.surfaceId}`);
+  assert.ok(body2.pos.x < 904, `expected Nene to sidestep clear of chatInput (< 904), ended at ${body2.pos.x}`);
 });
 
 test('brain does not oscillate left-right when sidePane has a floor gap or mid-air thinking anchor', () => {
