@@ -76,6 +76,7 @@ function smoothstep(t: number): number {
 export interface AnimatorHandle {
   apply(frame: ActorFrame, snap: PetSnapshot, dt: number, cursor?: Vec | null): void;
   triggerSquish(amount: number): void;
+  setForcedHeadphones(on: boolean): void;
 }
 
 export function createAnimator(rig: NeneRig): AnimatorHandle {
@@ -94,6 +95,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
   let blinkUntil = 0;
   let prevPosX: number | null = null;
   let prevPosY: number | null = null;
+  let forcedHeadphones = false;
 
   const ahogeSpring = new Spring(140, 10);
   const hairLSpring = new Spring(110, 11);
@@ -107,6 +109,10 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
     triggerSquish(amount: number) {
       squishSpring.value = amount;
       squishSpring.vel = 0;
+    },
+
+    setForcedHeadphones(on: boolean) {
+      forcedHeadphones = Boolean(on);
     },
 
     apply(frame: ActorFrame, _snap: PetSnapshot, dt: number, cursor?: Vec | null) {
@@ -251,7 +257,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       // Props, headphones, glasses
       const prop = frame.prop ?? curDef.prop ?? null;
       rig.setProp(prop);
-      rig.setHeadphones(Boolean(curDef.headphones));
+      rig.setHeadphones(forcedHeadphones || Boolean(curDef.headphones));
       rig.setGlasses(Boolean(curDef.glasses));
 
       // Blink scheduler

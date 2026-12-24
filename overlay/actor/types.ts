@@ -172,6 +172,7 @@ export type BrainCtx = {
   muka?: MukaHints;
   buffs?: BuffState;
   typingHint?: boolean;
+  parked?: boolean;
   rng: () => number;
 };
 

@@ -142,6 +142,7 @@ export class ThreeRenderer implements Renderer {
       this.sceneHandle.scene.add(this.muka.root);
       if (this.outfit) {
         this.nene.setOutfit(this.outfit);
+        this.animator.setForcedHeadphones(Boolean(this.outfit.headphones));
       }
       this.renderAccum = 1;
     } catch (err) {
@@ -187,6 +188,7 @@ export class ThreeRenderer implements Renderer {
   public setOutfit(outfit: RendererOutfit | null): void {
     this.outfit = outfit;
     this.nene?.setOutfit(outfit);
+    this.animator?.setForcedHeadphones(Boolean(outfit?.headphones));
   }
 
   public setScoreboard(text: string | null): void {

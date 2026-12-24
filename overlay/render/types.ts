@@ -7,6 +7,7 @@ export interface RendererOutfit {
   muka?: string | null;
   coat?: boolean;
   blanket?: boolean;
+  headphones?: boolean;
 }
 
 export interface Renderer {

@@ -433,7 +433,7 @@ export function createBehaviors(): Behavior[] {
   const fleeCursor: Behavior = {
     id: 'flee-cursor',
     cooldownMs: 5000,
-    score: (c) => (c.hoverMs > FLEE_HOVER_MS && c.cursor && c.snap.state !== 'sleeping' ? 800 : 0),
+    score: (c) => (!c.parked && c.hoverMs > FLEE_HOVER_MS && c.cursor && c.snap.state !== 'sleeping' ? 800 : 0),
     start(c) {
       fleeT = 0;
       const floor = getFloor(c.surfaces);
@@ -964,7 +964,14 @@ export function createBehaviors(): Behavior[] {
     id: 'peek-input',
     cooldownMs: 40000,
     score: (c) => {
-      if (!c.typingHint || !c.avoidRects?.[0] || c.body.mode !== 'ground' || c.snap.lockedIn || c.snap.state !== 'idle') {
+      if (
+        c.parked ||
+        !c.typingHint ||
+        !c.avoidRects?.[0] ||
+        c.body.mode !== 'ground' ||
+        c.snap.lockedIn ||
+        c.snap.state !== 'idle'
+      ) {
         return 0;
       }
       return resolvePeekInputTarget(c) ? 320 : 0;
@@ -1014,6 +1021,48 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
+  // 17. park (focus sprint mode: walk to left spot clear of avoidRects and alternate sit/sip)
+  let parkTargetX = 0;
+  let parkSitT = 0;
+  const park: Behavior = {
+    id: 'park',
+    cooldownMs: 0,
+    score: (c) =>
+      c.parked && !c.snap.lockedIn && c.snap.state !== 'sleeping' && c.body.mode === 'ground' ? 740 : 0,
+    start(c) {
+      const floor = getFloor(c.surfaces);
+      parkTargetX = findClearFloorX(c, floor.a.x + (floor.b.x - floor.a.x) * 0.12);
+      parkSitT = 0;
+    },
+    tick(c, dt) {
+      if (!c.parked || c.snap.lockedIn || c.snap.state === 'sleeping') {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (c.body.mode === 'air') {
+        return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+      }
+      if (Math.abs(parkTargetX - c.body.pos.x) > 10) {
+        return {
+          input: moveTowardX(c.body.pos.x, parkTargetX, false, 10),
+          pose: 'walk',
+          prop: null,
+          done: false,
+        };
+      }
+      parkSitT += dt;
+      const inSip = parkSitT % 28 >= 20;
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: inSip ? 'sip' : 'sit',
+        prop: inSip ? 'mug' : null,
+        done: false,
+      };
+    },
+  };
+
   return [
     tapGlass,
     lockIn,
@@ -1022,6 +1071,7 @@ export function createBehaviors(): Behavior[] {
     fleeCursor,
     avoidInput,
     nap,
+    park,
     peekInput,
     wander,
     sip,

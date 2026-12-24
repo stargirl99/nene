@@ -546,8 +546,9 @@ export class SvgRenderer implements Renderer {
 
     const pose = frame.pose;
     const lockedPose = ['think', 'read', 'type', 'terminal', 'inspect'].includes(pose);
-    this.ovHpOn.setAttribute('visibility', lockedPose ? 'visible' : 'hidden');
-    this.ovHpNeck.setAttribute('visibility', lockedPose ? 'hidden' : 'visible');
+    const hpOn = lockedPose || Boolean(this.outfit?.headphones);
+    this.ovHpOn.setAttribute('visibility', hpOn ? 'visible' : 'hidden');
+    this.ovHpNeck.setAttribute('visibility', hpOn ? 'hidden' : 'visible');
     this.ovGlasses.setAttribute('visibility', pose === 'read' || pose === 'inspect' ? 'visible' : 'hidden');
 
     const propKey = this.ovProps[pose] ? pose : 'walk';
