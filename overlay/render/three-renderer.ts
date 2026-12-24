@@ -332,14 +332,17 @@ export class ThreeRenderer implements Renderer {
 
     this.animator.apply(frame, snap, renderDt, this.lookTarget ?? this.cursor);
 
+    const mMode = frame.muka.mode;
     const mukaExpr: MukaFaceExpr =
-      snap.state === 'celebrating' || frame.muka.mode === 'scurry'
-        ? 'happy'
-        : snap.state === 'error'
-          ? 'dizzy'
-          : snap.state === 'sleeping'
-            ? 'sleep'
-            : 'default';
+      mMode === 'nudge'
+        ? 'default'
+        : snap.state === 'celebrating' || mMode === 'scurry' || mMode === 'spin' || mMode === 'target'
+          ? 'happy'
+          : snap.state === 'error'
+            ? 'dizzy'
+            : snap.state === 'sleeping'
+              ? 'sleep'
+              : 'default';
 
     this.muka.update(
       frame.muka.points,

@@ -840,13 +840,15 @@ export class SvgRenderer implements Renderer {
 
     const mMode = frame.muka.mode;
     const expr =
-      snap.state === 'celebrating' || mMode === 'scurry'
-        ? 'happy'
-        : snap.state === 'error'
-          ? 'dizzy'
-          : snap.state === 'sleeping'
-            ? 'sleep'
-            : 'default';
+      mMode === 'nudge'
+        ? 'default'
+        : snap.state === 'celebrating' || mMode === 'scurry' || mMode === 'spin' || mMode === 'target'
+          ? 'happy'
+          : snap.state === 'error'
+            ? 'dizzy'
+            : snap.state === 'sleeping'
+              ? 'sleep'
+              : 'default';
     this.mfDefault.setAttribute('visibility', expr === 'default' ? 'visible' : 'hidden');
     this.mfHappy.setAttribute('visibility', expr === 'happy' ? 'visible' : 'hidden');
     this.mfDizzy.setAttribute('visibility', expr === 'dizzy' ? 'visible' : 'hidden');

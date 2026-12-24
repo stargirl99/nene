@@ -81,3 +81,62 @@ test('mukaStep clamps head within window bounds across climb/beside/head/scurry 
   }
 });
 
+test('target mode walks Muka head to a floor target', () => {
+  const bounds = { w: 1280, h: 800 };
+  const nene = { pos: { x: 400, y: 776 }, facing: 1, pose: 'stand', rotation: 0 };
+  const target = { x: 620, y: 772 };
+  let pts = Array.from({ length: 7 }, (_, i) => ({ x: 420 + i * 11, y: 772 }));
+  for (let i = 0; i < 120; i++) {
+    pts = mukaStep(pts, nene, 'target', i / 60, 1 / 60, bounds, target);
+  }
+  const dist = Math.hypot(pts[0].x - target.x, pts[0].y - target.y);
+  assert.ok(dist <= 6, `expected Muka head within 6px of target, got ${dist}`);
+});
+
+test('spin mode keeps head within 18px of its center', () => {
+  const bounds = { w: 1280, h: 800 };
+  const nene = { pos: { x: 400, y: 776 }, facing: 1, pose: 'stand', rotation: 0 };
+  const center = { x: 460, y: 760 };
+  let pts = Array.from({ length: 7 }, (_, i) => ({ x: center.x + i * 11, y: center.y }));
+  let moved = false;
+  for (let i = 0; i < 90; i++) {
+    pts = mukaStep(pts, nene, 'spin', i / 60, 1 / 60, bounds, center);
+    const d = Math.hypot(pts[0].x - center.x, pts[0].y - center.y);
+    assert.ok(d <= 18, `spin head drifted ${d}px from center`);
+    if (d > 8) moved = true;
+  }
+  assert.ok(moved, 'expected spin mode to orbit away from center');
+});
+
+test('curl with target centers the coil on the target', () => {
+  const bounds = { w: 1280, h: 800 };
+  const nene = { pos: { x: 400, y: 776 }, facing: 1, pose: 'type', rotation: 0 };
+  const target = { x: 900, y: 220 };
+  let pts = Array.from({ length: 7 }, (_, i) => ({ x: 450 + i * 11, y: 770 }));
+  for (let i = 0; i < 120; i++) {
+    pts = mukaStep(pts, nene, 'curl', i / 60, 1 / 60, bounds, target);
+  }
+  const meanX = pts.reduce((a, p) => a + p.x, 0) / pts.length;
+  const meanY = pts.reduce((a, p) => a + p.y, 0) / pts.length;
+  const dist = Math.hypot(meanX - target.x, meanY - target.y);
+  assert.ok(dist <= 6, `expected curled coil mean within 6px of target, got ${dist}`);
+});
+
+test('target, spin, and nudge modes stay inside bounds', () => {
+  const bounds = { w: 400, h: 300 };
+  const nene = { pos: { x: 360, y: 276 }, facing: 1, pose: 'sleep', rotation: 0 };
+  const modes = [
+    { mode: 'target', target: { x: 500, y: 350 } },
+    { mode: 'spin', target: { x: 10, y: 10 } },
+    { mode: 'nudge', target: null },
+  ];
+  for (const m of modes) {
+    let pts = Array.from({ length: 7 }, (_, i) => ({ x: 200 + i * 11, y: 200 }));
+    for (let i = 0; i < 90; i++) {
+      pts = mukaStep(pts, nene, m.mode, i / 60, 1 / 60, bounds, m.target);
+    }
+    assert.ok(pts[0].x >= 12 && pts[0].x <= bounds.w - 12, `${m.mode} head x out of bounds: ${pts[0].x}`);
+    assert.ok(pts[0].y >= 12 && pts[0].y <= bounds.h - 12, `${m.mode} head y out of bounds: ${pts[0].y}`);
+  }
+});
+

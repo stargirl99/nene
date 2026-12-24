@@ -65,7 +65,7 @@ export type ExprId = 'default' | 'blink' | 'happy' | 'error' | 'sleep' | 'focuse
 
 export type PropId = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier' | 'blanket' | null;
 
-export type MukaMode = 'follow' | 'head' | 'beside' | 'curl' | 'scurry';
+export type MukaMode = 'follow' | 'head' | 'beside' | 'curl' | 'scurry' | 'target' | 'spin' | 'nudge';
 
 export type MascotState =
   | 'idle'
