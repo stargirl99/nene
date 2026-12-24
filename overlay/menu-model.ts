@@ -30,6 +30,7 @@ export interface MenuState {
   renderer: 'svg' | '3d';
   webglUnavailable: boolean;
   voice: boolean;
+  foley?: boolean;
   roam: boolean;
   bubble: boolean;
   nudges: boolean;
@@ -101,6 +102,7 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
       ],
     },
     { kind: 'toggle', id: 'voice', label: 'voice', on: s.voice },
+    { kind: 'toggle', id: 'foley', label: 'foley', on: s.foley ?? true },
     { kind: 'toggle', id: 'roam', label: 'roam', on: s.roam },
     { kind: 'toggle', id: 'bubble', label: 'thought bubble', on: s.bubble },
     { kind: 'toggle', id: 'nudges', label: 'break nudges', on: s.nudges },

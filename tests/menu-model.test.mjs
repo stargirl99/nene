@@ -10,6 +10,7 @@ function sampleState(overrides = {}) {
     renderer: 'svg',
     webglUnavailable: false,
     voice: true,
+    foley: true,
     roam: true,
     bubble: true,
     nudges: true,
@@ -32,11 +33,15 @@ test('buildMenuModel produces care, closet, and settings tabs with lowercase lab
   const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss']);
   const settingsControls = model.settings.filter((i) => !footerIds.has(i.id));
   const settingsFooter = model.settings.filter((i) => footerIds.has(i.id));
-  assert.equal(settingsControls.length, 9);
+  assert.equal(settingsControls.length, 10);
   assert.deepEqual(
     settingsFooter.map((i) => i.id),
     ['calibrate', 'drop-floor', 'dismiss']
   );
+
+  const voiceIdx = settingsControls.findIndex((i) => i.id === 'voice');
+  const foleyItem = settingsControls[voiceIdx + 1];
+  assert.deepEqual(foleyItem, { kind: 'toggle', id: 'foley', label: 'foley', on: true });
 
   for (const items of Object.values(model)) {
     for (const item of items) {
@@ -70,13 +75,17 @@ test('buildMenuModel reflects wardrobe locks, equipped state, stream control, an
     ['off', 'clear', 'green', 'dark']
   );
 
-  const lv5Green = buildMenuModel(sampleState({ stream: true, streamBg: 'chroma', autostart: false }));
+  const lv5Green = buildMenuModel(sampleState({ stream: true, streamBg: 'chroma', autostart: false, foley: false }));
   const streamGreen = lv5Green.settings.find((i) => i.id === 'stream');
   assert.equal(streamGreen?.value, 'green');
 
   const auto = lv5Green.settings.find((i) => i.label === 'launch with antigravity');
   assert.equal(auto?.kind, 'toggle');
   assert.equal(auto?.on, false);
+
+  const foleyOff = lv5Green.settings.find((i) => i.id === 'foley');
+  assert.equal(foleyOff?.kind, 'toggle');
+  assert.equal(foleyOff?.on, false);
 });
 
 test('nextFocusIndex skips locked swatches and wraps Home/End cleanly', () => {
