@@ -287,8 +287,13 @@ export class ThreeRenderer implements Renderer {
     const movedDist = this.prevPos
       ? Math.hypot(frame.pos.x - this.prevPos.x, frame.pos.y - this.prevPos.y)
       : 0;
+    const headPtNow = frame.muka.points[0] || frame.pos;
+    const mukaMovedDist = this.prevMukaHead
+      ? Math.hypot(headPtNow.x - this.prevMukaHead.x, headPtNow.y - this.prevMukaHead.y)
+      : 0;
     const moving =
       movedDist > 0.15 ||
+      mukaMovedDist > 0.4 ||
       this.babies.some((b) => b.phase !== 'away' && b.phase !== 'home') ||
       frame.pose === 'walk' ||
       frame.pose === 'run' ||

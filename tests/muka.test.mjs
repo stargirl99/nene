@@ -140,3 +140,24 @@ test('target, spin, and nudge modes stay inside bounds', () => {
   }
 });
 
+test('returning from a high work card crawls smoothly back to Nene without jumping or snapping', () => {
+  const bounds = { w: 1280, h: 800 };
+  const nene = { pos: { x: 420, y: 776 }, facing: 1, pose: 'stand', rotation: 0 };
+  let pts = Array.from({ length: 7 }, (_, i) => ({ x: 960 + i * 11, y: 200 }));
+  let maxHeadStep = 0;
+  let maxTailJump = 0;
+  for (let i = 0; i < 180; i++) {
+    const prevHead = pts[0];
+    const prevTail = pts[6];
+    pts = mukaStep(pts, nene, 'follow', i / 60, 1 / 60, bounds);
+    maxHeadStep = Math.max(maxHeadStep, Math.hypot(pts[0].x - prevHead.x, pts[0].y - prevHead.y));
+    maxTailJump = Math.max(maxTailJump, Math.hypot(pts[6].x - prevTail.x, pts[6].y - prevTail.y));
+  }
+  assert.ok(maxHeadStep <= 6, `expected capped smooth head crawl (<= 6px/frame), got ${maxHeadStep}`);
+  assert.ok(maxTailJump <= 14, `expected no mid-air floor snap on tail (<= 14px/frame), got ${maxTailJump}`);
+  assert.ok(
+    Math.hypot(pts[0].x - (nene.pos.x - 56), pts[0].y - (nene.pos.y - 4)) <= 10,
+    'expected Muka to arrive smoothly beside Nene within 3s'
+  );
+});
+
