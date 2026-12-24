@@ -416,3 +416,73 @@ test('tap-glass preempts lock-in when awaitingApproval is true', () => {
   assert.equal(frame.pose, 'knock');
 });
 
+test('brain queues land events and drainEvents empties the queue', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const rng = mulberry32(41);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 500);
+  brain.summon({ x: 500, y: 200 });
+
+  for (let i = 0; i < 240; i++) {
+    brain.tick(
+      {
+        now: i * (1000 / 120),
+        snap: makeSnap(),
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng,
+      },
+      1 / 120
+    );
+    body = brain.getBody();
+  }
+
+  const events = brain.drainEvents();
+  const landEv = events.find((e) => e.kind === 'land');
+  assert.ok(landEv && landEv.speed > 0, `expected land event with speed > 0, got ${JSON.stringify(events)}`);
+  assert.deepEqual(brain.drainEvents(), []);
+});
+
+test('startle hops only when grounded and ignores held state', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const rng = mulberry32(43);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 500);
+
+  const tickOnce = (now) => {
+    brain.tick(
+      {
+        now,
+        snap: makeSnap(),
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng,
+      },
+      1 / 120
+    );
+    body = brain.getBody();
+  };
+
+  tickOnce(0);
+  assert.equal(body.mode, 'ground');
+  brain.startle();
+  tickOnce(1000 / 120);
+  assert.equal(body.mode, 'air');
+  assert.ok(body.vel.y < 0, `expected upward velocity after startle, got ${body.vel.y}`);
+
+  brain.setHeld({ x: 500, y: 400 });
+  brain.startle();
+  tickOnce(2000 / 120);
+  assert.equal(body.mode, 'held');
+});
+

@@ -1,5 +1,18 @@
 export type Vec = { x: number; y: number };
 
+export type Box = { x: number; y: number; width: number; height: number };
+
+export type Impact = { surface: 'wall' | 'ceiling' | 'floor'; speed: number };
+
+export type ActorEvent =
+  | { kind: 'land'; speed: number }
+  | { kind: 'bonk'; surface: Impact['surface']; speed: number }
+  | { kind: 'dazed' }
+  | { kind: 'perch'; gentle: boolean }
+  | { kind: 'cling' }
+  | { kind: 'muka-nudge' }
+  | { kind: 'muka-munched' };
+
 export type SurfaceKind = 'floor' | 'wall-left' | 'wall-right' | 'ceiling' | 'ledge';
 
 export type Surface = {
@@ -18,6 +31,7 @@ export type Body = {
   mode: BodyMode;
   surfaceId: string | null;
   facing: 1 | -1;
+  impact?: Impact;
 };
 
 export type PoseId =
@@ -107,6 +121,7 @@ export type PhysInput = {
   climb: -1 | 0 | 1;
   jump: boolean;
   release: boolean;
+  speedMul?: number;
 };
 
 export type IntroPhase = 'peek' | 'vault' | 'land' | 'greet';
@@ -127,6 +142,7 @@ export type ActorFrame = {
   };
   behavior: string;
   introPhase?: IntroPhase;
+  gait?: number;
 };
 
 export type BrainCtx = {
@@ -139,7 +155,7 @@ export type BrainCtx = {
   cursorMovedMs: number;
   hoverMs: number;
   anchor: Vec | null;
-  avoidRects?: Array<{ x: number; y: number; width: number; height: number }>;
+  avoidRects?: Box[];
   rng: () => number;
 };
 

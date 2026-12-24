@@ -1,5 +1,5 @@
 import { nearestSurface } from './surfaces.ts';
-import type { Body, PhysInput, Surface } from './types.ts';
+import type { Body, Impact, PhysInput, Surface } from './types.ts';
 
 export const PHYS = {
   GRAVITY: 2200,
@@ -52,6 +52,13 @@ export function physicsStep(
   let mode = body.mode;
   let surfaceId = body.surfaceId;
   let facing: 1 | -1 = mode !== 'air' && input.moveX !== 0 ? input.moveX : body.facing;
+  let impact: Impact | undefined;
+
+  const noteImpact = (surface: Impact['surface'], speed: number) => {
+    if (!impact || speed > impact.speed) {
+      impact = { surface, speed };
+    }
+  };
 
   if (mode === 'held') {
     const p = clampPos(x, y, b);
@@ -87,7 +94,8 @@ export function physicsStep(
 
   if (mode === 'ground') {
     const curSurf = surfaces.find((s) => s.id === surfaceId) || b.floor;
-    const speed = input.run ? PHYS.RUN : PHYS.WALK;
+    const speedMul = Math.max(0.5, Math.min(2, input.speedMul ?? 1));
+    const speed = (input.run ? PHYS.RUN : PHYS.WALK) * speedMul;
 
     if (input.moveX !== 0) {
       vx = input.moveX * speed;
@@ -212,15 +220,18 @@ export function physicsStep(
 
     // Wall bounce
     if (nextX < b.minX) {
+      noteImpact('wall', Math.abs(vx));
       nextX = b.minX;
       vx = Math.abs(vx) * PHYS.RESTITUTION;
     } else if (nextX > b.maxX) {
+      noteImpact('wall', Math.abs(vx));
       nextX = b.maxX;
       vx = -Math.abs(vx) * PHYS.RESTITUTION;
     }
 
     // Ceiling bonk
     if (nextY < b.minY) {
+      noteImpact('ceiling', Math.abs(vy));
       nextY = b.minY;
       vy = Math.abs(vy) * PHYS.RESTITUTION;
     }
@@ -247,6 +258,7 @@ export function physicsStep(
     if (landed) {
       x = landed.hitX;
       y = landed.hitY;
+      noteImpact('floor', Math.abs(vy));
       if (Math.abs(vy) > 900) {
         vy = -Math.abs(vy) * PHYS.RESTITUTION;
         vx *= 0.7;
@@ -263,6 +275,7 @@ export function physicsStep(
       y = nextY;
       if (y >= b.maxY && b.floor) {
         y = b.maxY;
+        noteImpact('floor', Math.abs(vy));
         if (Math.abs(vy) > 900) {
           vy = -Math.abs(vy) * PHYS.RESTITUTION;
         } else {
@@ -275,12 +288,21 @@ export function physicsStep(
   }
 
   const clamped = clampPos(x, y, b);
-  return {
-    pos: clamped,
-    vel: { x: vx, y: vy },
-    mode,
-    surfaceId,
-    facing,
-  };
+  return impact
+    ? {
+        pos: clamped,
+        vel: { x: vx, y: vy },
+        mode,
+        surfaceId,
+        facing,
+        impact,
+      }
+    : {
+        pos: clamped,
+        vel: { x: vx, y: vy },
+        mode,
+        surfaceId,
+        facing,
+      };
 }
 

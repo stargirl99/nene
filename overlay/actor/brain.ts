@@ -5,11 +5,13 @@ import { physicsStep } from './physics.ts';
 import {
   ACTOR_BOX,
   IDLE_PHYS_INPUT,
+  type ActorEvent,
   type ActorFrame,
   type Behavior,
   type Body,
   type BrainCtx,
   type ExprId,
+  type Impact,
   type PoseId,
   type Vec,
 } from './types.ts';
@@ -27,6 +29,8 @@ export interface BrainHandle {
   getBehaviorIds(): string[];
   startIntro(opts?: IntroOptions): void;
   isIntroActive(): boolean;
+  drainEvents(): ActorEvent[];
+  startle(): void;
 }
 
 export function createBrain(rng: () => number): BrainHandle {
@@ -46,6 +50,26 @@ export function createBrain(rng: () => number): BrainHandle {
   let mukaPoints: Vec[] = [];
   let mukaFacing: 1 | -1 = -1;
   let intro: IntroHandle | null = null;
+  const events: ActorEvent[] = [];
+
+  function recordImpact(impact: Impact | undefined) {
+    if (!impact) return;
+    if (impact.surface === 'floor') {
+      events.push({ kind: 'land', speed: impact.speed });
+    } else {
+      events.push({ kind: 'bonk', surface: impact.surface, speed: impact.speed });
+    }
+  }
+
+  function stripImpact(b: Body): Body {
+    return {
+      pos: b.pos,
+      vel: b.vel,
+      mode: b.mode,
+      surfaceId: b.surfaceId,
+      facing: b.facing,
+    };
+  }
 
   function recordRecent(id: string) {
     recent = [id, ...recent.filter((x) => x !== id)].slice(0, 3);
@@ -112,7 +136,8 @@ export function createBrain(rng: () => number): BrainHandle {
     if (body.mode === 'held') {
       intro = null;
       const nextBody = physicsStep(body, c.surfaces, IDLE_PHYS_INPUT, dt);
-      body = nextBody;
+      recordImpact(nextBody.impact);
+      body = stripImpact(nextBody);
       poseT += dt;
       const mode = mukaModeForState(c.snap.state, active?.id || 'held');
       mukaPoints = mukaStep(
@@ -208,12 +233,13 @@ export function createBrain(rng: () => number): BrainHandle {
 
     const stepRes = active!.tick(ctx, dt);
     const nextBody = physicsStep(body, c.surfaces, stepRes.input, dt);
+    recordImpact(nextBody.impact);
 
     if (prevMode === 'air' && nextBody.mode === 'ground') {
       landUntil = c.now + 300;
     }
     prevMode = nextBody.mode;
-    body = nextBody;
+    body = stripImpact(nextBody);
 
     if (stepRes.done) {
       if (forcedId && active) {
@@ -358,6 +384,14 @@ export function createBrain(rng: () => number): BrainHandle {
     },
     isIntroActive() {
       return intro !== null;
+    },
+    drainEvents() {
+      return events.splice(0, events.length);
+    },
+    startle() {
+      if (!body || body.mode !== 'ground') return;
+      body = { ...body, vel: { x: body.vel.x, y: -360 }, mode: 'air', surfaceId: null };
+      prevMode = 'air';
     },
   };
 }
