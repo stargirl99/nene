@@ -353,6 +353,10 @@ button:focus-visible {
   margin-bottom: 4px;
 }
 
+.ctx-actions-row .ctx-action-btn:nth-child(3):last-child {
+  grid-column: 1 / -1;
+}
+
 .ctx-action-btn {
   height: 26px;
   padding: 0 8px;
