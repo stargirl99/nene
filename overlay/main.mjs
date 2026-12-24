@@ -31,6 +31,7 @@ import { watchGit } from './git-watch.mjs';
 import { loadPrefs, savePrefs } from './prefs.mjs';
 import {
   createPresenceDebouncer,
+  MISSING_AG_GRACE_MS,
   nextPresence,
   shouldQuitForMissingAg,
 } from './presence.mjs';
@@ -74,6 +75,8 @@ let cursorTimer = null;
 let dockMoveTimer = null;
 let transitionTimer = null;
 let debounceTimer = null;
+let missingQuitTimer = null;
+let quitting = false;
 
 let prefs = loadPrefs(dataDir);
 let userHidden = false;
@@ -82,6 +85,7 @@ let dockFocused = false;
 let isCalibrating = false;
 let menuOpen = false;
 let menuGraceUntil = 0;
+let winIgnoreMouse = true;
 let lastTrack = null;
 const overlayStartedAt = Date.now();
 let agEverSeen = false;
@@ -677,20 +681,23 @@ function clearDebounceTimer() {
 function evaluatePresence(immediate = false) {
   // Keep stage active while our own overlay menu/calibration/grace window is active
   // or while clicking Nene on stage, without letting dock focus masquerade as stage.
+  const agFound = Boolean(lastTrack?.found);
   const selfOnStage = Boolean(lastTrack?.selfFocused && currentPresence === 'stage');
   const inMenuGrace = Date.now() < menuGraceUntil;
-  const desired = forceDock
-    ? userHidden
-      ? 'hidden'
-      : 'dock'
-    : nextPresence({
-        agFound: Boolean(lastTrack?.found),
-        agMinimized: Boolean(lastTrack?.minimized),
-        agFocused: Boolean(lastTrack?.focused),
-        overlayFocused: isCalibrating || menuOpen || inMenuGrace || selfOnStage,
-        userHidden,
-        dockEnabled: Boolean(prefs.dockEnabled),
-      });
+  const desired = !agFound
+    ? 'hidden'
+    : forceDock
+      ? userHidden
+        ? 'hidden'
+        : 'dock'
+      : nextPresence({
+          agFound,
+          agMinimized: Boolean(lastTrack?.minimized),
+          agFocused: Boolean(lastTrack?.focused),
+          overlayFocused: isCalibrating || menuOpen || inMenuGrace || selfOnStage,
+          userHidden,
+          dockEnabled: Boolean(prefs.dockEnabled),
+        });
 
   if (immediate) {
     clearDebounceTimer();
@@ -713,13 +720,49 @@ function evaluatePresence(immediate = false) {
   }
 }
 
+function clearMissingQuitTimer() {
+  if (missingQuitTimer) {
+    clearTimeout(missingQuitTimer);
+    missingQuitTimer = null;
+  }
+}
+
+function quitOverlay() {
+  if (quitting) return;
+  quitting = true;
+  finishHideAll();
+  cleanup();
+  app.quit();
+  const forceExit = setTimeout(() => app.exit(0), 600);
+  forceExit.unref();
+}
+
 function applyWindowTrack(info) {
   lastTrack = info;
   if (info?.found) {
     agEverSeen = true;
     agMissingSince = null;
-  } else if (agEverSeen && agMissingSince === null) {
-    agMissingSince = Date.now();
+    clearMissingQuitTimer();
+  } else {
+    forceDock = false;
+    if (agEverSeen && agMissingSince === null) {
+      agMissingSince = Date.now();
+      clearMissingQuitTimer();
+      missingQuitTimer = setTimeout(() => {
+        missingQuitTimer = null;
+        if (
+          shouldQuitForMissingAg({
+            startedAt: overlayStartedAt,
+            agFound: Boolean(lastTrack?.found),
+            missingSince: agMissingSince,
+            now: Date.now(),
+          })
+        ) {
+          quitOverlay();
+        }
+      }, MISSING_AG_GRACE_MS + 100);
+      missingQuitTimer.unref();
+    }
   }
   const agActive = Boolean(info?.focused && !info?.minimized);
   if (agActive) {
@@ -733,7 +776,7 @@ function applyWindowTrack(info) {
     }
   }
   syncStageBounds(info);
-  evaluatePresence(false);
+  evaluatePresence(!info?.found);
 }
 
 function handleUiaScan(scan) {
@@ -817,13 +860,27 @@ function registerHotkeys() {
   }
 }
 
+function setWinIgnoreMouse(ignore, syncRenderer = false) {
+  if (!win || win.isDestroyed()) return;
+  const want = Boolean(ignore);
+  winIgnoreMouse = want;
+  if (want) {
+    win.setIgnoreMouseEvents(true, { forward: true });
+  } else {
+    win.setIgnoreMouseEvents(false);
+  }
+  if (syncRenderer) {
+    win.webContents.send('muka:ignore-mouse-sync', want);
+  }
+}
+
 function resetCalibrationState() {
   isCalibrating = false;
   menuOpen = false;
   if (win && !win.isDestroyed()) {
     try {
       win.setFocusable(false);
-      win.setIgnoreMouseEvents(true, { forward: true });
+      setWinIgnoreMouse(true, true);
     } catch {
       // ignore
     }
@@ -856,6 +913,7 @@ function cleanup() {
   resetCalibrationState();
   clearPendingTransition();
   clearDebounceTimer();
+  clearMissingQuitTimer();
   try {
     globalShortcut.unregisterAll();
   } catch {
@@ -927,7 +985,7 @@ function createWindow() {
   });
 
   win.setAlwaysOnTop(true, 'pop-up-menu');
-  win.setIgnoreMouseEvents(true, { forward: true });
+  setWinIgnoreMouse(true, false);
   win.loadFile(path.join(root, 'dist', 'overlay.html'));
 
   dockWin = createDockWindow({
@@ -976,8 +1034,9 @@ function createWindow() {
     menuGraceUntil = 0;
     try {
       win.setFocusable(isCalibrating);
+      win.setAlwaysOnTop(true, 'pop-up-menu');
       if (!isCalibrating) {
-        win.setIgnoreMouseEvents(true, { forward: true });
+        setWinIgnoreMouse(true, true);
       }
     } catch {
       // ignore focus errors
@@ -1013,8 +1072,7 @@ function createWindow() {
         now: Date.now(),
       })
     ) {
-      cleanup();
-      app.quit();
+      quitOverlay();
       return;
     }
     pollAwayBabies();
@@ -1035,11 +1093,7 @@ function createWindow() {
 ipcMain.on('muka:ignore-mouse', (e, ignore) => {
   if (!win || win.isDestroyed()) return;
   if (e.sender !== win.webContents) return;
-  if (ignore) {
-    win.setIgnoreMouseEvents(true, { forward: true });
-  } else {
-    win.setIgnoreMouseEvents(false);
-  }
+  setWinIgnoreMouse(Boolean(ignore), false);
 });
 
 ipcMain.on('muka:exit-done', () => {
@@ -1078,18 +1132,20 @@ ipcMain.on('muka:follow-focus', (_e, flag) => {
 ipcMain.on('muka:set-calibrating', (_e, active) => {
   if (!win || win.isDestroyed()) return;
   const on = Boolean(active);
+  if (on === isCalibrating) return;
   isCalibrating = on;
   try {
     if (on) {
       win.setFocusable(true);
-      win.setIgnoreMouseEvents(false);
+      setWinIgnoreMouse(false, true);
       win.focus();
       evaluatePresence(true);
     } else if (!menuOpen) {
-      menuGraceUntil = Date.now() + 900;
+      menuGraceUntil = currentPresence === 'stage' ? Date.now() + 900 : 0;
       if (win.isFocused()) win.blur();
       win.setFocusable(false);
-      win.setIgnoreMouseEvents(true, { forward: true });
+      win.setAlwaysOnTop(true, 'pop-up-menu');
+      setWinIgnoreMouse(true, true);
       evaluatePresence(false);
     }
   } catch {
@@ -1104,23 +1160,26 @@ ipcMain.on('muka:set-menu-focus', (e, payload) => {
     typeof payload === 'object' && payload !== null && 'restoreFocus' in payload
       ? Boolean(payload.restoreFocus)
       : true;
+  if (!on && !menuOpen) return;
+  const wasOpen = menuOpen;
   menuOpen = on;
   try {
     if (on) {
       menuGraceUntil = 0;
       win.setFocusable(true);
-      win.setIgnoreMouseEvents(false);
+      setWinIgnoreMouse(false, true);
       win.focus();
       evaluatePresence(true);
     } else if (!isCalibrating) {
       // Blurring returns focus to Antigravity synchronously (<1ms) without spawning a PowerShell AppActivate
       // that would race the presence debouncer or steal focus from another window.
-      menuGraceUntil = restoreFocus ? Date.now() + 900 : 0;
+      menuGraceUntil = wasOpen && restoreFocus && currentPresence === 'stage' ? Date.now() + 900 : 0;
       if (restoreFocus && win.isFocused()) {
         win.blur();
       }
       win.setFocusable(false);
-      win.setIgnoreMouseEvents(true, { forward: true });
+      win.setAlwaysOnTop(true, 'pop-up-menu');
+      setWinIgnoreMouse(true, true);
       evaluatePresence(false);
     }
   } catch {
@@ -1138,8 +1197,7 @@ ipcMain.on('muka:baby-home', (e, childId) => {
 
 ipcMain.on('muka:quit', () => {
   prefs = savePrefs(dataDir, { dismissedAt: Date.now() });
-  cleanup();
-  app.quit();
+  quitOverlay();
 });
 
 ipcMain.handle('muka:get-turn', () => {

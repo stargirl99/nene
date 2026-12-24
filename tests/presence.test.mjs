@@ -44,7 +44,7 @@ test('nextPresence follows rule priority', () => {
     'stage'
   );
 
-  // 3. unfocused or minimized with dockEnabled -> dock
+  // 3. unfocused or minimized while Antigravity is still open -> dock; closed (agFound=false) -> hidden
   assert.equal(
     nextPresence({
       agFound: true,
@@ -65,7 +65,7 @@ test('nextPresence follows rule priority', () => {
       userHidden: false,
       dockEnabled: true,
     }),
-    'dock'
+    'hidden'
   );
 
   // 4. dock disabled & unfocused -> hidden
@@ -103,28 +103,28 @@ test('debounces flapping within 250ms', () => {
   assert.equal(deb('dock', 2870), 'dock');
 });
 
-test('shouldQuitForMissingAg enforces 20s missing grace and 90s cold-boot grace', () => {
+test('shouldQuitForMissingAg enforces 2.5s missing grace and 20s cold-boot grace', () => {
   // While Antigravity is currently found (even if no new edge-triggered update arrived for minutes), never quit.
   assert.equal(
     shouldQuitForMissingAg({ startedAt: 0, agFound: true, missingSince: null, now: 600_000 }),
     false
   );
-  // Once Antigravity transitions to missing, quit only after 20 000ms continuously missing.
+  // Once Antigravity transitions to missing, quit after 2 500ms continuously missing.
   assert.equal(
-    shouldQuitForMissingAg({ startedAt: 0, agFound: false, missingSince: 100_000, now: 119_999 }),
+    shouldQuitForMissingAg({ startedAt: 0, agFound: false, missingSince: 100_000, now: 102_499 }),
     false
   );
   assert.equal(
-    shouldQuitForMissingAg({ startedAt: 0, agFound: false, missingSince: 100_000, now: 120_000 }),
+    shouldQuitForMissingAg({ startedAt: 0, agFound: false, missingSince: 100_000, now: 102_500 }),
     true
   );
-  // Cold boot (never seen yet: agFound=false, missingSince=null): 90s grace.
+  // Cold boot (never seen yet: agFound=false, missingSince=null): 20s grace.
   assert.equal(
-    shouldQuitForMissingAg({ startedAt: 10_000, agFound: false, missingSince: null, now: 99_999 }),
+    shouldQuitForMissingAg({ startedAt: 10_000, agFound: false, missingSince: null, now: 29_999 }),
     false
   );
   assert.equal(
-    shouldQuitForMissingAg({ startedAt: 10_000, agFound: false, missingSince: null, now: 100_000 }),
+    shouldQuitForMissingAg({ startedAt: 10_000, agFound: false, missingSince: null, now: 30_000 }),
     true
   );
 });

@@ -440,6 +440,28 @@ test('new prompt sets turnStartedAt and switches activeConv immediately for non-
   assert.equal(s.children['c-sub'], 'c2');
 });
 
+test('petting wakes Nene up from low energy and low energy waits 45s idle before sleeping', async () => {
+  const { deriveSnapshot } = await import('../server/state.mjs');
+  let s = createDefaultState(1000);
+  s.stats.energy = 15;
+  s.lastActivityAt = 10_000;
+  s.liveState = 'idle';
+
+  // Immediately after activity, low energy alone should not snap straight to sleeping
+  const awakeSnap = deriveSnapshot(s, 20_000);
+  assert.equal(awakeSnap.state, 'idle');
+
+  // After 45s of quiet idle with low energy, she peacefully goes to sleep
+  const sleepySnap = deriveSnapshot(s, 60_000);
+  assert.equal(sleepySnap.state, 'sleeping');
+
+  // Petting when drowsy lifts energy past the sleep threshold so she stays awake
+  s = reduce(s, { v: 1, ts: 61_000, kind: 'care', conv: '', care: { action: 'pet_nene' } });
+  assert.ok(s.stats.energy >= 32, `expected energy >= 32 after waking pet, got ${s.stats.energy}`);
+  const afterPetSnap = deriveSnapshot(s, 120_000);
+  assert.equal(afterPetSnap.state, 'idle');
+});
+
 
 
 

@@ -564,7 +564,7 @@ export function buildNene(): NeneRig {
       colorWrite: false,
     })
   );
-  const hitCapsule = new THREE.Mesh(track(new THREE.CapsuleGeometry(32, 68, 4, 10)), hitMat);
+  const hitCapsule = new THREE.Mesh(track(new THREE.CapsuleGeometry(38, 70, 4, 10)), hitMat);
   hitCapsule.name = 'nene_hit_capsule';
   hitCapsule.position.set(0, 66, 0);
   root.add(hitCapsule);

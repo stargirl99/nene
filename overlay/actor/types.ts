@@ -109,6 +109,8 @@ export type PhysInput = {
   release: boolean;
 };
 
+export type IntroPhase = 'peek' | 'vault' | 'land' | 'greet';
+
 export type ActorFrame = {
   pos: Vec;
   facing: 1 | -1;
@@ -124,6 +126,7 @@ export type ActorFrame = {
     facing: 1 | -1;
   };
   behavior: string;
+  introPhase?: IntroPhase;
 };
 
 export type BrainCtx = {

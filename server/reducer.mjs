@@ -347,7 +347,8 @@ function reduceCare(next, ev) {
 
     next.stats.pats = (next.stats.pats || 0) + 1;
     next.stats.affection = clamp((next.stats.affection || 70) + (isMuka ? 6 : 5), 0, 100);
-    next.stats.energy = clamp((next.stats.energy || 70) + 2, 0, 100);
+    const curEnergy = Number.isFinite(next.stats.energy) ? next.stats.energy : 70;
+    next.stats.energy = clamp(curEnergy <= 20 ? Math.max(curEnergy + 12, 32) : curEnergy + 4, 0, 100);
     next.stats.lastDecayAt = ts;
     const leveledUp = grantXpMutable(next.stats, 8);
 
@@ -629,6 +630,8 @@ export function reduce(state, ev) {
       next.stats.tasksCompleted = (next.stats.tasksCompleted || 0) + 1;
       next.stats.streak = (next.stats.streak || 0) + 1;
       next.stats.affection = clamp((next.stats.affection || 70) + 2, 0, 100);
+      const curEnergy = Number.isFinite(next.stats.energy) ? next.stats.energy : 70;
+      next.stats.energy = clamp(curEnergy + 3, 0, 100);
       grantXpMutable(next.stats, 10);
     }
     logEvent = 'Stop';

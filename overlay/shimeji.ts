@@ -6,6 +6,7 @@ import {
 } from './actor/babies.ts';
 import { createBrain } from './actor/brain.ts';
 import { flingVelocity, type DragSample } from './actor/fling.ts';
+import { INTRO_GREET_LINES, INTRO_PEEK_LINES } from './actor/intro.ts';
 import {
   chooseAnchor,
   hasAnyLayoutRegion,
@@ -19,6 +20,7 @@ import {
   ACTOR_BOX,
   type ActorFrame,
   type ExprId,
+  type IntroPhase,
   type MascotState,
   type PetSnapshot,
   type PoseId,
@@ -117,6 +119,7 @@ interface OverlayApi {
   onGitEvent?: (cb: (ev: GitReflogEvent) => void) => () => void;
   onTestSummary?: (cb: (summary: TestSummary) => void) => () => void;
   onUnlock?: (cb: (item: { id: string; label: string; level: number }) => void) => () => void;
+  onIgnoreMouseSync?: (cb: (ignore: boolean) => void) => () => void;
 }
 
 declare global {
@@ -442,9 +445,11 @@ let snap: PetSnapshot = {
 };
 
 let lastReactionTs = 0;
-let reactionKind: 'pet' | 'muka' | 'snack' | null = null;
+let reactionKind: 'pet' | 'muka' | 'snack' | 'intro' | null = null;
 let reactionUntil = 0;
 let reactionText = '';
+let hasPlayedSessionIntro = false;
+let lastIntroPhase: IntroPhase | null = null;
 
 // Pointer, drag & politeness tracking
 let ignoringMouse = true;
@@ -471,9 +476,9 @@ let appliedForceId: string | null = null;
 const particles: Particle[] = [];
 let lastSpawn = 0;
 
-function setClickThrough(ignore: boolean) {
+function setClickThrough(ignore: boolean, force = false) {
   if (isStreamMode) return;
-  if (ignoringMouse === ignore) return;
+  if (!force && ignoringMouse === ignore) return;
   ignoringMouse = ignore;
   window.mukaOverlay?.setIgnoreMouse(ignore);
 }
@@ -950,6 +955,72 @@ function scheduleTick() {
   rafId = requestAnimationFrame(tick);
 }
 
+function handleIntroPhaseTransition(frame: ActorFrame, now: number) {
+  const phase = frame.introPhase ?? null;
+  if (phase === lastIntroPhase) return;
+  lastIntroPhase = phase;
+  if (!phase) return;
+
+  if (phase === 'peek') {
+    if (!snap.lockedIn && showBubble && !focusMode) {
+      reactionKind = 'intro';
+      reactionText = INTRO_PEEK_LINES[Math.floor(rng() * INTRO_PEEK_LINES.length)];
+      reactionUntil = now + 1100;
+    }
+  } else if (phase === 'vault') {
+    burst('spark', frame.pos.x, frame.pos.y - 54, 6);
+  } else if (phase === 'land') {
+    renderer.triggerSquish?.(0.24);
+    burst('spark', frame.pos.x, frame.pos.y - 10, 10);
+  } else if (phase === 'greet') {
+    if (!snap.lockedIn && !focusMode) {
+      const line = INTRO_GREET_LINES[Math.floor(rng() * INTRO_GREET_LINES.length)];
+      if (showBubble) {
+        reactionKind = 'intro';
+        reactionText = line;
+        reactionUntil = now + 2200;
+      }
+      burst('spark', frame.pos.x, frame.pos.y - 78, 8);
+      maybeSpeak(line, 'nene', false);
+    }
+  }
+}
+
+function startSessionIntro() {
+  lastIntroPhase = null;
+  brain.startIntro({ fast: snap.lockedIn });
+  const wallNow = Date.now();
+  const effectiveLayout = getEffectiveLayout(wallNow);
+  const avoidRects = effectiveLayout?.chatInput
+    ? [
+        {
+          x: effectiveLayout.chatInput.x - 16,
+          y: effectiveLayout.chatInput.y - 16,
+          width: effectiveLayout.chatInput.width + 32,
+          height: effectiveLayout.chatInput.height + 48,
+        },
+      ]
+    : undefined;
+  lastFrameData = brain.tick(
+    {
+      now: simNowMs,
+      snap,
+      body: brain.getBody(),
+      surfaces,
+      bounds: { w: boundsW, h: boundsH },
+      cursor,
+      cursorMovedMs,
+      hoverMs,
+      anchor: null,
+      avoidRects,
+      rng,
+    },
+    0
+  );
+  handleIntroPhaseTransition(lastFrameData, performance.now());
+  renderer.draw(lastFrameData, snap, 0);
+}
+
 function tick(now: number) {
   rafId = 0;
   if (!isOverlayVisible) return;
@@ -1010,6 +1081,7 @@ function tick(now: number) {
       },
       FIXED_DT
     );
+    handleIntroPhaseTransition(lastFrameData, now);
     accumulator -= FIXED_DT;
   }
 
@@ -1078,8 +1150,9 @@ function tick(now: number) {
 }
 
 // Pointer & click-through handling
-document.addEventListener('mousemove', (e) => {
+window.addEventListener('mousemove', (e) => {
   if (calibration.isActive() || !ctxMenu.hidden) {
+    document.body.style.cursor = '';
     setClickThrough(false);
     return;
   }
@@ -1087,12 +1160,19 @@ document.addEventListener('mousemove', (e) => {
   cursorMovedMs = 0;
 
   if (pendingDrag || isDragging) {
+    // If the left button was released outside the window, drop cleanly instead of sticking held.
+    if ((e.buttons & 1) === 0) {
+      cancelActivePointer();
+      document.body.style.cursor = '';
+      return;
+    }
     setClickThrough(false);
-    if (!isDragging && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 5) {
+    if (!isDragging && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 3) {
       isDragging = true;
       dragMoved = true;
     }
     if (isDragging) {
+      document.body.style.cursor = 'grabbing';
       const clamped = clampPosToWindow({
         x: e.clientX + dragOffset.x,
         y: e.clientY + dragOffset.y,
@@ -1107,18 +1187,22 @@ document.addEventListener('mousemove', (e) => {
   const hit = renderer.hitTest(cursor);
   const target = document.elementFromPoint(e.clientX, e.clientY);
   const overInteractive = Boolean(hit || target?.closest('.interactive'));
+  document.body.style.cursor = hit === 'nene' ? 'grab' : hit === 'muka' ? 'pointer' : '';
   setClickThrough(!overInteractive);
 });
 
 document.addEventListener('mouseleave', () => {
+  if (pendingDrag || isDragging) return;
   cursor = null;
   hoverMs = 0;
+  document.body.style.cursor = '';
 });
 
 window.addEventListener('blur', () => {
   if (calibration.isActive()) return;
   closeMenu(false);
   cancelActivePointer();
+  document.body.style.cursor = '';
 });
 
 document.addEventListener('mousedown', (e) => {
@@ -1133,6 +1217,7 @@ document.addEventListener('mousedown', (e) => {
   const pt = { x: e.clientX, y: e.clientY };
   const hit = renderer.hitTest(pt);
   if (hit === 'nene') {
+    e.preventDefault();
     closeMenu();
     const body = brain.getBody();
     pendingDrag = true;
@@ -1141,16 +1226,19 @@ document.addEventListener('mousedown', (e) => {
     dragStart = pt;
     dragOffset = { x: body.pos.x - pt.x, y: body.pos.y - pt.y };
     dragSamples = [{ t: performance.now(), x: body.pos.x, y: body.pos.y }];
-    setClickThrough(false);
+    document.body.style.cursor = 'grabbing';
+    setClickThrough(false, true);
   } else if (hit === 'muka') {
+    e.preventDefault();
     closeMenu();
     mukaMouseDown = true;
-    setClickThrough(false);
+    setClickThrough(false, true);
   }
 });
 
 window.addEventListener('mouseup', async (e) => {
   const pt = { x: e.clientX, y: e.clientY };
+  document.body.style.cursor = '';
 
   if (mukaMouseDown) {
     mukaMouseDown = false;
@@ -1743,6 +1831,9 @@ function updateViewport(w: number, h: number) {
 
 mountWorkStack(workStack);
 window.mukaOverlay?.onBounds((b) => updateViewport(b.width, b.height));
+window.mukaOverlay?.onIgnoreMouseSync?.((ignore) => {
+  ignoringMouse = Boolean(ignore);
+});
 window.mukaOverlay?.onState((next) => applySnapshot(next));
 window.mukaOverlay?.onLayout?.((layout) => {
   uiaLayout = layout;
@@ -1933,6 +2024,10 @@ window.mukaOverlay?.onVisibility((visible) => {
     if (firstVisibleAt === 0) firstVisibleAt = Date.now();
     if (!snap.lockedIn) clearWorkCards(true);
     renderer.setOpacity?.(1);
+    if (!hasPlayedSessionIntro && !isStreamMode) {
+      hasPlayedSessionIntro = true;
+      startSessionIntro();
+    }
     scheduleTick();
   } else {
     if (!snap.lockedIn) clearWorkCards(true);

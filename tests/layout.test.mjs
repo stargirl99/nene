@@ -231,6 +231,40 @@ test('physics allows climbing interior wall:sidePane and brain reaches high term
     body2 = brain2.getBody();
   }
   assert.ok(body2.pos.x < 904, `expected Nene to sidestep clear of chatInput (< 904), ended at ${body2.pos.x}`);
+
+  // Sleeping Nene starting inside chatInput steps clear once and stays calmly asleep without oscillating
+  const sleepSnap = { ...snap, state: 'sleeping', lockedIn: false };
+  const brain3 = createBrain(mulberry32(13));
+  let body3 = { pos: { x: 1120, y: 776 }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
+  let sleepFlips = 0;
+  let lastSleepFacing = body3.facing;
+  let lastSleepFrame;
+  for (let i = 0; i < 120 * 10; i++) {
+    lastSleepFrame = brain3.tick(
+      {
+        now: i * (1000 / 120),
+        snap: sleepSnap,
+        body: body3,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: { x: body3.pos.x, y: body3.pos.y - 40 },
+        cursorMovedMs: 5000,
+        hoverMs: 3000,
+        anchor: null,
+        avoidRects,
+        rng,
+      },
+      1 / 120
+    );
+    body3 = brain3.getBody();
+    if (body3.facing !== lastSleepFacing) {
+      sleepFlips++;
+      lastSleepFacing = body3.facing;
+    }
+  }
+  assert.ok(body3.pos.x < 904, `expected sleeping Nene clear of chatInput (< 904), got ${body3.pos.x}`);
+  assert.equal(lastSleepFrame.pose, 'sleep');
+  assert.ok(sleepFlips <= 2, `expected calm sleep without oscillation, got ${sleepFlips} flips`);
 });
 
 test('brain does not oscillate left-right when sidePane has a floor gap or mid-air thinking anchor', () => {

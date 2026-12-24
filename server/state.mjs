@@ -333,7 +333,10 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
       effectiveReasoning = '';
     }
 
-    if (effectiveState === 'idle' && (sinceActivity > SLEEP_IDLE_MS || state.stats.energy <= 20)) {
+    if (
+      effectiveState === 'idle' &&
+      (sinceActivity > SLEEP_IDLE_MS || (state.stats.energy <= 20 && sinceActivity > 45 * 1000))
+    ) {
       effectiveState = 'sleeping';
       effectiveDetail =
         state.stats.energy <= 20

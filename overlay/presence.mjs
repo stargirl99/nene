@@ -8,8 +8,8 @@ export function nextPresence(input) {
     dockEnabled = true,
   } = input || {};
 
-  if (userHidden) return 'hidden';
-  if (agFound && !agMinimized && (agFocused || overlayFocused)) return 'stage';
+  if (userHidden || !agFound) return 'hidden';
+  if (!agMinimized && (agFocused || overlayFocused)) return 'stage';
   if (dockEnabled) return 'dock';
   return 'hidden';
 }
@@ -55,8 +55,8 @@ export function createPresenceDebouncer(ms = 250) {
   return evaluate;
 }
 
-const MISSING_AG_GRACE_MS = 20_000;
-const COLD_BOOT_GRACE_MS = 90_000;
+export const MISSING_AG_GRACE_MS = 2_500;
+export const COLD_BOOT_GRACE_MS = 20_000;
 
 export function shouldQuitForMissingAg({
   startedAt,

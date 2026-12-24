@@ -76,7 +76,7 @@ function findClearFloorX(c: BrainCtx, preferredX: number): number {
   let bestDist = Infinity;
   for (const r of rects) {
     if (!r || r.width <= 0 || r.height <= 0) continue;
-    for (const cand of [clampToFloor(r.x - 68, floor), clampToFloor(r.x + r.width + 68, floor)]) {
+    for (const cand of [clampToFloor(r.x - 90, floor), clampToFloor(r.x + r.width + 90, floor)]) {
       if (isInAvoidZone(cand, floor.a.y, c)) continue;
       const d = Math.abs(cand - clamped);
       if (d < bestDist) {
@@ -91,6 +91,19 @@ function findClearFloorX(c: BrainCtx, preferredX: number): number {
   if (!isInAvoidZone(leftEdge, floor.a.y, c)) return leftEdge;
   if (!isInAvoidZone(rightEdge, floor.a.y, c)) return rightEdge;
   return clamped;
+}
+
+function pickClearSide(c: BrainCtx): -1 | 1 | 0 {
+  const floor = getFloor(c.surfaces);
+  const leftClear = !isInAvoidZone(floor.a.x, floor.a.y, c);
+  const rightClear = !isInAvoidZone(floor.b.x, floor.a.y, c);
+  if (!leftClear && !rightClear) return 0;
+  if (leftClear && !rightClear) return -1;
+  if (!leftClear && rightClear) return 1;
+  if (c.cursor && c.cursorMovedMs < 800) {
+    return c.body.pos.x <= c.cursor.x ? -1 : 1;
+  }
+  return c.rng() < 0.5 ? -1 : 1;
 }
 
 function pickPoliteTargetX(c: BrainCtx, minDist = 110): number {
@@ -172,7 +185,7 @@ function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: Phys
     if (Math.abs(dx) <= 14) {
       return { input: IDLE_PHYS_INPUT, pose: 'stand', arrived: true };
     }
-    const fast = run && Math.abs(dx) > 44;
+    const fast = run && Math.abs(dx) > 120;
     return {
       input: moveTowardX(c.body.pos.x, tx, fast, 14),
       pose: fast ? 'run' : 'walk',
@@ -323,7 +336,13 @@ export function createBehaviors(): Behavior[] {
         y: floor.a.y,
       };
       const target: Vec = c.anchor
-        ? { x: clampToFloor(c.anchor.x, floor), y: c.anchor.y }
+        ? {
+            x:
+              c.anchor.y >= floor.a.y - 16
+                ? findClearFloorX(c, c.anchor.x)
+                : clampToFloor(c.anchor.x, floor),
+            y: c.anchor.y,
+          }
         : defaultTarget;
       const maxTravel = Math.max(10, (floor.b.x - floor.a.x) / PHYS.RUN + (floor.a.y / PHYS.CLIMB) + 4);
 
@@ -404,13 +423,13 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
-  // 5. flee-cursor (run 220px away after 2s hover)
+  // 5. flee-cursor (run 220px away after 2s hover, staying clear of chat input and never waking from sleep)
   let fleeTargetX = 0;
   let fleeT = 0;
   const fleeCursor: Behavior = {
     id: 'flee-cursor',
-    cooldownMs: 4000,
-    score: (c) => (c.hoverMs > 2000 && c.cursor ? 800 : 0),
+    cooldownMs: 5000,
+    score: (c) => (c.hoverMs > 2000 && c.cursor && c.snap.state !== 'sleeping' ? 800 : 0),
     start(c) {
       fleeT = 0;
       const floor = getFloor(c.surfaces);
@@ -420,7 +439,7 @@ export function createBehaviors(): Behavior[] {
       if (target < floor.a.x + 20 || target > floor.b.x - 20) {
         target = c.body.pos.x - dir * 220;
       }
-      fleeTargetX = Math.max(floor.a.x, Math.min(floor.b.x, target));
+      fleeTargetX = findClearFloorX(c, Math.max(floor.a.x, Math.min(floor.b.x, target)));
     },
     tick(c, dt) {
       fleeT += dt;
@@ -441,15 +460,15 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
-  // 6. nap
+  // 6. nap (scores above avoid-input and steps clear of chatInput once before curling up)
   let napTargetX = 0;
   const nap: Behavior = {
     id: 'nap',
     cooldownMs: 2000,
-    score: (c) => (c.snap.state === 'sleeping' ? 700 : 0),
+    score: (c) => (c.snap.state === 'sleeping' ? 770 : 0),
     start(c) {
       const near = nearestSurface(c.body.pos, c.surfaces, ['floor', 'ledge']);
-      napTargetX = near.point.x;
+      napTargetX = findClearFloorX(c, near.point.x);
     },
     tick(c) {
       if (c.snap.state !== 'sleeping') {
@@ -461,9 +480,9 @@ export function createBehaviors(): Behavior[] {
       if (c.body.mode === 'air') {
         return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
       }
-      if (Math.abs(napTargetX - c.body.pos.x) > 10) {
+      if (Math.abs(napTargetX - c.body.pos.x) > 12) {
         return {
-          input: moveTowardX(c.body.pos.x, napTargetX, false, 10),
+          input: moveTowardX(c.body.pos.x, napTargetX, false, 12),
           pose: 'walk',
           prop: null,
           done: false,
@@ -480,12 +499,12 @@ export function createBehaviors(): Behavior[] {
   let wanderRepickAt = 0;
   const wander: Behavior = {
     id: 'wander',
-    cooldownMs: 1500,
-    score: (c) => 40 + (c.snap.stats?.energy ?? 80) * 0.2,
+    cooldownMs: 3500,
+    score: (c) => 30 + (c.snap.stats?.energy ?? 80) * 0.12,
     start(c) {
       wanderT = 0;
       wanderRepickAt = 0;
-      wanderTargetX = pickPoliteTargetX(c, 110);
+      wanderTargetX = pickPoliteTargetX(c, 130);
       const dist = Math.abs(wanderTargetX - c.body.pos.x);
       wanderMaxT = Math.min(40, Math.max(12, dist / PHYS.WALK + 4));
     },
@@ -496,8 +515,8 @@ export function createBehaviors(): Behavior[] {
       }
       const floor = getFloor(c.surfaces);
       if (wanderT >= wanderRepickAt && isNearMovingCursor(wanderTargetX, floor.a.y, c)) {
-        wanderTargetX = pickPoliteTargetX(c, 110);
-        wanderRepickAt = wanderT + 1.2;
+        wanderTargetX = pickPoliteTargetX(c, 130);
+        wanderRepickAt = wanderT + 1.4;
       }
       if (Math.abs(wanderTargetX - c.body.pos.x) <= 8 || wanderT >= wanderMaxT) {
         return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
@@ -512,15 +531,15 @@ export function createBehaviors(): Behavior[] {
   };
 
   // 8. sip
-  let sipDur = 5;
+  let sipDur = 7;
   let sipT = 0;
   const sip: Behavior = {
     id: 'sip',
     cooldownMs: 3000,
-    score: (c) => 30 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0),
+    score: (c) => 38 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0),
     start(c) {
       sipT = 0;
-      sipDur = 4 + c.rng() * 4;
+      sipDur = 6 + c.rng() * 5;
     },
     tick(c, dt) {
       sipT += dt;
@@ -632,21 +651,19 @@ export function createBehaviors(): Behavior[] {
   let climbDrop = false;
   const climbWall: Behavior = {
     id: 'climb-wall',
-    cooldownMs: 6000,
+    cooldownMs: 14000,
     score: (c) => {
       const energy = c.snap.stats?.energy ?? 80;
-      return energy > 40 ? 18 + energy * 0.15 : 0;
+      if (energy <= 40 || pickClearSide(c) === 0) return 0;
+      return 12 + energy * 0.08;
     },
     start(c) {
       const floor = getFloor(c.surfaces);
       const ceil = c.surfaces.find((s) => s.kind === 'ceiling');
       const topY = ceil ? ceil.a.y : 32;
       const spanY = Math.max(40, floor.a.y - topY);
-      if (c.cursor && c.cursorMovedMs < 800) {
-        climbWallSide = c.body.pos.x <= c.cursor.x ? -1 : 1;
-      } else {
-        climbWallSide = c.rng() < 0.5 ? -1 : 1;
-      }
+      const side = pickClearSide(c);
+      climbWallSide = side === 0 ? -1 : side;
       climbTargetY = floor.a.y - spanY * (0.3 + c.rng() * 0.5);
       climbHoldDur = 3 + c.rng() * 3;
       climbHoldT = 0;
@@ -730,15 +747,12 @@ export function createBehaviors(): Behavior[] {
   let peekMaxWalk = 16;
   const peekEdge: Behavior = {
     id: 'peek-edge',
-    cooldownMs: 6000,
-    score: () => 15,
+    cooldownMs: 14000,
+    score: (c) => (pickClearSide(c) === 0 ? 0 : 10),
     start(c) {
       const floor = getFloor(c.surfaces);
-      if (c.cursor && c.cursorMovedMs < 800) {
-        peekSide = c.body.pos.x <= c.cursor.x ? -1 : 1;
-      } else {
-        peekSide = c.rng() < 0.5 ? -1 : 1;
-      }
+      const side = pickClearSide(c);
+      peekSide = side === 0 ? -1 : side;
       peekT = 0;
       peekTotal = 0;
       peekMaxWalk = Math.min(50, Math.max(16, (floor.b.x - floor.a.x) / PHYS.WALK + 4));
@@ -779,18 +793,15 @@ export function createBehaviors(): Behavior[] {
   let hangMaxT = 28;
   const hangCeiling: Behavior = {
     id: 'hang-ceiling',
-    cooldownMs: 8000,
-    score: (c) => ((c.snap.stats?.energy ?? 80) > 55 ? 10 : 0),
+    cooldownMs: 18000,
+    score: (c) => ((c.snap.stats?.energy ?? 80) > 55 && pickClearSide(c) !== 0 ? 8 : 0),
     start(c) {
       const floor = getFloor(c.surfaces);
       const ceil = c.surfaces.find((s) => s.kind === 'ceiling');
       const topY = ceil ? ceil.a.y : 32;
       const spanY = Math.max(40, floor.a.y - topY);
-      if (c.cursor && c.cursorMovedMs < 800) {
-        hangSide = c.body.pos.x <= c.cursor.x ? -1 : 1;
-      } else {
-        hangSide = c.rng() < 0.5 ? -1 : 1;
-      }
+      const side = pickClearSide(c);
+      hangSide = side === 0 ? -1 : side;
       hangDur = 3 + c.rng() * 4;
       hangT = 0;
       hangTotal = 0;
@@ -879,9 +890,9 @@ export function createBehaviors(): Behavior[] {
   let avoidT = 0;
   const avoidInput: Behavior = {
     id: 'avoid-input',
-    cooldownMs: 1500,
+    cooldownMs: 3500,
     score: (c) => {
-      if (c.snap.lockedIn || c.body.mode !== 'ground') return 0;
+      if (c.snap.lockedIn || c.snap.state === 'sleeping' || c.body.mode !== 'ground') return 0;
       if (!isInAvoidZone(c.body.pos.x, c.body.pos.y, c)) return 0;
       const clearX = findClearFloorX(c, c.body.pos.x);
       return Math.abs(clearX - c.body.pos.x) > 20 ? 760 : 0;

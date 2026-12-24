@@ -163,6 +163,7 @@ export function createCalibrationUi(opts: {
   }
 
   function teardown() {
+    if (!active) return;
     active = false;
     dragStart = null;
     dragCurrent = null;

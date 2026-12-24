@@ -67,7 +67,8 @@ public class AgyTracker {
       EnumWindows((hwnd, lp) => {
         if (IsAntigravityWindow(hwnd)) {
           RECT r;
-          if (GetWindowRect(hwnd, out r) && (r.Right - r.Left) > 300 && (r.Bottom - r.Top) > 200) {
+          bool iconic = IsIconic(hwnd) && GetWindowTextLength(hwnd) > 0;
+          if (iconic || (GetWindowRect(hwnd, out r) && (r.Right - r.Left) > 300 && (r.Bottom - r.Top) > 200)) {
             target = hwnd;
             return false;
           }

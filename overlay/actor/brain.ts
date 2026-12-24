@@ -1,4 +1,5 @@
 import { createBehaviors } from './behaviors.ts';
+import { createIntroSequence, type IntroHandle, type IntroOptions } from './intro.ts';
 import { createInitialMuka, mukaModeForState, mukaStep } from './muka.ts';
 import { physicsStep } from './physics.ts';
 import {
@@ -24,6 +25,8 @@ export interface BrainHandle {
   setHeld(p: Vec): void;
   forceBehavior(id: string | null): void;
   getBehaviorIds(): string[];
+  startIntro(opts?: IntroOptions): void;
+  isIntroActive(): boolean;
 }
 
 export function createBrain(rng: () => number): BrainHandle {
@@ -42,6 +45,7 @@ export function createBrain(rng: () => number): BrainHandle {
   let elapsedSec = 0;
   let mukaPoints: Vec[] = [];
   let mukaFacing: 1 | -1 = -1;
+  let intro: IntroHandle | null = null;
 
   function recordRecent(id: string) {
     recent = [id, ...recent.filter((x) => x !== id)].slice(0, 3);
@@ -106,6 +110,7 @@ export function createBrain(rng: () => number): BrainHandle {
 
     // Handle held (dragging) directly without switching behaviors mid-drag.
     if (body.mode === 'held') {
+      intro = null;
       const nextBody = physicsStep(body, c.surfaces, IDLE_PHYS_INPUT, dt);
       body = nextBody;
       poseT += dt;
@@ -129,6 +134,57 @@ export function createBrain(rng: () => number): BrainHandle {
         bubbleAnchor: { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height },
         muka: { points: mukaPoints, mode, facing: mukaFacing },
         behavior: 'held',
+      };
+    }
+
+    // Scripted session-entry infiltration sequence (interruptible by drag or lockedIn fast-path).
+    if (intro && !forcedId) {
+      const res = intro.step(ctx, dt);
+      body = res.body;
+      prevMode = body.mode;
+      if (res.resetMukaAt) {
+        mukaPoints = createInitialMuka(res.resetMukaAt);
+      }
+      if (res.pose !== lastPose) {
+        lastPose = res.pose;
+        poseT = 0;
+      } else {
+        poseT += dt;
+      }
+      const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
+      mukaPoints = mukaStep(
+        mukaPoints,
+        { pos: res.framePos, facing: body.facing, pose: res.pose, rotation: 0 },
+        res.mukaMode,
+        elapsedSec,
+        dt,
+        c.bounds
+      );
+      if (Math.abs(mukaPoints[0].x - prevHeadX) > 0.25) {
+        mukaFacing = mukaPoints[0].x > prevHeadX ? 1 : -1;
+      }
+      if (res.done) {
+        intro = null;
+        active = null;
+        lastEvalAt = -Infinity;
+      }
+      const anchorX = Math.max(66, Math.min(c.bounds.w - 66, res.framePos.x));
+      return {
+        pos: { ...res.framePos },
+        facing: body.facing,
+        pose: res.pose,
+        poseT,
+        expr: res.expr,
+        prop: null,
+        rotation: 0,
+        bubbleAnchor: { x: anchorX, y: Math.max(80, res.framePos.y - ACTOR_BOX.height) },
+        muka: {
+          points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
+          mode: res.mukaMode,
+          facing: mukaFacing,
+        },
+        behavior: 'intro',
+        introPhase: res.phase,
       };
     }
 
@@ -275,6 +331,7 @@ export function createBrain(rng: () => number): BrainHandle {
       prevMode = 'air';
     },
     setHeld(p: Vec) {
+      intro = null;
       if (!body) {
         body = { pos: { ...p }, vel: { x: 0, y: 0 }, mode: 'held', surfaceId: null, facing: -1 };
       } else {
@@ -288,10 +345,19 @@ export function createBrain(rng: () => number): BrainHandle {
     },
     forceBehavior(id: string | null) {
       forcedId = id;
+      if (id) intro = null;
       lastEvalAt = -Infinity;
     },
     getBehaviorIds() {
       return behaviors.map((b) => b.id);
+    },
+    startIntro(opts?: IntroOptions) {
+      intro = createIntroSequence(opts);
+      active = null;
+      lastEvalAt = -Infinity;
+    },
+    isIntroActive() {
+      return intro !== null;
     },
   };
 }
