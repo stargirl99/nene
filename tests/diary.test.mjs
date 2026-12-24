@@ -11,6 +11,7 @@ import {
   topFiles,
   recordDiaryEvent,
   getDiaryEntry,
+  loadDiaryDay,
 } from '../server/diary.mjs';
 
 test('foldDiary counts edits, commands, errors, tasks, streak, and top-5 files', () => {
@@ -176,5 +177,52 @@ test('foldDiary skips USER_CANCELED stop and counts reason ERROR as error', () =
   assert.equal(day.errors, 1, 'reason ERROR must count as an error');
   assert.equal(day.tasks, 0);
   assert.equal(day.currentStreak, 0);
+});
+
+test('rollover writes both md and json archives and loadDiaryDay reads json', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-diary-json-'));
+  try {
+    const tDay1 = Date.UTC(2026, 11, 24, 18, 0, 0);
+    const tDay2 = Date.UTC(2026, 11, 25, 9, 0, 0);
+    const fakeLocalDate = (ts) => (ts < Date.UTC(2026, 11, 25, 0, 0, 0) ? '2026-12-24' : '2026-12-25');
+
+    recordDiaryEvent(
+      tmpDir,
+      { v: 1, ts: tDay1, kind: 'tool_pre', conv: 'c1', tool: 'edit_file', args: { Path: 'overlay/shimeji.ts' } },
+      fakeLocalDate
+    );
+    recordDiaryEvent(
+      tmpDir,
+      { v: 1, ts: tDay1 + 1000, kind: 'stop', conv: 'c1', reason: 'done' },
+      fakeLocalDate
+    );
+    recordDiaryEvent(
+      tmpDir,
+      { v: 1, ts: tDay2, kind: 'tool_pre', conv: 'c1', tool: 'run_command', args: { CommandLine: 'npm test' } },
+      fakeLocalDate
+    );
+
+    const mdPath = path.join(tmpDir, 'diary', '2026-12-24.md');
+    const jsonPath = path.join(tmpDir, 'diary', '2026-12-24.json');
+    assert.ok(fs.existsSync(mdPath), 'md archive should exist');
+    assert.ok(fs.existsSync(jsonPath), 'json archive should exist');
+
+    const archived = loadDiaryDay(tmpDir, '2026-12-24', fakeLocalDate, tDay2);
+    assert.ok(archived);
+    assert.equal(archived.date, '2026-12-24');
+    assert.equal(archived.edits, 1);
+    assert.equal(archived.tasks, 1);
+    assert.equal(archived.files['overlay/shimeji.ts'], 1);
+
+    const today = loadDiaryDay(tmpDir, '2026-12-25', fakeLocalDate, tDay2);
+    assert.ok(today);
+    assert.equal(today.date, '2026-12-25');
+    assert.equal(today.commands, 1);
+
+    assert.equal(loadDiaryDay(tmpDir, '2026-12-20', fakeLocalDate, tDay2), null);
+    assert.equal(loadDiaryDay(tmpDir, 'not-a-date', fakeLocalDate, tDay2), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 

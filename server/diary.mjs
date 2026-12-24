@@ -214,14 +214,17 @@ function writeFileAtomic(filePath, content) {
   fs.renameSync(tmp, filePath);
 }
 
-export function loadTodayDiary(dataDir, localDate = defaultLocalDate, now = Date.now()) {
-  const today = localDate(now);
-  if (!dataDir) return createEmptyDiaryDay(today);
-  const todayPath = path.join(dataDir, DIARY_DIR, TODAY_FILE);
+function readDiaryDayFile(filePath, expectedDate) {
   try {
-    const raw = fs.readFileSync(todayPath, 'utf8');
+    const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.date === 'string' && DATE_RE.test(parsed.date)) {
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.date === 'string' &&
+      DATE_RE.test(parsed.date) &&
+      (!expectedDate || parsed.date === expectedDate)
+    ) {
       return {
         ...createEmptyDiaryDay(parsed.date),
         ...parsed,
@@ -229,9 +232,28 @@ export function loadTodayDiary(dataDir, localDate = defaultLocalDate, now = Date
       };
     }
   } catch {
-    // missing or invalid today.json
+    // missing or invalid diary json
   }
-  return createEmptyDiaryDay(today);
+  return null;
+}
+
+export function loadDiaryDay(dataDir, date, _localDate = defaultLocalDate, _now = Date.now()) {
+  if (!dataDir || typeof date !== 'string') return null;
+  const target = date.trim();
+  if (!DATE_RE.test(target)) return null;
+
+  const diaryDir = path.join(dataDir, DIARY_DIR);
+  const fromToday = readDiaryDayFile(path.join(diaryDir, TODAY_FILE), target);
+  if (fromToday) return fromToday;
+
+  return readDiaryDayFile(path.join(diaryDir, `${target}.json`), target);
+}
+
+export function loadTodayDiary(dataDir, localDate = defaultLocalDate, now = Date.now()) {
+  const today = localDate(now);
+  if (!dataDir) return createEmptyDiaryDay(today);
+  const todayPath = path.join(dataDir, DIARY_DIR, TODAY_FILE);
+  return readDiaryDayFile(todayPath) || createEmptyDiaryDay(today);
 }
 
 export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate) {
@@ -258,8 +280,14 @@ export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate) {
   }
   if (current && evDate > current.date) {
     const archivePath = path.join(diaryDir, `${current.date}.md`);
+    const archiveJsonPath = path.join(diaryDir, `${current.date}.json`);
     try {
       writeFileAtomic(archivePath, renderDiary(current));
+    } catch {
+      // fail open if disk is busy
+    }
+    try {
+      writeFileAtomic(archiveJsonPath, JSON.stringify(current, null, 2));
     } catch {
       // fail open if disk is busy
     }
@@ -284,7 +312,7 @@ export function listDiaryDates(dataDir, localDate = defaultLocalDate, now = Date
     const diaryDir = path.join(dataDir, DIARY_DIR);
     try {
       for (const entry of fs.readdirSync(diaryDir)) {
-        const m = /^(\d{4}-\d{2}-\d{2})\.md$/.exec(entry);
+        const m = /^(\d{4}-\d{2}-\d{2})\.(?:md|json)$/.exec(entry);
         if (m) dates.add(m[1]);
       }
     } catch {
