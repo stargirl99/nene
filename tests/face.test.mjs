@@ -52,3 +52,19 @@ test('createMukaFaceDecal caches expressions without churn', () => {
   decal.dispose();
 });
 
+test('yawn expression formats cache key and caches in createFaceDecal', () => {
+  assert.equal(faceCacheKey('yawn', 0), 'yawn:0');
+  let created = 0;
+  const decal = createFaceDecal({
+    createTexture: () => {
+      created++;
+      return new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    },
+  });
+  decal.set('yawn', 0);
+  decal.set('yawn', 0);
+  assert.equal(created, 2); // default:0 + yawn:0
+  assert.equal(decal.cacheSize(), 2);
+  decal.dispose();
+});
+

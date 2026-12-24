@@ -12,6 +12,8 @@ import {
   type Vec,
 } from './types.ts';
 
+export const FLEE_HOVER_MS = 3500;
+
 export function poseForState(state: MascotState): { pose: PoseId; prop: PropId } {
   switch (state) {
     case 'thinking':
@@ -423,13 +425,13 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
-  // 5. flee-cursor (run 220px away after 2s hover, staying clear of chat input and never waking from sleep)
+  // 5. flee-cursor (run 220px away after hover threshold, staying clear of chat input and never waking from sleep)
   let fleeTargetX = 0;
   let fleeT = 0;
   const fleeCursor: Behavior = {
     id: 'flee-cursor',
     cooldownMs: 5000,
-    score: (c) => (c.hoverMs > 2000 && c.cursor && c.snap.state !== 'sleeping' ? 800 : 0),
+    score: (c) => (c.hoverMs > FLEE_HOVER_MS && c.cursor && c.snap.state !== 'sleeping' ? 800 : 0),
     start(c) {
       fleeT = 0;
       const floor = getFloor(c.surfaces);
@@ -462,6 +464,7 @@ export function createBehaviors(): Behavior[] {
 
   // 6. nap (scores above avoid-input and steps clear of chatInput once before curling up)
   let napTargetX = 0;
+  let stretchUntil = 0;
   const nap: Behavior = {
     id: 'nap',
     cooldownMs: 2000,
@@ -469,6 +472,7 @@ export function createBehaviors(): Behavior[] {
     start(c) {
       const near = nearestSurface(c.body.pos, c.surfaces, ['floor', 'ledge']);
       napTargetX = findClearFloorX(c, near.point.x);
+      stretchUntil = c.now + 1600;
     },
     tick(c) {
       if (c.snap.state !== 'sleeping') {
@@ -479,6 +483,9 @@ export function createBehaviors(): Behavior[] {
       }
       if (c.body.mode === 'air') {
         return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+      }
+      if (c.now < stretchUntil) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stretch', prop: null, expr: 'yawn', done: false };
       }
       if (Math.abs(napTargetX - c.body.pos.x) > 12) {
         return {

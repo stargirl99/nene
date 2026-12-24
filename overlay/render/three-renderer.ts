@@ -54,6 +54,7 @@ export class ThreeRenderer implements Renderer {
   private viewH = 800;
   private visible = true;
   private cursor: Vec | null = null;
+  private lookTarget: Vec | null = null;
   private outfit: RendererOutfit | null = null;
 
   private elapsed = 0;
@@ -169,6 +170,10 @@ export class ThreeRenderer implements Renderer {
 
   public setCursor(p: Vec | null): void {
     this.cursor = p;
+  }
+
+  public setLookTarget(p: Vec | null): void {
+    this.lookTarget = p;
   }
 
   public setVisible(visible: boolean): void {
@@ -325,7 +330,7 @@ export class ThreeRenderer implements Renderer {
         : 0;
     this.prevMukaHead = { x: headPt.x, y: headPt.y };
 
-    this.animator.apply(frame, snap, renderDt, this.cursor);
+    this.animator.apply(frame, snap, renderDt, this.lookTarget ?? this.cursor);
 
     const mukaExpr: MukaFaceExpr =
       snap.state === 'celebrating' || frame.muka.mode === 'scurry'

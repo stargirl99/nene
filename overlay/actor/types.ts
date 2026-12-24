@@ -55,9 +55,11 @@ export type PoseId =
   | 'inspect'
   | 'terminal'
   | 'sip'
-  | 'knock';
+  | 'knock'
+  | 'stretch'
+  | 'lean';
 
-export type ExprId = 'default' | 'blink' | 'happy' | 'error' | 'sleep' | 'focused' | 'surprised';
+export type ExprId = 'default' | 'blink' | 'happy' | 'error' | 'sleep' | 'focused' | 'surprised' | 'yawn';
 
 export type PropId = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier' | 'blanket' | null;
 

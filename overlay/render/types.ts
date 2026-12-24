@@ -18,6 +18,7 @@ export interface Renderer {
   setOpacity?(alpha: number): void;
   triggerSquish?(amount: number): void;
   setCursor?(p: Vec | null): void;
+  setLookTarget?(p: Vec | null): void;
   setVisible?(visible: boolean): void;
   setOutfit?(outfit: RendererOutfit | null): void;
   setScoreboard?(text: string | null): void;

@@ -27,6 +27,8 @@ const ALL_POSES = [
   'terminal',
   'sip',
   'knock',
+  'stretch',
+  'lean',
 ];
 
 test('every PoseId has an entry in POSES', () => {

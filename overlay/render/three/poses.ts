@@ -435,4 +435,27 @@ export const POSES: Record<PoseId, PoseDef> = {
       forearmR: [-36 + Math.sin(p) * 18, 0, 0],
     }),
   },
+
+  stretch: {
+    base: {
+      upperArmL: [-170, 0, -18],
+      upperArmR: [-170, 0, 18],
+      forearmL: [-8, 0, 0],
+      forearmR: [-8, 0, 0],
+      chest: [-8, 0, 0],
+      head: [-12, 0, 0],
+    },
+    hipsY: 2,
+    expr: 'yawn',
+  },
+
+  lean: {
+    base: {
+      chest: [10, 0, 0],
+      head: [6, 0, 8],
+      upperArmR: [-70, 0, 10],
+      forearmR: [-30, 0, 0],
+      upperArmL: [-8, 0, -10],
+    },
+  },
 };
