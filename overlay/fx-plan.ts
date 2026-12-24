@@ -34,9 +34,21 @@ export interface FxCtx {
   rng: () => number;
 }
 
+export type CompanionReaction = {
+  kind: 'comeback' | 'big-diff' | 'late-push' | 'loop' | 'big-turn' | 'army' | 'mood';
+  intensity: 0 | 1 | 2 | 3;
+  text: string;
+  streamText: string;
+  pose: PoseId | null;
+  expr: ExprId | null;
+  mukaOverride: { wrench?: boolean; scoreboard?: string | null } | null;
+  ms: number;
+};
+
 const SALTY_GAP_MS = 20_000;
 const PERCH_GAP_MS = 30_000;
 const COMBO_GAP_MS = 30_000;
+const REACTION_BUBBLE_GAP_MS = 8_000;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -125,6 +137,52 @@ export function planPetComboFx(ctx: FxCtx): { plan: FxPlan; gates: FxGates } {
     gates.lastComboAt = ctx.now;
     plan.bubble = { text: pickLine(COMBO_LINES, ctx.rng), ms: 2400 };
   }
+  const finalPlan = applyQuiet(plan, ctx);
+  if (finalPlan.bubble) {
+    gates.lastBubbleAt = ctx.now;
+  }
+  return { plan: finalPlan, gates };
+}
+
+export function planReactionFx(
+  r: CompanionReaction,
+  ctx: FxCtx
+): { plan: FxPlan; gates: FxGates } {
+  const gates: FxGates = { ...ctx.gates };
+  const plan: FxPlan = {};
+
+  if (r.pose || r.expr) {
+    plan.oneShot = { pose: r.pose, expr: r.expr, ms: r.ms };
+  }
+  if (r.mukaOverride) {
+    plan.mukaOverride = { ...r.mukaOverride, ms: r.ms };
+  }
+
+  const canBubble = r.intensity === 3 || ctx.now - gates.lastBubbleAt >= REACTION_BUBBLE_GAP_MS;
+  const text = ctx.streamMode ? r.streamText : r.text;
+
+  if (r.intensity === 3) {
+    plan.bursts = [
+      { kind: 'confetti', count: 22, dy: -90 },
+      { kind: 'spark', count: 10, dy: -80 },
+    ];
+    plan.squish = 0.2;
+    if (text && canBubble) {
+      plan.bubble = { text, ms: r.ms };
+      plan.speak = { text, who: 'nene' };
+    }
+  } else if (r.intensity === 2) {
+    plan.bursts = [{ kind: 'spark', count: 8, dy: -80 }];
+    if (text && canBubble) {
+      plan.bubble = { text, ms: r.ms };
+      plan.speak = { text, who: 'nene' };
+    }
+  } else if (r.intensity === 1) {
+    if (text && canBubble) {
+      plan.bubble = { text, ms: r.ms };
+    }
+  }
+
   const finalPlan = applyQuiet(plan, ctx);
   if (finalPlan.bubble) {
     gates.lastBubbleAt = ctx.now;

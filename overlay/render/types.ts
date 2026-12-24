@@ -22,5 +22,6 @@ export interface Renderer {
   setVisible?(visible: boolean): void;
   setOutfit?(outfit: RendererOutfit | null): void;
   setScoreboard?(text: string | null): void;
+  setMukaOverride?(o: { wrench?: boolean; scoreboard?: string | null } | null): void;
   setBabies?(babies: BabyActor[], overflow: number): void;
 }

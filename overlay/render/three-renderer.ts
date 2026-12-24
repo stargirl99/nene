@@ -47,6 +47,7 @@ export class ThreeRenderer implements Renderer {
   private babies: BabyActor[] = [];
   private babyOverflow = 0;
   private scoreboardText: string | null = null;
+  private mukaOverride: { wrench?: boolean; scoreboard?: string | null } | null = null;
 
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
@@ -190,6 +191,10 @@ export class ThreeRenderer implements Renderer {
 
   public setScoreboard(text: string | null): void {
     this.scoreboardText = text || null;
+  }
+
+  public setMukaOverride(o: { wrench?: boolean; scoreboard?: string | null } | null): void {
+    this.mukaOverride = o;
   }
 
   public setBabies(babies: BabyActor[], overflow: number): void {
@@ -349,8 +354,8 @@ export class ThreeRenderer implements Renderer {
       { speed: mukaSpeed, t: this.elapsed },
       mukaExpr,
       {
-        wrench: snap.state === 'running',
-        scoreboard: this.scoreboardText,
+        wrench: snap.state === 'running' || Boolean(this.mukaOverride?.wrench),
+        scoreboard: this.scoreboardText ?? this.mukaOverride?.scoreboard ?? null,
         bowtie: this.outfit?.muka === 'muka-bowtie' || this.outfit?.muka === 'bowtie',
       }
     );

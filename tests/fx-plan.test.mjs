@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planActorEventFx, planPetComboFx, quiet } from '../overlay/fx-plan.ts';
+import { planActorEventFx, planPetComboFx, planReactionFx, quiet } from '../overlay/fx-plan.ts';
 
 function makeCtx(overrides = {}) {
   return {
@@ -108,4 +108,109 @@ test('pet combo gate is 30s and cling/muka-nudge produce oneShots', () => {
 
   assert.deepEqual(planActorEventFx({ kind: 'cling' }, makeCtx()).plan.oneShot, { pose: null, expr: 'surprised', ms: 700 });
   assert.deepEqual(planActorEventFx({ kind: 'muka-nudge' }, makeCtx()).plan.oneShot, { pose: null, expr: 'blink', ms: 700 });
+});
+
+test('planReactionFx intensity mapping and quiet stripping', () => {
+  // Intensity 3: confetti + spark + squish + bubble + speak + oneShot
+  const r3 = planReactionFx(
+    {
+      kind: 'comeback',
+      intensity: 3,
+      text: 'finally green. that was a fight.',
+      streamText: 'tests green!',
+      pose: 'cheer',
+      expr: 'happy',
+      mukaOverride: null,
+      ms: 3200,
+    },
+    makeCtx({ now: 50_000 })
+  );
+  assert.deepEqual(r3.plan.oneShot, { pose: 'cheer', expr: 'happy', ms: 3200 });
+  assert.deepEqual(r3.plan.bursts, [
+    { kind: 'confetti', count: 22, dy: -90 },
+    { kind: 'spark', count: 10, dy: -80 },
+  ]);
+  assert.equal(r3.plan.squish, 0.2);
+  assert.deepEqual(r3.plan.bubble, { text: 'finally green. that was a fight.', ms: 3200 });
+  assert.deepEqual(r3.plan.speak, { text: 'finally green. that was a fight.', who: 'nene' });
+  assert.equal(r3.gates.lastBubbleAt, 50_000);
+
+  // Intensity 2: spark + bubble + speak + oneShot (no squish)
+  const r2 = planReactionFx(
+    {
+      kind: 'loop',
+      intensity: 2,
+      text: 'stubborn bug...',
+      streamText: 'stubborn bug...',
+      pose: 'think',
+      expr: 'focused',
+      mukaOverride: null,
+      ms: 2600,
+    },
+    makeCtx({ now: 60_000 })
+  );
+  assert.deepEqual(r2.plan.bursts, [{ kind: 'spark', count: 8, dy: -80 }]);
+  assert.equal(r2.plan.squish, undefined);
+  assert.deepEqual(r2.plan.bubble, { text: 'stubborn bug...', ms: 2600 });
+  assert.deepEqual(r2.plan.speak, { text: 'stubborn bug...', who: 'nene' });
+
+  // Intensity 1: bubble + oneShot only (no bursts, no speak)
+  const r1 = planReactionFx(
+    {
+      kind: 'late-push',
+      intensity: 1,
+      text: 'pushing at 2am. bold.',
+      streamText: 'pushing at 2am. bold.',
+      pose: 'sip',
+      expr: 'blink',
+      mukaOverride: null,
+      ms: 2600,
+    },
+    makeCtx({ now: 70_000 })
+  );
+  assert.equal(r1.plan.bursts, undefined);
+  assert.equal(r1.plan.speak, undefined);
+  assert.deepEqual(r1.plan.bubble, { text: 'pushing at 2am. bold.', ms: 2600 });
+  assert.deepEqual(r1.plan.oneShot, { pose: 'sip', expr: 'blink', ms: 2600 });
+
+  // Intensity 0: pose / mukaOverride only
+  const r0 = planReactionFx(
+    {
+      kind: 'mood',
+      intensity: 0,
+      text: '',
+      streamText: '',
+      pose: null,
+      expr: null,
+      mukaOverride: { wrench: true },
+      ms: 6000,
+    },
+    makeCtx({ now: 80_000 })
+  );
+  assert.equal(r0.plan.bubble, undefined);
+  assert.equal(r0.plan.bursts, undefined);
+  assert.equal(r0.plan.speak, undefined);
+  assert.deepEqual(r0.plan.mukaOverride, { wrench: true, ms: 6000 });
+
+  // Quiet mode strips bubble and speak but preserves pose and bursts
+  const q3 = planReactionFx(
+    {
+      kind: 'big-turn',
+      intensity: 3,
+      text: 'big one. clean, too.',
+      streamText: 'big one. clean, too.',
+      pose: 'cheer',
+      expr: 'happy',
+      mukaOverride: null,
+      ms: 3200,
+    },
+    makeCtx({ now: 90_000, focusMode: true })
+  );
+  assert.equal(q3.plan.bubble, undefined);
+  assert.equal(q3.plan.speak, undefined);
+  assert.deepEqual(q3.plan.oneShot, { pose: 'cheer', expr: 'happy', ms: 3200 });
+  assert.deepEqual(q3.plan.bursts, [
+    { kind: 'confetti', count: 22, dy: -90 },
+    { kind: 'spark', count: 10, dy: -80 },
+  ]);
 });

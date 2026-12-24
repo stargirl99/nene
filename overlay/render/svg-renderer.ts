@@ -60,6 +60,7 @@ export class SvgRenderer implements Renderer {
 
   private outfit: RendererOutfit | null = null;
   private scoreboardText: string | null = null;
+  private mukaOverride: { wrench?: boolean; scoreboard?: string | null } | null = null;
   private babies: BabyActor[] = [];
   private babyOverflow = 0;
 
@@ -469,6 +470,10 @@ export class SvgRenderer implements Renderer {
     this.scoreboardText = text || null;
   }
 
+  public setMukaOverride(o: { wrench?: boolean; scoreboard?: string | null } | null): void {
+    this.mukaOverride = o;
+  }
+
   public setBabies(babies: BabyActor[], overflow: number): void {
     this.babies = Array.isArray(babies) ? babies.slice(0, 6) : [];
     this.babyOverflow = Math.max(0, Math.floor(overflow || 0));
@@ -854,10 +859,14 @@ export class SvgRenderer implements Renderer {
     this.mfHappy.setAttribute('visibility', expr === 'happy' ? 'visible' : 'hidden');
     this.mfDizzy.setAttribute('visibility', expr === 'dizzy' ? 'visible' : 'hidden');
     this.mfSleep.setAttribute('visibility', expr === 'sleep' ? 'visible' : 'hidden');
-    this.mukaWrench.setAttribute('visibility', snap.state === 'running' ? 'visible' : 'hidden');
-    if (this.scoreboardText) {
+    this.mukaWrench.setAttribute(
+      'visibility',
+      snap.state === 'running' || Boolean(this.mukaOverride?.wrench) ? 'visible' : 'hidden'
+    );
+    const score = this.scoreboardText ?? this.mukaOverride?.scoreboard ?? null;
+    if (score) {
       this.mukaScoreGroup.setAttribute('visibility', 'visible');
-      this.mukaScoreText.textContent = this.scoreboardText;
+      this.mukaScoreText.textContent = score;
     } else {
       this.mukaScoreGroup.setAttribute('visibility', 'hidden');
     }
