@@ -10,10 +10,15 @@ export class Spring {
   }
 
   public step(target: number, dt: number): number {
-    const safeDt = Math.min(0.05, Math.max(0, dt));
-    const acc = (target - this.value) * this.k - this.vel * this.d;
-    this.vel += acc * safeDt;
-    this.value += this.vel * safeDt;
+    let remaining = Math.min(0.1, Math.max(0, dt));
+    const maxStep = 1 / 60;
+    while (remaining > 1e-6) {
+      const h = Math.min(maxStep, remaining);
+      const acc = (target - this.value) * this.k - this.vel * this.d;
+      this.vel += acc * h;
+      this.value += this.vel * h;
+      remaining -= h;
+    }
     return this.value;
   }
 

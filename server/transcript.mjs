@@ -68,9 +68,12 @@ export function distillReasoning(rawText, maxLen = 220) {
   return out;
 }
 
-export function extractLatestReasoningFromTranscript(transcriptPath) {
+export function extractLatestReasoningFromTranscript(transcriptPath, sinceMs = 0) {
   const lines = readTailLines(transcriptPath, 32 * 1024);
   if (!lines.length) return '';
+
+  // Transcript created_at has whole-second precision; floor sinceMs so same-second responses pass.
+  const floorMs = typeof sinceMs === 'number' && sinceMs > 0 ? Math.floor(sinceMs / 1000) * 1000 : 0;
 
   let fallbackSummary = '';
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -83,7 +86,17 @@ export function extractLatestReasoningFromTranscript(transcriptPath) {
       continue;
     }
 
+    // Never cross a USER_INPUT boundary into a previous turn's reasoning.
+    if (rec.type === 'USER_INPUT') {
+      break;
+    }
+
     if (rec.type === 'PLANNER_RESPONSE') {
+      if (floorMs > 0) {
+        if (typeof rec.created_at !== 'string') continue;
+        const recMs = Date.parse(rec.created_at);
+        if (Number.isNaN(recMs) || recMs < floorMs) break;
+      }
       if (typeof rec.thinking === 'string' && rec.thinking.trim()) {
         return distillReasoning(redact(rec.thinking).text, 220);
       }
@@ -108,7 +121,9 @@ export function findToolOutput(transcriptPath, sinceIso) {
   const lines = readTailLines(transcriptPath, TAIL_BYTES);
   if (!lines.length) return null;
 
-  const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  // Transcript created_at has 1s precision; floor sinceMs so same-second command outputs match.
+  const rawSinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  const sinceMs = !Number.isNaN(rawSinceMs) && rawSinceMs > 0 ? Math.floor(rawSinceMs / 1000) * 1000 : rawSinceMs;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i].trim();

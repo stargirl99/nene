@@ -438,6 +438,7 @@ export function reduce(state, ev) {
   // Decide whether this event owns liveState (root conversation focus rule).
   let ownsLive = true;
   let isChildConv = false;
+  let switchedConv = false;
   if (conv) {
     if (!next.activeConv) {
       next.activeConv = conv;
@@ -455,10 +456,16 @@ export function reduce(state, ev) {
         }
         ownsLive = false;
         isChildConv = true;
-      } else if (ts - (next.activeConvUpdatedAt || 0) >= CONV_IDLE_SWITCH_MS) {
-        next.activeConv = conv;
       } else {
-        ownsLive = false;
+        const isExplicitNewTurn =
+          ev.kind === 'session' || (ev.kind === 'invoke' && Number(ev.inv || 0) === 0);
+        const activeIdle = !ACTIVE_TASK_STATES.has(next.liveState);
+        if (isExplicitNewTurn || activeIdle || ts - (next.activeConvUpdatedAt || 0) >= CONV_IDLE_SWITCH_MS) {
+          next.activeConv = conv;
+          switchedConv = true;
+        } else {
+          ownsLive = false;
+        }
       }
     }
   }
@@ -487,6 +494,11 @@ export function reduce(state, ev) {
   }
 
   if (ownsLive) {
+    if (switchedConv) {
+      next.turnDots = [];
+      next.pendingRunCmdAt = 0;
+      next.turnStartedAt = 0;
+    }
     next.activeConvUpdatedAt = ts;
     if (ev.transcript) next.transcriptPath = ev.transcript;
     if (ev.prompt) next.lastUserInput = ev.prompt;
@@ -506,6 +518,7 @@ export function reduce(state, ev) {
     nextReasoning = '';
     if (ownsLive) {
       next.turnDots = [];
+      next.turnStartedAt = 0;
       next.pendingRunCmdAt = 0;
     }
     logEvent = 'SessionStart';
@@ -517,6 +530,9 @@ export function reduce(state, ev) {
       next.pendingRunCmdAt = 0;
       if (inv === 0) {
         next.turnDots = [];
+        next.turnStartedAt = ts;
+      } else if (!next.turnStartedAt) {
+        next.turnStartedAt = ts;
       }
     }
     if (inv === 0) {

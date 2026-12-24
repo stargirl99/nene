@@ -46,9 +46,11 @@ import { createVoice, type VoiceHandle } from './voice.ts';
 import { toggleEquip } from './wardrobe.mjs';
 import { activeMinutesFrom, wellbeing } from './wellbeing.mjs';
 import {
+  clearWorkCards,
   hasVisibleWorkCards,
   mountWorkStack,
   pushWorkCard,
+  settleWorkCards,
   setWorkStackStreamSafe,
   updateWorkCardOutput,
 } from './work-card.ts';
@@ -96,7 +98,7 @@ interface OverlayApi {
   ackExit: () => void;
   setFollowFocus: (onlyWhenFocused: boolean) => void;
   setCalibrating?: (active: boolean) => void;
-  setMenuFocus?: (open: boolean) => void;
+  setMenuFocus?: (open: boolean, restoreFocus?: boolean) => void;
   markBabyHome?: (childId: string) => void;
   getTurn?: () => Promise<TimelineStep[]>;
   quit: () => void;
@@ -238,6 +240,7 @@ let lastKnockSoundAt = 0;
 
 let scoreboardText: string | null = null;
 let scoreboardUntil = 0;
+let lastTurnStartedAt = 0;
 let oneShotPose: PoseId | null = null;
 let oneShotExpr: ExprId | null = null;
 let oneShotUntil = 0;
@@ -1065,7 +1068,7 @@ function tick(now: number) {
 
 // Pointer & click-through handling
 document.addEventListener('mousemove', (e) => {
-  if (calibration.isActive()) {
+  if (calibration.isActive() || !ctxMenu.hidden) {
     setClickThrough(false);
     return;
   }
@@ -1103,13 +1106,15 @@ document.addEventListener('mouseleave', () => {
 
 window.addEventListener('blur', () => {
   if (calibration.isActive()) return;
+  closeMenu(false);
   cancelActivePointer();
 });
 
 document.addEventListener('mousedown', (e) => {
   if (calibration.isActive()) return;
   if (!ctxMenu.hidden && !(e.target as HTMLElement)?.closest('#ctx-menu')) {
-    closeMenu();
+    closeMenu(true);
+    return;
   }
   if (e.button !== 0) return;
   if ((e.target as HTMLElement)?.closest('#ctx-menu, #thought-bubble, #work-stack, .timeline-panel')) return;
@@ -1564,11 +1569,11 @@ function openMenu(x: number, y: number) {
   setClickThrough(false);
 }
 
-function closeMenu() {
+function closeMenu(restoreFocus = true) {
   if (!ctxMenu.hidden) {
     ctxMenu.hidden = true;
     if (!isStreamMode) {
-      window.mukaOverlay?.setMenuFocus?.(false);
+      window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
     }
     setClickThrough(true);
   }
@@ -1650,11 +1655,20 @@ function applySnapshot(next: PetSnapshot) {
   const prevState = snap.state;
   const prevLocked = snap.lockedIn;
   snap = next;
+  if (typeof next.turnStartedAt === 'number' && next.turnStartedAt > lastTurnStartedAt) {
+    if (lastTurnStartedAt > 0) {
+      clearWorkCards(false);
+    }
+    lastTurnStartedAt = next.turnStartedAt;
+  }
   if (next.state !== 'sleeping' && (next.lockedIn || next.state !== 'idle')) {
     recordActivitySample(Date.now());
   }
   if (prevLocked && !next.lockedIn) {
     lastStopAt = Date.now();
+    settleWorkCards(1800);
+  } else if (!next.lockedIn && (next.state === 'idle' || next.state === 'sleeping')) {
+    clearWorkCards(false);
   }
   syncBabiesFromSnapshot(next);
   syncBrainForce();
@@ -1729,7 +1743,9 @@ window.mukaOverlay?.onWork((item) => {
   if (!focusMode) pushWorkCard(item);
 });
 window.mukaOverlay?.onWorkUpdate((upd) => {
-  if (!focusMode) updateWorkCardOutput(upd.id, upd);
+  if (!focusMode && (snap.lockedIn || hasVisibleWorkCards())) {
+    updateWorkCardOutput(upd.id, upd);
+  }
 });
 window.mukaOverlay?.onGitEvent?.((ev) => {
   if (!ev) return;
@@ -1849,7 +1865,7 @@ window.mukaOverlay?.getPrefs().then((p) => {
   if (p) applyPrefs(p, true);
 });
 window.mukaOverlay?.onExit(() => {
-  closeMenu();
+  closeMenu(false);
   calibration.cancel();
   cancelActivePointer();
   cancelExitTimer();
@@ -1866,7 +1882,9 @@ window.mukaOverlay?.onEnter(() => {
   cancelExitTimer();
   exiting = false;
   renderer.setOpacity?.(1);
-  brain.summon(clampPosToWindow({ x: boundsW - 96, y: floorY() - 28 }));
+  if (!snap.lockedIn) {
+    clearWorkCards(true);
+  }
 });
 window.mukaOverlay?.onSummon((pt) => {
   if (!pt) return;
@@ -1899,9 +1917,12 @@ window.mukaOverlay?.onVisibility((visible) => {
   renderer.setVisible?.(visible);
   if (visible) {
     if (firstVisibleAt === 0) firstVisibleAt = Date.now();
+    if (!snap.lockedIn) clearWorkCards(true);
     renderer.setOpacity?.(1);
     scheduleTick();
   } else {
+    if (!snap.lockedIn) clearWorkCards(true);
+    closeMenu(false);
     calibration.cancel();
     cancelActivePointer();
     cancelExitTimer();

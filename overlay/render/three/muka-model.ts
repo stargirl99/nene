@@ -103,10 +103,14 @@ export function buildMuka(scale = 1): MukaRig {
 
   // Antennae (rebuilt at most once every 2 frames from spring values)
   const antMat = toon(PALETTE.mukaLegs);
-  const antL = new THREE.Mesh(new THREE.TubeGeometry(makeAntennaCurve(-1, 0, scale), 8, 1.0 * scale, 6, false), antMat);
-  const antR = new THREE.Mesh(new THREE.TubeGeometry(makeAntennaCurve(1, 0, scale), 8, 1.0 * scale, 6, false), antMat);
+  const initCurveL = makeAntennaCurve(-1, 0, scale);
+  const initCurveR = makeAntennaCurve(1, 0, scale);
+  const antL = new THREE.Mesh(new THREE.TubeGeometry(initCurveL, 8, 1.0 * scale, 6, false), antMat);
+  const antR = new THREE.Mesh(new THREE.TubeGeometry(initCurveR, 8, 1.0 * scale, 6, false), antMat);
   const tipL = new THREE.Mesh(track(new THREE.SphereGeometry(1.9 * scale, 8, 8)), toon(PALETTE.amber));
   const tipR = new THREE.Mesh(track(new THREE.SphereGeometry(1.9 * scale, 8, 8)), toon(PALETTE.amber));
+  tipL.position.copy(initCurveL.getPoint(1));
+  tipR.position.copy(initCurveR.getPoint(1));
   headGroup.add(antL, antR, tipL, tipR);
 
   // Wrench prop
@@ -195,6 +199,8 @@ export function buildMuka(scale = 1): MukaRig {
   const dummy = new THREE.Object3D();
   let frameCounter = 0;
   let lastT = 0;
+  let legPhase = 0;
+  let smoothAmp = 6;
   let validPoints = false;
 
   return {
@@ -205,7 +211,7 @@ export function buildMuka(scale = 1): MukaRig {
     update(points, gait, expr, extras) {
       if (!points || points.length < 7) return;
       validPoints = true;
-      const dt = Math.min(0.05, Math.max(0.001, gait.t - lastT || 1 / 60));
+      const dt = Math.min(0.1, Math.max(0.001, gait.t - lastT || 1 / 60));
       lastT = gait.t;
       frameCounter++;
 
@@ -247,9 +253,12 @@ export function buildMuka(scale = 1): MukaRig {
         tipR.position.copy(endR);
       }
 
-      const moving = gait.speed > 12;
-      const legHz = moving ? 14 : 4;
-      const ampDeg = moving ? 22 : 6;
+      // Integrate leg phase smoothly by speed so legs never teleport when starting or stopping.
+      const speedNorm = Math.max(0, Math.min(1, (gait.speed - 4) / 70));
+      const legHz = 3.2 + speedNorm * 11.5;
+      const targetAmp = 5 + speedNorm * 18;
+      smoothAmp += (targetAmp - smoothAmp) * Math.min(1, dt * 10);
+      legPhase += dt * legHz;
 
       // Body segments + instanced legs
       for (let i = 0; i < BODY_COUNT; i++) {
@@ -270,7 +279,7 @@ export function buildMuka(scale = 1): MukaRig {
         for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
           const side = sideIdx === 0 ? 1 : -1;
           const instIdx = i * 2 + sideIdx;
-          const swingDeg = 35 + Math.sin(gait.t * legHz - ptIdx * 0.9 + sideIdx * Math.PI) * ampDeg;
+          const swingDeg = 35 + Math.sin(legPhase - ptIdx * 0.9 + sideIdx * Math.PI) * smoothAmp;
           const legAngle = ang + side * (Math.PI / 2 - swingDeg * DEG2RAD);
 
           const hipX = wCur.x + perpX * side * r * 0.72;

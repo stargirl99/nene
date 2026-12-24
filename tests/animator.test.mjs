@@ -184,3 +184,122 @@ test('animator scales Nene to 1.15x during tap-glass knock pose', () => {
   rig.dispose();
 });
 
+test('walk and run strides bend knees anatomically, peak hips at passing stance, and use 3/4 walk yaw', () => {
+  const rig = buildNene();
+  const animator = createAnimator(rig);
+  const snap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'wandering',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+
+  let minShinL = Infinity;
+  let minShinR = Infinity;
+  let maxShinL = -Infinity;
+  let hipsAtPassing = 0;
+  let hipsAtStride = 0;
+  let maxThighAbs = 0;
+  let minThighAbs = Infinity;
+
+  // Step through 2 full walk cycles at 30fps
+  for (let i = 0; i < 60; i++) {
+    animator.apply(
+      {
+        pos: { x: 200 + i * 2, y: 700 },
+        facing: 1,
+        pose: 'walk',
+        poseT: i / 30,
+        expr: 'default',
+        prop: null,
+        rotation: 0,
+        bubbleAnchor: { x: 200 + i * 2, y: 568 },
+        muka: { points: [], mode: 'follow', facing: 1 },
+        behavior: 'wander',
+      },
+      snap,
+      1 / 30
+    );
+    if (i > 12) {
+      minShinL = Math.min(minShinL, rig.joints.shinL.rotation.x);
+      minShinR = Math.min(minShinR, rig.joints.shinR.rotation.x);
+      maxShinL = Math.max(maxShinL, rig.joints.shinL.rotation.x);
+      const tAbs = Math.abs(rig.joints.thighL.rotation.x);
+      if (tAbs > maxThighAbs) {
+        maxThighAbs = tAbs;
+        hipsAtStride = rig.joints.hips.position.y;
+      }
+      if (tAbs < minThighAbs) {
+        minThighAbs = tAbs;
+        hipsAtPassing = rig.joints.hips.position.y;
+      }
+    }
+  }
+
+  assert.ok(minShinL >= -0.01 && minShinR >= -0.01, `knees must never hyperextend (< 0), got ${minShinL}, ${minShinR}`);
+  assert.ok(maxShinL > 0.4, `walk knee bend should lift shin (> 0.4 rad), got ${maxShinL}`);
+  assert.ok(hipsAtPassing > hipsAtStride + 1.5, `hips should peak at passing stance (${hipsAtPassing}) above full stride (${hipsAtStride})`);
+  assert.ok(rig.root.rotation.y > 0.7, `walk should turn into ~52deg 3/4 yaw (> 0.7 rad), got ${rig.root.rotation.y}`);
+  rig.dispose();
+});
+
+test('mid-blend pose interruption does not pop and stationary climb-hold pauses pedaling', () => {
+  const rig = buildNene();
+  const animator = createAnimator(rig);
+  const snap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'idle',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+  const makeF = (pose, y = 700, poseT = 0) => ({
+    pos: { x: 400, y },
+    facing: 1,
+    pose,
+    poseT,
+    expr: 'default',
+    prop: null,
+    rotation: pose === 'climb' ? -90 : 0,
+    bubbleAnchor: { x: 400, y: y - 132 },
+    muka: { points: [], mode: 'follow', facing: 1 },
+    behavior: 'wander',
+  });
+
+  // Start blending stand -> sit (halfway through blend, switch to cheer)
+  for (let i = 0; i < 4; i++) animator.apply(makeF('sit', 700, i / 60), snap, 1 / 60);
+  const hipsBeforeSwitch = rig.joints.hips.position.y;
+  const armBeforeSwitch = rig.joints.upperArmL.rotation.x;
+  animator.apply(makeF('cheer', 700, 0), snap, 1 / 60);
+  assert.ok(
+    Math.abs(rig.joints.hips.position.y - hipsBeforeSwitch) < 1.5,
+    `hips popped on mid-blend pose switch: ${hipsBeforeSwitch} -> ${rig.joints.hips.position.y}`
+  );
+  assert.ok(
+    Math.abs(rig.joints.upperArmL.rotation.x - armBeforeSwitch) < 0.2,
+    `upperArmL popped on mid-blend pose switch: ${armBeforeSwitch} -> ${rig.joints.upperArmL.rotation.x}`
+  );
+
+  // Climb hold (stationary y): after blend finishes, limbs should rest steadily instead of pedaling
+  for (let i = 0; i < 20; i++) animator.apply(makeF('climb', 400, i / 30), snap, 1 / 30);
+  const holdArmA = rig.joints.upperArmL.rotation.x;
+  for (let i = 0; i < 10; i++) animator.apply(makeF('climb', 400, (20 + i) / 30), snap, 1 / 30);
+  const holdArmB = rig.joints.upperArmL.rotation.x;
+  assert.ok(Math.abs(holdArmB - holdArmA) < 0.01, `stationary climb hold should not pedal: ${holdArmA} vs ${holdArmB}`);
+
+  // Spring stays stable at 12fps (dt = 1/12)
+  const s = new Spring(140, 12);
+  let val = 0;
+  for (let i = 0; i < 18; i++) val = s.step(1, 1 / 12);
+  assert.ok(Math.abs(val - 1) < 0.02, `Spring must settle cleanly at 12fps, got ${val}`);
+
+  rig.dispose();
+});
+

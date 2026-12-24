@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isAwaitingApproval } from './approval.mjs';
+import { readAutoExecutionMode, resolveAwaitingApproval } from './approval.mjs';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
 import {
   ACTIVE_TASK_STATES,
@@ -73,6 +73,7 @@ export function createDefaultState(now = Date.now()) {
     lastSpawnAt: {},
     work: {},
     turnDots: [],
+    turnStartedAt: 0,
     pendingRunCmdAt: 0,
     workspacePath: '',
     liveState: 'idle',
@@ -128,6 +129,10 @@ function hydrateState(parsed) {
           .map((d) => ({ error: Boolean(d.error) }))
           .slice(-48)
       : [],
+    turnStartedAt:
+      typeof parsed.turnStartedAt === 'number' && Number.isFinite(parsed.turnStartedAt)
+        ? parsed.turnStartedAt
+        : 0,
     pendingRunCmdAt:
       typeof parsed.pendingRunCmdAt === 'number' && Number.isFinite(parsed.pendingRunCmdAt)
         ? parsed.pendingRunCmdAt
@@ -292,7 +297,7 @@ export function applyPassiveDecay(state, now = Date.now()) {
   return next;
 }
 
-export function deriveSnapshot(rawState, now = Date.now()) {
+export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
   const state = applyPassiveDecay(rawState, now);
 
   let effectiveState = state.liveState || 'idle';
@@ -346,7 +351,15 @@ export function deriveSnapshot(rawState, now = Date.now()) {
   const level = state.stats.level || 1;
   const nextLevelXp = xpForLevel(level);
   const lockedIn = ACTIVE_TASK_STATES.has(effectiveState);
-  const awaitingApproval = !isPreview && isAwaitingApproval(state.pendingRunCmdAt, now);
+  const autoExecMode = typeof opts?.autoExecMode === 'string' ? opts.autoExecMode : readAutoExecutionMode();
+  const awaitingApproval = resolveAwaitingApproval({
+    pendingRunCmdAt: state.pendingRunCmdAt,
+    uiaApproval: Boolean(opts?.uiaApproval),
+    lockedIn,
+    isPreview,
+    autoExecMode,
+    now,
+  });
 
   const activeBabies = {};
   for (const [id, b] of Object.entries(state.babies || {})) {
@@ -379,6 +392,7 @@ export function deriveSnapshot(rawState, now = Date.now()) {
     snacks: Object.values(SNACKS),
     work: Array.isArray(state.work?.[state.activeConv || '']) ? state.work[state.activeConv || ''] : [],
     turnDots: Array.isArray(state.turnDots) ? state.turnDots : [],
+    turnStartedAt: state.turnStartedAt || 0,
     babies: activeBabies,
     log: (state.log || []).slice(0, 18),
   };

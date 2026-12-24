@@ -36,7 +36,11 @@ export function chainFollow(points: Vec[], head: Vec, spacing = 11): Vec[] {
   return next;
 }
 
-export function mukaModeForState(state: MascotState, behaviorId: string): MukaMode {
+export function mukaModeForState(state: MascotState, behaviorId: string, pose?: PoseId): MukaMode {
+  // While Nene is actively locomoting, Muka always uncurls and walks behind her.
+  if (pose === 'walk' || pose === 'run' || pose === 'climb' || pose === 'hang') {
+    return 'follow';
+  }
   if (state === 'thinking') return 'head';
   if (
     state === 'reading' ||
@@ -120,6 +124,33 @@ export function mukaStep(
     },
     bounds
   );
+
+  // Relax ground trailing segments onto the floor and uncoil behind the head so Muka never bunches into a circle.
+  const isGroundWalk =
+    (mode === 'follow' || mode === 'beside') && nene.pose !== 'climb' && nene.pose !== 'hang';
+  if (isGroundWalk) {
+    const headDx = nextHead.x - cur[0].x;
+    const speedPx = dt > 1e-4 ? Math.abs(headDx) / dt : 0;
+    const trailDir = Math.abs(headDx) > 0.08 ? (headDx > 0 ? -1 : 1) : -nene.facing;
+    const floorY = clampToBounds({ x: nextHead.x, y: nene.pos.y - 4 }, bounds).y;
+    const wiggleAmp = Math.min(2.6, (speedPx / 60) * 2.6);
+    const yLerp = Math.min(1, dt * 10);
+    const xUnrollLerp = Math.min(1, dt * 6);
+
+    const relaxed: Vec[] = new Array(SEGMENT_COUNT);
+    relaxed[0] = cur[0];
+    for (let i = 1; i < SEGMENT_COUNT; i++) {
+      const idealX = nextHead.x + trailDir * i * 11;
+      const idealY = floorY - Math.max(0, Math.sin(t * 9 - i * 0.85)) * wiggleAmp;
+      // Gently pull folded/curled segments back behind the head without snapping normal trails.
+      const alongTrail = (cur[i].x - nextHead.x) * trailDir;
+      const isFolded = alongTrail < i * 7.5;
+      const rx = isFolded ? cur[i].x + (idealX - cur[i].x) * xUnrollLerp : cur[i].x;
+      const ry = cur[i].y + (idealY - cur[i].y) * yLerp;
+      relaxed[i] = { x: rx, y: ry };
+    }
+    return chainFollow(relaxed, nextHead, 11);
+  }
 
   return chainFollow(cur, nextHead, 11);
 }

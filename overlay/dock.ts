@@ -266,7 +266,7 @@ function render() {
   } else {
     reasonEl.textContent = snap.reasoning || snap.detail || COPY.dockIdle;
 
-    const items = (snap.work || []).slice(0, 3);
+    const items = snap.lockedIn ? (snap.work || []).slice(0, 3) : [];
     const frag = document.createDocumentFragment();
     for (const item of items) {
       const btn = document.createElement('button');

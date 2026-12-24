@@ -52,6 +52,7 @@ export interface NeneRig {
   setOutfit(o?: OutfitConfig | null): void;
   setHeadphones(on: boolean): void;
   setGlasses(on: boolean): void;
+  setGrounded(grounded: boolean): void;
   dispose(): void;
 }
 
@@ -616,6 +617,9 @@ export function buildNene(): NeneRig {
     },
     setGlasses(on: boolean) {
       glasses.visible = on;
+    },
+    setGrounded(grounded: boolean) {
+      shadow.visible = grounded;
     },
     dispose() {
       face.dispose();

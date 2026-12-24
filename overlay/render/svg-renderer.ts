@@ -69,6 +69,11 @@ export class SvgRenderer implements Renderer {
   private blinkUntil = 0;
   private nextBlinkAt = 2.4;
   private lastMukaPoints: Vec[] = [];
+  private cursor: Vec | null = null;
+  private prevPos: Vec | null = null;
+  private prevMukaHead: Vec | null = null;
+  private climbPhase = 0;
+  private mukaLegPhase = 0;
 
   public mount(el: HTMLElement): void {
     this.host = el;
@@ -506,9 +511,17 @@ export class SvgRenderer implements Renderer {
     this.squish = amount;
   }
 
+  public setCursor(p: Vec | null): void {
+    this.cursor = p;
+  }
+
   public draw(frame: ActorFrame, snap: PetSnapshot, dt: number): void {
-    this.elapsed += dt;
+    const safeDt = Math.min(0.05, Math.max(0, dt));
+    this.elapsed += safeDt;
     const t = this.elapsed;
+
+    const vy = this.prevPos && safeDt > 1e-4 ? (frame.pos.y - this.prevPos.y) / safeDt : 0;
+    this.prevPos = { x: frame.pos.x, y: frame.pos.y };
 
     // Blink scheduler
     if (t >= this.nextBlinkAt) {
@@ -576,10 +589,11 @@ export class SvgRenderer implements Renderer {
 
     const sitDrop = pose === 'sit' || pose === 'sit-ledge' ? 8 : 0;
     const sleepDrop = pose === 'sleep' ? 14 : 0;
-    const walkFreq = pose === 'run' ? 13.5 : 8.2;
+    const walkFreq = pose === 'run' ? 16.6 : 9.7;
+    // Rise on passing stance (cos peak) and plant feet cleanly at full stride (sin peak).
     const bobY =
       pose === 'walk' || pose === 'run'
-        ? -Math.abs(Math.sin(frame.poseT * walkFreq)) * (pose === 'run' ? 6 : 4)
+        ? -Math.abs(Math.cos(frame.poseT * walkFreq)) * (pose === 'run' ? 5 : 3.2)
         : pose === 'cheer'
           ? -Math.abs(Math.sin(t * 5.6)) * 7
           : Math.sin(t * (pose === 'sleep' ? 1.3 : 2.3)) * 1.5;
@@ -596,30 +610,41 @@ export class SvgRenderer implements Renderer {
 
     // Limb animations
     if (pose === 'held') {
-      const kick = Math.sin(t * 15) * 18;
+      const kick = Math.sin(t * 14) * 18;
+      const flail = Math.sin(t * 11) * 7;
       this.ovLegL.setAttribute('transform', `translate(66 130) rotate(${kick.toFixed(1)}) translate(-66 -130)`);
       this.ovLegR.setAttribute('transform', `translate(84 130) rotate(${(-kick).toFixed(1)}) translate(-84 -130)`);
+      this.ovArmL.setAttribute('transform', `translate(47 104) rotate(${(52 + flail).toFixed(1)}) translate(-47 -104)`);
+      this.ovArmR.setAttribute('transform', `translate(103 104) rotate(${(-52 - flail).toFixed(1)}) translate(-103 -104)`);
     } else if (pose === 'walk' || pose === 'run') {
-      const amp = pose === 'run' ? 30 : 22;
+      const amp = pose === 'run' ? 28 : 20;
       const step = Math.sin(frame.poseT * walkFreq) * amp;
       this.ovLegL.setAttribute('transform', `translate(66 130) rotate(${step.toFixed(1)}) translate(-66 -130)`);
       this.ovLegR.setAttribute('transform', `translate(84 130) rotate(${(-step).toFixed(1)}) translate(-84 -130)`);
-      this.ovArmL.setAttribute('transform', `translate(47 104) rotate(${(-step * 0.65).toFixed(1)}) translate(-47 -104)`);
-      this.ovArmR.setAttribute('transform', `translate(103 104) rotate(${(step * 0.65).toFixed(1)}) translate(-103 -104)`);
+      this.ovArmL.setAttribute('transform', `translate(47 104) rotate(${(-step * 0.7).toFixed(1)}) translate(-47 -104)`);
+      this.ovArmR.setAttribute('transform', `translate(103 104) rotate(${(step * 0.7).toFixed(1)}) translate(-103 -104)`);
     } else if (pose === 'climb') {
-      const cStep = Math.sin(t * Math.PI * 8) * 18; // 4 Hz
+      const climbMoving = Math.abs(vy) > 4;
+      if (climbMoving) {
+        this.climbPhase += safeDt * Math.PI * 6.8 * (vy > 4 ? -1 : 1);
+      }
+      const cStep = climbMoving ? Math.sin(this.climbPhase) * 18 : 0;
       this.ovLegL.setAttribute('transform', `translate(66 130) rotate(${cStep.toFixed(1)}) translate(-66 -130)`);
       this.ovLegR.setAttribute('transform', `translate(84 130) rotate(${(-cStep).toFixed(1)}) translate(-84 -130)`);
       this.ovArmL.setAttribute('transform', `translate(47 104) rotate(${(-cStep).toFixed(1)}) translate(-47 -104)`);
       this.ovArmR.setAttribute('transform', `translate(103 104) rotate(${cStep.toFixed(1)}) translate(-103 -104)`);
     } else if (pose === 'hang') {
-      const swing = Math.sin(t * Math.PI * 4) * 12; // 2 Hz ±12°
+      const swing = Math.sin(t * Math.PI * 3.6) * 12;
       this.ovLegL.setAttribute('transform', `translate(66 130) rotate(${swing.toFixed(1)}) translate(-66 -130)`);
       this.ovLegR.setAttribute('transform', `translate(84 130) rotate(${(swing * 0.85).toFixed(1)}) translate(-84 -130)`);
+      this.ovArmL.setAttribute('transform', '');
+      this.ovArmR.setAttribute('transform', '');
     } else if (pose === 'sit' || pose === 'sit-ledge') {
-      const swing = Math.sin(t * 3.2) * 10;
-      this.ovLegL.setAttribute('transform', `translate(66 130) rotate(${(24 + swing).toFixed(1)}) translate(-66 -130)`);
-      this.ovLegR.setAttribute('transform', `translate(84 130) rotate(${(-24 - swing).toFixed(1)}) translate(-84 -130)`);
+      const swing = pose === 'sit-ledge' ? Math.sin(t * 3.2) * 11 : 0;
+      this.ovLegL.setAttribute('transform', `translate(66 130) rotate(${(8 + swing).toFixed(1)}) translate(-66 -130)`);
+      this.ovLegR.setAttribute('transform', `translate(84 130) rotate(${(-8 + swing).toFixed(1)}) translate(-84 -130)`);
+      this.ovArmL.setAttribute('transform', '');
+      this.ovArmR.setAttribute('transform', '');
     } else {
       this.ovLegL.setAttribute('transform', '');
       this.ovLegR.setAttribute('transform', '');
@@ -654,6 +679,13 @@ export class SvgRenderer implements Renderer {
     } else if (pose === 'think') {
       px = 1.4;
       py = -1.4;
+    } else if (this.cursor) {
+      // Account for horizontal flip when facing === 1.
+      const flipSign = frame.facing === 1 ? -1 : 1;
+      const dx = (this.cursor.x - frame.pos.x) * flipSign;
+      const dy = this.cursor.y - (frame.pos.y - 82);
+      px = Math.max(-2.2, Math.min(2.2, dx / 120));
+      py = Math.max(-1.6, Math.min(1.6, dy / 140));
     }
     this.ovPupils.setAttribute('transform', `translate(${px.toFixed(2)} ${py.toFixed(2)})`);
 
@@ -676,7 +708,7 @@ export class SvgRenderer implements Renderer {
         ? `translate3d(${nx}px, ${ny}px, 0) rotate(${frame.rotation}deg)${knockScale}`
         : `translate3d(${nx}px, ${ny}px, 0)${knockScale}`;
 
-    this.drawMuka(frame, snap, t);
+    this.drawMuka(frame, snap, t, safeDt);
     this.drawBabies(t);
   }
 
@@ -774,10 +806,16 @@ export class SvgRenderer implements Renderer {
     }
   }
 
-  private drawMuka(frame: ActorFrame, snap: PetSnapshot, t: number): void {
+  private drawMuka(frame: ActorFrame, snap: PetSnapshot, t: number, dt: number): void {
     const pts = frame.muka.points;
     if (!pts || pts.length < 7) return;
     this.lastMukaPoints = pts;
+
+    const headSpeed =
+      this.prevMukaHead && dt > 1e-4
+        ? Math.hypot(pts[0].x - this.prevMukaHead.x, pts[0].y - this.prevMukaHead.y) / dt
+        : 0;
+    this.prevMukaHead = { x: pts[0].x, y: pts[0].y };
 
     const mMode = frame.muka.mode;
     const expr =
@@ -800,7 +838,10 @@ export class SvgRenderer implements Renderer {
       this.mukaScoreGroup.setAttribute('visibility', 'hidden');
     }
 
-    const legSpeed = mMode === 'scurry' ? 14 : mMode === 'curl' ? 1.5 : 8.5;
+    const speedNorm = Math.max(0, Math.min(1, (headSpeed - 4) / 70));
+    const legSpeed = mMode === 'curl' ? 1.5 : mMode === 'scurry' ? 14 : 3 + speedNorm * 10;
+    const legAmp = mMode === 'curl' ? 1.2 : 1.2 + speedNorm * 2.2;
+    this.mukaLegPhase += dt * legSpeed;
     for (let idx = 0; idx < 6; idx++) {
       const ptIdx = 6 - idx; // 6 -> 1 (back-to-front)
       const p = pts[ptIdx];
@@ -812,7 +853,7 @@ export class SvgRenderer implements Renderer {
       this.mukaSegs[idx].setAttribute('cx', p.x.toFixed(1));
       this.mukaSegs[idx].setAttribute('cy', p.y.toFixed(1));
 
-      const swing = Math.sin(t * legSpeed - ptIdx * 0.9) * 3;
+      const swing = Math.sin(this.mukaLegPhase - ptIdx * 0.9) * legAmp;
       const len = mMode === 'curl' ? 6.5 : 10.5;
       const ll = this.mukaLegs[idx * 2];
       const lr = this.mukaLegs[idx * 2 + 1];

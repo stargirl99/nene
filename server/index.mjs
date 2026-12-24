@@ -58,7 +58,7 @@ function getSnapshot() {
   const snap = deriveSnapshot(state);
   if (snap.transcriptPath) {
     if (snap.lockedIn && !snap.isPreview) {
-      const thought = extractLatestReasoningFromTranscript(snap.transcriptPath);
+      const thought = extractLatestReasoningFromTranscript(snap.transcriptPath, snap.turnStartedAt);
       if (thought) snap.reasoning = thought;
     }
     if (Array.isArray(snap.work) && snap.work.length) {

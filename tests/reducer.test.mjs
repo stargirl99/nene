@@ -410,6 +410,36 @@ test('child tool_post error updates baby state without mutating root error stats
   assert.equal(s.stats.errorsSurvived, beforeErrors, 'child errors must not mutate root errorsSurvived');
 });
 
+test('new prompt sets turnStartedAt and switches activeConv immediately for non-child conversations', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 10000, kind: 'invoke', conv: 'c1', inv: 0, prompt: 'first prompt' });
+  assert.equal(s.activeConv, 'c1');
+  assert.equal(s.turnStartedAt, 10000);
+  s = reduce(s, { v: 1, ts: 12000, kind: 'invoke', conv: 'c1', inv: 1, prompt: 'first prompt' });
+  assert.equal(s.turnStartedAt, 10000, 'inv >= 1 preserves original turnStartedAt');
+  s = reduce(s, { v: 1, ts: 14000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' });
+
+  // Sending a prompt in another root conversation 3s later must immediately lock in
+  s = reduce(s, { v: 1, ts: 17000, kind: 'invoke', conv: 'c2', inv: 0, prompt: 'second prompt' });
+  assert.equal(s.activeConv, 'c2');
+  assert.equal(s.liveState, 'thinking');
+  assert.equal(s.turnStartedAt, 17000);
+  assert.ok(s.liveReasoning.includes('second prompt'));
+
+  // A spawned subagent firing inv=0 still must not steal focus
+  s = reduce(s, {
+    v: 1,
+    ts: 18000,
+    kind: 'tool_pre',
+    conv: 'c2',
+    tool: 'invoke_subagent',
+    args: { Role: 'Helper' },
+  });
+  s = reduce(s, { v: 1, ts: 19000, kind: 'invoke', conv: 'c-sub', inv: 0, prompt: 'subtask' });
+  assert.equal(s.activeConv, 'c2');
+  assert.equal(s.children['c-sub'], 'c2');
+});
+
 
 
 

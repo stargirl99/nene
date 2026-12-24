@@ -14,7 +14,8 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
   ackDockExit: () => ipcRenderer.send('muka:dock-exit-done'),
   setFollowFocus: (onlyWhenFocused) => ipcRenderer.send('muka:follow-focus', Boolean(onlyWhenFocused)),
   setCalibrating: (active) => ipcRenderer.send('muka:set-calibrating', Boolean(active)),
-  setMenuFocus: (open) => ipcRenderer.send('muka:set-menu-focus', Boolean(open)),
+  setMenuFocus: (open, restoreFocus = true) =>
+    ipcRenderer.send('muka:set-menu-focus', { open: Boolean(open), restoreFocus: Boolean(restoreFocus) }),
   markBabyHome: (childId) => ipcRenderer.send('muka:baby-home', String(childId || '')),
   getTurn: () => ipcRenderer.invoke('muka:get-turn'),
   quit: () => ipcRenderer.send('muka:quit'),

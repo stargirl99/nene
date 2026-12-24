@@ -77,7 +77,9 @@ export function namedToSurfaces(n: NamedRects | null, base: Surface[]): Surface[
   // Expose sidePane left border as a climbable interior wall appended after outer window walls.
   if (n.sidePane && n.sidePane.x > minX + 60 && n.sidePane.x < maxX - 60 && n.sidePane.height >= 120) {
     const topY = Math.max(minY, n.sidePane.y);
-    const botY = Math.min(maxY, n.sidePane.y + n.sidePane.height);
+    const rawBotY = Math.min(maxY, n.sidePane.y + n.sidePane.height);
+    // Snap near-floor sidePane borders down to the floor so Nene can attach cleanly without stalling.
+    const botY = maxY - rawBotY <= 48 ? maxY : rawBotY;
     if (botY - topY >= 40) {
       out.push({
         id: 'wall:sidePane',

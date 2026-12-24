@@ -23,6 +23,11 @@ test('findToolOutput finds exit code and redacted command output from fixture', 
   assert.ok(res.output.includes('FLOAT_OK'));
   assert.ok(!res.output.includes('supersecret123'));
   assert.ok(res.output.includes('API_KEY=••••'));
+
+  // Same-second ms timestamp (04:05:45.650Z) must still match whole-second created_at (04:05:45Z)
+  const sameSec = findToolOutput(fixturePath, '2026-12-24T04:05:45.650Z');
+  assert.ok(sameSec);
+  assert.equal(sameSec.exitCode, 0);
 });
 
 test('findToolOutput returns null when sinceIso is later than every step', () => {
@@ -33,10 +38,62 @@ test('findToolOutput returns null for a missing file', () => {
   assert.equal(findToolOutput(path.join(__dirname, 'fixtures', 'does-not-exist.jsonl'), '2026-01-01T00:00:00Z'), null);
 });
 
-test('extractLatestReasoningFromTranscript reads newest thinking from fixture', () => {
-  const thought = extractLatestReasoningFromTranscript(fixturePath);
-  assert.ok(thought.includes('floating window HTTP bridge'));
+test('extractLatestReasoningFromTranscript stops at USER_INPUT and respects sinceMs', () => {
+  // Fixture has USER_INPUT at step 109 and step 110 has no thinking/content, so step 104 must not leak across turns.
+  assert.equal(extractLatestReasoningFromTranscript(fixturePath), '');
   assert.equal(distillReasoning('The user wants X. Keeping it short.'), 'Keeping it short.');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-thought-'));
+  try {
+    const p = path.join(dir, 'transcript.jsonl');
+    fs.writeFileSync(
+      p,
+      [
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-24T14:00:25Z',
+          thinking: 'Previous turn thought that must not appear for the new prompt.',
+        }),
+        JSON.stringify({
+          type: 'USER_INPUT',
+          created_at: '2026-12-24T14:00:54Z',
+          content: 'new prompt',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const turnStartMs = Date.parse('2026-12-24T14:00:54.540Z');
+    assert.equal(extractLatestReasoningFromTranscript(p, turnStartMs), '');
+
+    // Even if USER_INPUT has not flushed yet, sinceMs rejects the older turn's PLANNER_RESPONSE.
+    const pNoUser = path.join(dir, 'transcript-no-user.jsonl');
+    fs.writeFileSync(
+      pNoUser,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-24T14:00:25Z',
+        thinking: 'Stale edit from previous turn.',
+      }) + '\n',
+      'utf8'
+    );
+    assert.equal(extractLatestReasoningFromTranscript(pNoUser, turnStartMs), '');
+
+    // Once the model writes a PLANNER_RESPONSE in the same whole second (14:00:54Z), it is picked up.
+    fs.appendFileSync(
+      p,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-24T14:00:54Z',
+        thinking: 'Inspecting the new prompt and checking reducer.',
+      }) + '\n',
+      'utf8'
+    );
+    const thought = extractLatestReasoningFromTranscript(p, turnStartMs);
+    assert.ok(thought.includes('Inspecting the new prompt'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('extractLatestReasoningFromTranscript redacts secrets and findToolOutput rejects missing created_at', () => {

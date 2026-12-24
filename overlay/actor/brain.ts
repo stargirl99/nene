@@ -203,7 +203,7 @@ export function createBrain(rng: () => number): BrainHandle {
             : 'default');
 
     const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
-    const mMode = mukaModeForState(c.snap.state, active?.id || 'wander');
+    const mMode = mukaModeForState(c.snap.state, active?.id || 'wander', pose);
     mukaPoints = mukaStep(
       mukaPoints,
       { pos: body.pos, facing: body.facing, pose, rotation },

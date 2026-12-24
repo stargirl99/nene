@@ -10,6 +10,7 @@ import {
   Notification,
   screen,
 } from 'electron';
+import { readAutoExecutionMode } from '../server/approval.mjs';
 import { recordDiaryEvent } from '../server/diary.mjs';
 import { appendEvent } from '../server/events.mjs';
 import { watchEvents } from '../server/event-watcher.mjs';
@@ -115,11 +116,14 @@ function logOverlay(msg) {
 }
 
 function buildLiveSnapshot() {
-  const snap = deriveSnapshot(currentState);
-  snap.awaitingApproval = Boolean(uiaApproval || snap.awaitingApproval);
+  const autoExecMode = readAutoExecutionMode();
+  const snap = deriveSnapshot(currentState, Date.now(), {
+    uiaApproval,
+    autoExecMode,
+  });
   if (snap.transcriptPath) {
     if (snap.lockedIn && !snap.isPreview) {
-      const freshThought = extractLatestReasoningFromTranscript(snap.transcriptPath);
+      const freshThought = extractLatestReasoningFromTranscript(snap.transcriptPath, snap.turnStartedAt);
       if (freshThought) {
         snap.reasoning = freshThought;
       }
@@ -351,14 +355,17 @@ function pushState(force = false) {
 }
 
 function pollCommandOutput(cmdInfo) {
-  if (!cmdInfo.transcriptPath) return;
-  const deadline = Date.now() + 15000;
+  if (!cmdInfo.transcriptPath) {
+    broadcast('muka:work-update', {
+      id: cmdInfo.id,
+      item: cmdInfo.item,
+      exitCode: cmdInfo.failed ? 1 : 0,
+      output: '',
+    });
+    return;
+  }
+  const deadline = Date.now() + 6000;
   const timer = setInterval(() => {
-    if (Date.now() > deadline) {
-      clearInterval(timer);
-      commandPollers.delete(timer);
-      return;
-    }
     const found = findToolOutput(cmdInfo.transcriptPath, cmdInfo.sinceIso);
     if (found) {
       clearInterval(timer);
@@ -374,8 +381,19 @@ function pollCommandOutput(cmdInfo) {
         broadcast('muka:test-summary', summary);
       }
       pushState(true);
+      return;
     }
-  }, 700);
+    if (Date.now() > deadline) {
+      clearInterval(timer);
+      commandPollers.delete(timer);
+      broadcast('muka:work-update', {
+        id: cmdInfo.id,
+        item: cmdInfo.item,
+        exitCode: cmdInfo.failed ? 1 : 0,
+        output: '',
+      });
+    }
+  }, 500);
   timer.unref();
   commandPollers.add(timer);
 }
@@ -466,6 +484,7 @@ function handleEvent(ev) {
         if (!pending.transcriptPath) {
           pending.transcriptPath = ev.transcript || currentState.transcriptPath || '';
         }
+        pending.failed = Boolean(typeof ev.error === 'string' && ev.error.trim());
         pollCommandOutput(pending);
       }
     }
@@ -943,6 +962,20 @@ function createWindow() {
     menuOpen = false;
   });
 
+  win.on('blur', () => {
+    if (!menuOpen || !win || win.isDestroyed()) return;
+    menuOpen = false;
+    try {
+      win.setFocusable(isCalibrating);
+      if (!isCalibrating) {
+        win.setIgnoreMouseEvents(true, { forward: true });
+      }
+    } catch {
+      // ignore focus errors
+    }
+    evaluatePresence(false);
+  });
+
   dockWin.webContents.on('did-finish-load', () => {
     dockWin.webContents.send('muka:prefs-changed', prefs);
     pushState(true);
@@ -1054,9 +1087,13 @@ ipcMain.on('muka:set-calibrating', (_e, active) => {
   }
 });
 
-ipcMain.on('muka:set-menu-focus', (e, open) => {
+ipcMain.on('muka:set-menu-focus', (e, payload) => {
   if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
-  const on = Boolean(open);
+  const on = typeof payload === 'object' && payload !== null ? Boolean(payload.open) : Boolean(payload);
+  const restoreFocus =
+    typeof payload === 'object' && payload !== null && 'restoreFocus' in payload
+      ? Boolean(payload.restoreFocus)
+      : true;
   menuOpen = on;
   try {
     win.setFocusable(on || isCalibrating);
@@ -1066,7 +1103,7 @@ ipcMain.on('muka:set-menu-focus', (e, open) => {
       evaluatePresence(true);
     } else if (!isCalibrating) {
       win.setIgnoreMouseEvents(true, { forward: true });
-      if (lastTrack?.found && !lastTrack.minimized) {
+      if (restoreFocus && lastTrack?.found && !lastTrack.minimized) {
         focusAntigravity();
       }
       evaluatePresence(false);

@@ -232,3 +232,57 @@ test('physics allows climbing interior wall:sidePane and brain reaches high term
   assert.equal(body2.surfaceId, 'ledge:chatInput', `expected idle post-stop perch on ledge:chatInput, got ${body2.surfaceId}`);
 });
 
+test('brain does not oscillate left-right when sidePane has a floor gap or mid-air thinking anchor', () => {
+  const base = windowSurfaces(1280, 800);
+  const gapNamed = {
+    chatInput: { x: 920, y: 710, width: 320, height: 40 },
+    sidePane: { x: 900, y: 35, width: 380, height: 720 }, // 21px above floor (776)
+    terminal: { x: 200, y: 580, width: 680, height: 175 },
+    editorTabs: [],
+    approval: false,
+  };
+  const surfaces = namedToSurfaces(gapNamed, base);
+  const baseSnap = {
+    now: 0,
+    detail: '',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+
+  for (const state of ['thinking', 'running']) {
+    const rng = mulberry32(7);
+    const brain = createBrain(rng);
+    let body = { pos: { x: 700, y: 776 }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: -1 };
+    let flips = 0;
+    let lastFacing = body.facing;
+    const snap = { ...baseSnap, state, lockedIn: true };
+    const anchor = chooseAnchor(state, gapNamed, null);
+
+    for (let i = 0; i < 120 * 8; i++) {
+      brain.tick(
+        {
+          now: i * (1000 / 120),
+          snap,
+          body,
+          surfaces,
+          bounds: { w: 1280, h: 800 },
+          cursor: null,
+          cursorMovedMs: 9999,
+          hoverMs: 0,
+          anchor,
+          rng,
+        },
+        1 / 120
+      );
+      body = brain.getBody();
+      if (body.facing !== lastFacing) {
+        flips++;
+        lastFacing = body.facing;
+      }
+    }
+    assert.ok(flips <= 4, `expected <= 4 direction flips for ${state}, got ${flips}`);
+  }
+});
+

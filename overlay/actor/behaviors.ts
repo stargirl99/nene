@@ -92,10 +92,24 @@ function moveTowardX(curX: number, targetX: number, run: boolean, tol = 8): Phys
   };
 }
 
+function hasSupportAt(surfaces: Surface[], x: number, y: number): boolean {
+  for (const s of surfaces) {
+    if (s.kind !== 'floor' && s.kind !== 'ledge') continue;
+    if (Math.abs(s.a.y - y) <= 18 && x >= s.a.x - 14 && x <= s.b.x + 14) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: PhysInput; pose: PoseId; arrived: boolean } {
   const floor = getFloor(c.surfaces);
   const tx = clampToFloor(target.x, floor);
-  const ty = target.y;
+  // If an elevated anchor has no supporting ledge (e.g. sidePane mid-air point), stay on the floor below it.
+  const ty =
+    target.y < floor.a.y - 16 && !hasSupportAt(c.surfaces, tx, target.y)
+      ? floor.a.y
+      : target.y;
   const dx = tx - c.body.pos.x;
   const dy = c.body.pos.y - ty; // positive means target is higher than Nene
 
@@ -109,12 +123,12 @@ function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: Phys
       const dir: -1 | 0 | 1 = Math.abs(dx) > 8 ? (dx > 0 ? 1 : -1) : 0;
       return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run }, pose: 'fall', arrived: false };
     }
-    if (Math.abs(dx) <= 12) {
+    if (Math.abs(dx) <= 14) {
       return { input: IDLE_PHYS_INPUT, pose: 'stand', arrived: true };
     }
-    const fast = run && Math.abs(dx) > 40;
+    const fast = run && Math.abs(dx) > 44;
     return {
-      input: moveTowardX(c.body.pos.x, tx, fast, 12),
+      input: moveTowardX(c.body.pos.x, tx, fast, 14),
       pose: fast ? 'run' : 'walk',
       arrived: false,
     };
@@ -132,34 +146,40 @@ function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: Phys
     if (c.body.mode === 'air') {
       return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run }, pose: 'fall', arrived: false };
     }
-    const fast = run && Math.abs(dx) > 40;
+    const fast = run && Math.abs(dx) > 44;
     return {
-      input: moveTowardX(c.body.pos.x, tx, fast, 12),
+      input: moveTowardX(c.body.pos.x, tx, fast, 14),
       pose: fast ? 'run' : 'walk',
-      arrived: Math.abs(dx) <= 12,
+      arrived: Math.abs(dx) <= 14,
     };
   }
 
   // Target is higher than Nene (dy > 16)
   if (c.body.mode === 'air') {
-    const dir: -1 | 0 | 1 = Math.abs(dx) > 6 ? (dx > 0 ? 1 : -1) : 0;
+    const dir: -1 | 0 | 1 = Math.abs(dx) > 8 ? (dx > 0 ? 1 : -1) : 0;
     return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run: true }, pose: 'fall', arrived: false };
   }
 
   // Within single-jump height (<= 82px): approach and hop up onto the ledge
   if (dy <= 82 && c.body.mode === 'ground') {
-    if (Math.abs(dx) > 75) {
-      const fast = run && Math.abs(dx) > 40;
+    if (Math.abs(dx) > 68) {
+      const fast = run && Math.abs(dx) > 44;
       return { input: moveTowardX(c.body.pos.x, tx, fast, 10), pose: fast ? 'run' : 'walk', arrived: false };
     }
-    const dir: -1 | 0 | 1 = Math.abs(dx) > 6 ? (dx > 0 ? 1 : -1) : 0;
+    const dir: -1 | 0 | 1 = Math.abs(dx) > 12 ? (dx > 0 ? 1 : -1) : 0;
     return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run: true, jump: true }, pose: 'fall', arrived: false };
   }
 
-  // Higher than a single jump: climb nearest wall (including interior sidePane) up past target.y, then wall-hop
-  const walls = c.surfaces.filter((s) => (s.kind === 'wall-left' || s.kind === 'wall-right') && s.a.y <= ty + 8);
-  let bestWall = walls[0];
-  for (const w of walls) {
+  // Higher than a single jump: only pick a wall reachable at Nene's current elevation so she never stalls at a wall gap.
+  const reachableWalls = c.surfaces.filter(
+    (s) =>
+      (s.kind === 'wall-left' || s.kind === 'wall-right') &&
+      s.a.y <= ty + 8 &&
+      c.body.pos.y >= s.a.y - 2 &&
+      c.body.pos.y <= s.b.y + 2
+  );
+  let bestWall = reachableWalls[0];
+  for (const w of reachableWalls) {
     if (!bestWall || Math.abs(w.a.x - tx) < Math.abs(bestWall.a.x - tx)) {
       bestWall = w;
     }
@@ -181,10 +201,12 @@ function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: Phys
   if (bestWall) {
     const wdx = bestWall.a.x - c.body.pos.x;
     if (Math.abs(wdx) <= 4) {
-      const pushDir: -1 | 0 | 1 = bestWall.kind === 'wall-left' ? -1 : 1;
+      // Interior walls attach on climb > 0 with moveX: 0; outer walls push gently toward the edge.
+      const pushDir: -1 | 0 | 1 =
+        bestWall.id === 'wall-left' ? -1 : bestWall.id === 'wall-right' ? 1 : 0;
       return { input: { ...IDLE_PHYS_INPUT, moveX: pushDir, climb: 1 }, pose: 'climb', arrived: false };
     }
-    const fast = run && Math.abs(wdx) > 40;
+    const fast = run && Math.abs(wdx) > 44;
     return { input: moveTowardX(c.body.pos.x, bestWall.a.x, fast, 3), pose: fast ? 'run' : 'walk', arrived: false };
   }
 
@@ -426,7 +448,7 @@ export function createBehaviors(): Behavior[] {
       const floor = getFloor(c.surfaces);
       if (wanderT >= wanderRepickAt && isNearMovingCursor(wanderTargetX, floor.a.y, c)) {
         wanderTargetX = pickPoliteTargetX(c, 110);
-        wanderRepickAt = wanderT + 0.4;
+        wanderRepickAt = wanderT + 1.2;
       }
       if (Math.abs(wanderTargetX - c.body.pos.x) <= 8 || wanderT >= wanderMaxT) {
         return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
@@ -509,7 +531,7 @@ export function createBehaviors(): Behavior[] {
       const ledges = c.surfaces.filter((s) => s.kind === 'ledge' && !isNearMovingCursor((s.a.x + s.b.x) / 2, s.a.y, c));
       if (ledges.length > 0 && c.rng() < 0.6) {
         const l = ledges[Math.floor(c.rng() * ledges.length)];
-        sitTargetX = (l.a.x + l.b.x) / 2;
+        sitTargetX = clampToFloor((l.a.x + l.b.x) / 2, floor);
       } else {
         const leftCand = clampToFloor(floor.a.x + 28, floor);
         const rightCand = clampToFloor(floor.b.x - 28, floor);

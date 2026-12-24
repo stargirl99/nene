@@ -29,8 +29,8 @@ hljs.registerLanguage('markdown', markdown);
 hljs.registerLanguage('plaintext', plaintext);
 
 const MAX_CARDS = 3;
-const FADE_MS = 12000;
-const RUNNING_CMD_FADE_MS = 60000;
+const FADE_MS = 5500;
+const RUNNING_CMD_FADE_MS = 25000;
 
 interface CardEntry {
   item: WorkItem;
@@ -331,5 +331,34 @@ export function updateWorkCardOutput(
 
 export function hasVisibleWorkCards(): boolean {
   return Boolean(stackEl && stackEl.childElementCount > 0);
+}
+
+export function settleWorkCards(delayMs = 1800) {
+  for (const entry of entries.values()) {
+    if (entry.item.kind === 'command' && typeof entry.item.exitCode !== 'number') {
+      entry.item = { ...entry.item, exitCode: 0 };
+      repopulateCard(entry);
+    }
+    if (entry.hovered || entry.expanded) continue;
+    entry.remainingMs = Math.min(entry.remainingMs, delayMs);
+    scheduleFade(entry);
+  }
+}
+
+export function clearWorkCards(immediate = false) {
+  for (const [id, entry] of Array.from(entries.entries())) {
+    if (!immediate && (entry.hovered || entry.expanded)) continue;
+    clearTimer(entry);
+    if (immediate) {
+      entry.el.remove();
+    } else {
+      entry.el.classList.add('fading');
+      window.setTimeout(() => {
+        entry.el.remove();
+      }, 220);
+    }
+    entries.delete(id);
+    order = order.filter((k) => k !== id);
+  }
 }
 

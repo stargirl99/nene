@@ -88,6 +88,7 @@ export type PetSnapshot = {
     exitCode?: number;
   }>;
   turnDots?: Array<{ error?: boolean }>;
+  turnStartedAt?: number;
   babies?: Record<
     string,
     {

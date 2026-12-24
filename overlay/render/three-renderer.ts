@@ -282,6 +282,7 @@ export class ThreeRenderer implements Renderer {
       frame.pose === 'run' ||
       frame.pose === 'climb' ||
       frame.pose === 'fall' ||
+      frame.pose === 'land' ||
       frame.pose === 'cheer' ||
       frame.pose === 'flustered' ||
       frame.pose === 'knock' ||

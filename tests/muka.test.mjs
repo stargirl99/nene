@@ -35,6 +35,27 @@ test('mukaModeForState maps states and behaviors accurately', () => {
   assert.equal(mukaModeForState('sleeping', 'nap'), 'curl');
   assert.equal(mukaModeForState('idle', 'play-muka'), 'scurry');
   assert.equal(mukaModeForState('idle', 'wander'), 'follow');
+  // Walking/running always uncurls Muka into follow mode regardless of state
+  assert.equal(mukaModeForState('error', 'lock-in', 'walk'), 'follow');
+  assert.equal(mukaModeForState('sleeping', 'nap', 'walk'), 'follow');
+  assert.equal(mukaModeForState('thinking', 'lock-in', 'run'), 'follow');
+});
+
+test('mukaStep unrolls cleanly from curl into a stretched trail when Nene walks', () => {
+  const bounds = { w: 1280, h: 800 };
+  let pts = Array.from({ length: 7 }, (_, i) => ({ x: 600 + i * 11, y: 776 }));
+  for (let i = 0; i < 120; i++) {
+    pts = mukaStep(pts, { pos: { x: 600, y: 776 }, facing: -1, pose: 'sleep', rotation: 0 }, 'curl', i / 60, 1 / 60, bounds);
+  }
+  // Nene walks left for 1.5s
+  for (let i = 0; i < 90; i++) {
+    const nx = 600 - i * 0.9;
+    pts = mukaStep(pts, { pos: { x: nx, y: 776 }, facing: -1, pose: 'walk', rotation: 0 }, 'follow', (120 + i) / 60, 1 / 60, bounds);
+  }
+  const spanX = Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x));
+  const spanY = Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y));
+  assert.ok(spanX >= 55, `expected Muka to unroll horizontally (>= 55px), got ${spanX}`);
+  assert.ok(spanY <= 10, `expected Muka to settle near floor (<= 10px), got ${spanY}`);
 });
 
 test('mukaStep clamps head within window bounds across climb/beside/head/scurry while keeping spacing', () => {

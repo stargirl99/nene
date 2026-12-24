@@ -235,6 +235,10 @@ export class MascotStage {
   private lastFrame = performance.now();
   private lastSpawn = 0;
   private rafId = 0;
+  private breathePhase = 0;
+  private mukaWavePhase = 0;
+  private mukaLegPhase = 0;
+  private onResize = () => this.resizeCanvas();
 
   // Dynamic SVG refs
   private neneRoot!: SVGGElement;
@@ -290,7 +294,7 @@ export class MascotStage {
     this.curPts = MUKA_POSES.idle.pts.map(([x, y]) => [x, y]);
     this.buildSvg();
     this.resizeCanvas();
-    window.addEventListener('resize', () => this.resizeCanvas());
+    window.addEventListener('resize', this.onResize);
     this.applyStateVisuals();
     this.loop(performance.now());
   }
@@ -1065,7 +1069,7 @@ export class MascotStage {
     this.squish += this.squishVel * dt;
     this.mukaBounce = Math.max(0, this.mukaBounce - dt * 2.4);
 
-    this.updateNeneRig(t);
+    this.updateNeneRig(t, dt);
     this.updateMukaRig(t, dt);
     this.spawnAmbient(now);
     this.renderParticles(dt);
@@ -1073,16 +1077,17 @@ export class MascotStage {
     this.rafId = requestAnimationFrame(this.loop);
   };
 
-  private updateNeneRig(t: number) {
+  private updateNeneRig(t: number, dt: number) {
     const s = this.state;
     const breatheFreq = s === 'sleeping' ? 1.3 : s === 'coding' || s === 'running' ? 3.2 : 2.1;
+    this.breathePhase += dt * breatheFreq;
     const breatheAmp = s === 'sleeping' ? 2.6 : 1.7;
     const bobY =
       s === 'celebrating'
         ? -Math.abs(Math.sin(t * 5.2)) * 6.5
         : s === 'error'
           ? Math.sin(t * 28) * 1.1
-          : Math.sin(t * breatheFreq) * breatheAmp;
+          : Math.sin(this.breathePhase) * breatheAmp;
 
     const sx = 1 + this.squish;
     const sy = 1 - this.squish * 0.85;
@@ -1152,6 +1157,8 @@ export class MascotStage {
     const pose = MUKA_POSES[this.state] || MUKA_POSES.idle;
     const lerp = Math.min(1, dt * 8.5);
     const bounceLift = Math.sin(this.mukaBounce * Math.PI) * -9;
+    this.mukaWavePhase += dt * pose.waveFreq;
+    this.mukaLegPhase += dt * pose.legSpeed;
 
     const animPts: Array<[number, number]> = [];
     for (let i = 0; i < 7; i++) {
@@ -1159,7 +1166,7 @@ export class MascotStage {
       this.curPts[i][0] += (tx - this.curPts[i][0]) * lerp;
       this.curPts[i][1] += (ty - this.curPts[i][1]) * lerp;
 
-      const phase = t * pose.waveFreq - i * 0.65;
+      const phase = this.mukaWavePhase - i * 0.65;
       const wx = this.state === 'celebrating' ? Math.sin(phase) * pose.waveAmp : 0;
       const wy = Math.sin(phase) * pose.waveAmp + (i === 0 ? bounceLift : bounceLift * 0.45);
       animPts.push([this.curPts[i][0] + wx, this.curPts[i][1] + wy]);
@@ -1185,7 +1192,7 @@ export class MascotStage {
       const sy2 = y + Math.sin(angle) * 2.5 - perpY * 3.5;
       stripe.setAttribute('d', `M${sx1.toFixed(1)} ${sy1.toFixed(1)} Q${(x - perpX * 5).toFixed(1)} ${(y - perpY * 5).toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)}`);
 
-      const legSwing = Math.sin(t * pose.legSpeed - ptIdx * 0.9) * 3.2;
+      const legSwing = Math.sin(this.mukaLegPhase - ptIdx * 0.9) * 3.2;
       const legLen = this.state === 'error' || this.state === 'sleeping' ? 7.5 : 11.5;
 
       const legL = this.mukaLegs[idx * 2];
@@ -1305,6 +1312,7 @@ export class MascotStage {
 
   public destroy() {
     cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this.onResize);
   }
 }
 
