@@ -72,6 +72,8 @@ let stopGitWatch = null;
 let watchedWs = '';
 let slowTimer = null;
 let cursorTimer = null;
+let stageCursorTimer = null;
+let lastPolledCursorKey = '';
 let dockMoveTimer = null;
 let transitionTimer = null;
 let debounceTimer = null;
@@ -941,6 +943,10 @@ function cleanup() {
     clearInterval(cursorTimer);
     cursorTimer = null;
   }
+  if (stageCursorTimer) {
+    clearInterval(stageCursorTimer);
+    stageCursorTimer = null;
+  }
   if (dockMoveTimer) {
     clearInterval(dockMoveTimer);
     dockMoveTimer = null;
@@ -1088,6 +1094,26 @@ function createWindow() {
     evaluatePresence(false);
   }, 400);
   cursorTimer.unref();
+
+  // Poll OS cursor while on stage so Windows { forward: true } drops over Chromium widgets never block grabbing.
+  stageCursorTimer = setInterval(() => {
+    if (currentPresence !== 'stage' || !win || win.isDestroyed() || !win.isVisible()) return;
+    if (isCalibrating || menuOpen) return;
+    try {
+      const pt = screen.getCursorScreenPoint();
+      const b = win.getBounds();
+      const rx = Math.round(pt.x - b.x);
+      const ry = Math.round(pt.y - b.y);
+      const inside = rx >= 0 && ry >= 0 && rx <= b.width && ry <= b.height;
+      const key = inside ? `${rx},${ry}` : 'out';
+      if (key === lastPolledCursorKey) return;
+      lastPolledCursorKey = key;
+      win.webContents.send('muka:cursor', inside ? { x: rx, y: ry } : null);
+    } catch {
+      // ignore cursor query errors
+    }
+  }, 50);
+  stageCursorTimer.unref();
 }
 
 ipcMain.on('muka:ignore-mouse', (e, ignore) => {

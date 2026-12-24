@@ -109,4 +109,9 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
     ipcRenderer.on('muka:ignore-mouse-sync', handler);
     return () => ipcRenderer.removeListener('muka:ignore-mouse-sync', handler);
   },
+  onCursor: (cb) => {
+    const handler = (_e, pt) => cb(pt);
+    ipcRenderer.on('muka:cursor', handler);
+    return () => ipcRenderer.removeListener('muka:cursor', handler);
+  },
 });
