@@ -22,7 +22,7 @@ export function applySnackBuff(b: BuffState, snack: string, now: number): BuffSt
       cozyUntil: 0,
     };
   }
-  if (snack === 'matcha') {
+  if (snack === 'matcha' || snack === 'ramen' || snack === 'boba') {
     return {
       zoomUntil: 0,
       cozyUntil: Math.min(now + COZY_CAP_MS, Math.max(b.cozyUntil, now) + COZY_ADD_MS),

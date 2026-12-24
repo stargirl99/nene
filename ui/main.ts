@@ -202,7 +202,8 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   el.stageFrame.dataset.state = snap.state;
   el.statusLine.dataset.state = snap.state;
   el.stateGlyph.textContent = STATE_GLYPH[snap.state] || '·';
-  el.levelPill.textContent = `lv ${snap.stats.level}`;
+  const starSuffix = typeof snap.stats.stars === 'number' ? ` · ${snap.stats.stars} ★` : '';
+  el.levelPill.textContent = `lv ${snap.stats.level}${starSuffix}`;
 
   const caption = snap.reaction?.text || snap.reasoning || snap.detail;
   el.captionText.textContent = caption;

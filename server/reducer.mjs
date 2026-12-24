@@ -1,3 +1,4 @@
+import { getItem } from '../overlay/wardrobe.mjs';
 import { redact } from './redact.mjs';
 import { toWorkItem } from './work-items.mjs';
 
@@ -9,25 +10,10 @@ export const CONV_IDLE_SWITCH_MS = 20 * 1000;
 export const SUBAGENT_WINDOW_MS = 60 * 1000;
 
 export const SNACKS = {
-  matcha: {
-    id: 'matcha',
-    label: 'Warm Matcha',
-    energy: 18,
-    affection: 8,
-    xp: 12,
-    line: 'mm, warm matcha... muka is sniffing the steam.',
-  },
-  espresso: {
-    id: 'espresso',
-    label: 'Late-Night Espresso',
-    energy: 30,
-    affection: 5,
-    xp: 15,
-    line: 'fresh caffeine acquired. ready for another refactor.',
-  },
   pocky: {
     id: 'pocky',
     label: 'Biscuit Sticks',
+    cost: 0,
     energy: 12,
     affection: 14,
     xp: 12,
@@ -36,11 +22,66 @@ export const SNACKS = {
   leaf: {
     id: 'leaf',
     label: 'Crisp Berry Leaf',
+    cost: 4,
     energy: 14,
     affection: 18,
     xp: 16,
     line: 'muka did a little happy wiggle around the leaf!',
   },
+  matcha: {
+    id: 'matcha',
+    label: 'Warm Matcha',
+    cost: 6,
+    energy: 18,
+    affection: 8,
+    xp: 12,
+    line: 'mm, warm matcha... muka is sniffing the steam.',
+  },
+  espresso: {
+    id: 'espresso',
+    label: 'Late-Night Espresso',
+    cost: 10,
+    energy: 30,
+    affection: 5,
+    xp: 15,
+    line: 'fresh caffeine acquired. ready for another refactor.',
+  },
+  boba: {
+    id: 'boba',
+    label: 'Brown Sugar Boba',
+    cost: 12,
+    energy: 22,
+    affection: 18,
+    xp: 18,
+    line: 'brown sugar boba... easily the best treat.',
+  },
+  ramen: {
+    id: 'ramen',
+    label: 'Midnight Ramen',
+    cost: 16,
+    energy: 42,
+    affection: 16,
+    xp: 22,
+    line: 'steaming midnight ramen! full recharge.',
+  },
+};
+
+export const STAR_REWARDS = {
+  TASK_BASE: 12,
+  TASK_STREAK_STEP: 2,
+  TASK_STREAK_CAP: 10,
+  TOOL: 2,
+  ERROR_SURVIVED: 3,
+  PET: 3,
+  PET_DAILY_CAP: 30,
+  PLAY: 4,
+  PLAY_DAILY_CAP: 24,
+  CHECKIN_BASE: 30,
+  CHECKIN_STREAK_STEP: 5,
+  CHECKIN_STREAK_CAP: 25,
+  SPRINT: 40,
+  STRETCH: 15,
+  COMEBACK: 15,
 };
 
 export const PET_STATES = [
@@ -111,6 +152,22 @@ function grantXpMutable(stats, amount) {
     leveledUp = true;
   }
   return leveledUp;
+}
+
+function localDayKey(ts) {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function grantStarsMutable(stats, amount) {
+  const n = Math.max(0, Math.floor(Number(amount) || 0));
+  if (n <= 0) return 0;
+  const cur = Number.isFinite(stats.stars) ? Math.max(0, Math.floor(stats.stars)) : 50;
+  stats.stars = cur + n;
+  return n;
 }
 
 function extractShortTarget(args) {
@@ -350,6 +407,108 @@ function reduceCare(next, ev) {
     return next;
   }
 
+  if (action === 'checkin') {
+    const today = typeof care.date === 'string' && care.date ? care.date : localDayKey(ts);
+    if (next.stats.lastCheckinDate === today) return next;
+    const streakDays = Math.max(0, Math.floor(Number(care.streakDays) || 0));
+    const bonus = Math.min(
+      STAR_REWARDS.CHECKIN_STREAK_CAP,
+      Math.max(0, streakDays - 1) * STAR_REWARDS.CHECKIN_STREAK_STEP
+    );
+    const earned = grantStarsMutable(next.stats, STAR_REWARDS.CHECKIN_BASE + bonus);
+    next.stats.lastCheckinDate = today;
+    pushLog(next, {
+      id: `checkin-${today}`,
+      ts,
+      state: 'celebrating',
+      event: 'CheckIn',
+      tool: '',
+      detail: `daily check-in (+${earned} stars)`,
+    });
+    return next;
+  }
+
+  if (action === 'reward') {
+    const kind = typeof care.kind === 'string' ? care.kind : '';
+    const today = localDayKey(ts);
+    let earned = 0;
+    let label = '';
+    if (kind === 'sprint') {
+      earned = grantStarsMutable(next.stats, STAR_REWARDS.SPRINT);
+      grantXpMutable(next.stats, 25);
+      label = `focus sprint done (+${earned} stars)`;
+    } else if (kind === 'stretch') {
+      earned = grantStarsMutable(next.stats, STAR_REWARDS.STRETCH);
+      next.stats.energy = clamp((Number.isFinite(next.stats.energy) ? next.stats.energy : 70) + 10, 0, 100);
+      label = `stretch break (+${earned} stars)`;
+    } else if (kind === 'comeback') {
+      earned = grantStarsMutable(next.stats, STAR_REWARDS.COMEBACK);
+      label = `green comeback (+${earned} stars)`;
+    } else if (kind === 'play') {
+      if (next.stats.playStarsDay !== today) {
+        next.stats.playStarsDay = today;
+        next.stats.playStarsToday = 0;
+      }
+      const room = Math.max(0, STAR_REWARDS.PLAY_DAILY_CAP - (next.stats.playStarsToday || 0));
+      const grant = Math.min(STAR_REWARDS.PLAY, room);
+      if (grant > 0) {
+        earned = grantStarsMutable(next.stats, grant);
+        next.stats.playStarsToday = (next.stats.playStarsToday || 0) + earned;
+        label = `played with muka (+${earned} stars)`;
+      }
+    }
+    if (earned > 0) {
+      next.lastActivityAt = ts;
+      pushLog(next, {
+        id: `reward-${kind}-${ts}`,
+        ts,
+        state: 'celebrating',
+        event: 'Reward',
+        tool: '',
+        detail: label,
+      });
+    }
+    return next;
+  }
+
+  if (action === 'buy_item') {
+    const itemId = typeof care.itemId === 'string' ? care.itemId.trim() : '';
+    const item = getItem(itemId);
+    if (!item) return next;
+    const owned = Array.isArray(next.stats.ownedItems) ? next.stats.ownedItems : [];
+    if (owned.includes(item.id) || (next.stats.level || 1) >= item.level) {
+      return next;
+    }
+    const balance = Number.isFinite(next.stats.stars) ? next.stats.stars : 0;
+    const price = Number.isFinite(item.price) ? item.price : 0;
+    if (balance < price) {
+      next.reaction = {
+        kind: 'pet',
+        text: `need ${price} stars for ${item.label.toLowerCase()} (have ${balance})`,
+        ts,
+      };
+      return next;
+    }
+    next.stats.stars = balance - price;
+    next.stats.ownedItems = [...owned, item.id];
+    next.stats.affection = clamp((next.stats.affection || 70) + 6, 0, 100);
+    next.lastActivityAt = ts;
+    next.reaction = {
+      kind: 'snack',
+      text: `unlocked ${item.label.toLowerCase()}!`,
+      ts,
+    };
+    pushLog(next, {
+      id: `buy-${item.id}-${ts}`,
+      ts,
+      state: 'celebrating',
+      event: 'Shop',
+      tool: '',
+      detail: `bought ${item.label.toLowerCase()} (-${price} stars)`,
+    });
+    return next;
+  }
+
   if (action === 'pet_nene' || action === 'pet_muka') {
     const isMuka = action === 'pet_muka';
     const lines = isMuka ? PET_MUKA_LINES : PET_NENE_LINES;
@@ -361,6 +520,18 @@ function reduceCare(next, ev) {
     next.stats.energy = clamp(curEnergy <= 20 ? Math.max(curEnergy + 12, 32) : curEnergy + 4, 0, 100);
     next.stats.lastDecayAt = ts;
     const leveledUp = grantXpMutable(next.stats, 8);
+
+    const today = localDayKey(ts);
+    if (next.stats.petStarsDay !== today) {
+      next.stats.petStarsDay = today;
+      next.stats.petStarsToday = 0;
+    }
+    const petRoom = Math.max(0, STAR_REWARDS.PET_DAILY_CAP - (next.stats.petStarsToday || 0));
+    const petStars = Math.min(STAR_REWARDS.PET, petRoom);
+    if (petStars > 0) {
+      grantStarsMutable(next.stats, petStars);
+      next.stats.petStarsToday = (next.stats.petStarsToday || 0) + petStars;
+    }
 
     next.lastActivityAt = ts;
     if (next.liveState === 'sleeping') {
@@ -388,6 +559,19 @@ function reduceCare(next, ev) {
 
   if (action === 'feed') {
     const snack = SNACKS[care.snack] || SNACKS.matcha;
+    const cost = Number.isFinite(snack.cost) ? snack.cost : 0;
+    const balance = Number.isFinite(next.stats.stars) ? next.stats.stars : 0;
+    if (cost > 0 && balance < cost) {
+      next.reaction = {
+        kind: 'pet',
+        text: `need ${cost} stars for ${snack.label.toLowerCase()} (have ${balance})`,
+        ts,
+      };
+      return next;
+    }
+    if (cost > 0) {
+      next.stats.stars = balance - cost;
+    }
     next.stats.snacks = (next.stats.snacks || 0) + 1;
     next.stats.energy = clamp((next.stats.energy || 70) + snack.energy, 0, 100);
     next.stats.affection = clamp((next.stats.affection || 70) + snack.affection, 0, 100);
@@ -570,6 +754,7 @@ export function reduce(state, ev) {
     next.stats.energy = clamp((next.stats.energy || 80) - 1, 15, 100);
     next.stats.lastDecayAt = ts;
     grantXpMutable(next.stats, 3);
+    grantStarsMutable(next.stats, STAR_REWARDS.TOOL);
     if (ownsLive) {
       next.turnDots = [...next.turnDots, { error: false }].slice(-48);
       if (String(toolName).toLowerCase().includes('run_command')) {
@@ -606,6 +791,7 @@ export function reduce(state, ev) {
       next.stats.errorsSurvived = (next.stats.errorsSurvived || 0) + 1;
       next.stats.streak = 0;
       next.stats.affection = clamp((next.stats.affection || 70) - 1, 20, 100);
+      grantStarsMutable(next.stats, STAR_REWARDS.ERROR_SURVIVED);
       if (ownsLive && next.turnDots.length > 0) {
         next.turnDots[next.turnDots.length - 1] = { error: true };
       }
@@ -643,6 +829,11 @@ export function reduce(state, ev) {
       const curEnergy = Number.isFinite(next.stats.energy) ? next.stats.energy : 70;
       next.stats.energy = clamp(curEnergy + 3, 0, 100);
       grantXpMutable(next.stats, 10);
+      const streakBonus = Math.min(
+        STAR_REWARDS.TASK_STREAK_CAP,
+        Math.max(0, next.stats.streak - 1) * STAR_REWARDS.TASK_STREAK_STEP
+      );
+      grantStarsMutable(next.stats, STAR_REWARDS.TASK_BASE + streakBonus);
     }
     logEvent = 'Stop';
     shouldLog = true;

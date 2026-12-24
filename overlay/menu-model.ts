@@ -1,6 +1,6 @@
 import { SNACK_ICONS, WARDROBE_ICONS, type SnackId, type WardrobeIconId } from '../ui-shared/icons.ts';
 import type { RendererOutfit } from './render/types.ts';
-import { ITEMS } from './wardrobe.mjs';
+import { isItemUnlocked, ITEMS } from './wardrobe.mjs';
 
 export type MenuTab = 'care' | 'closet' | 'settings';
 
@@ -21,11 +21,15 @@ export type MenuItem =
       icon: string;
       equipped: boolean;
       locked: boolean;
+      buyable?: boolean;
+      price?: number;
       hint: string;
     };
 
 export interface MenuState {
   level: number;
+  stars?: number;
+  ownedItems?: string[];
   outfit: RendererOutfit | null;
   renderer: 'svg' | '3d';
   webglUnavailable: boolean;
@@ -42,37 +46,55 @@ export interface MenuState {
   sprintActive?: boolean;
 }
 
-const SNACK_META: Array<{ id: SnackId; label: string; hint: string }> = [
-  { id: 'matcha', label: 'matcha', hint: '+18 energy' },
-  { id: 'espresso', label: 'espresso', hint: '+30 energy' },
-  { id: 'pocky', label: 'biscuits', hint: '+12 energy' },
-  { id: 'leaf', label: 'leaf', hint: '+14 energy' },
+const SNACK_META: Array<{ id: SnackId; label: string; cost: number; energy: number }> = [
+  { id: 'pocky', label: 'biscuits', cost: 0, energy: 12 },
+  { id: 'leaf', label: 'leaf', cost: 4, energy: 14 },
+  { id: 'matcha', label: 'matcha', cost: 6, energy: 18 },
+  { id: 'espresso', label: 'espresso', cost: 10, energy: 30 },
+  { id: 'boba', label: 'boba', cost: 12, energy: 22 },
+  { id: 'ramen', label: 'ramen', cost: 16, energy: 42 },
 ];
 
 export const MENU_TABS: MenuTab[] = ['care', 'closet', 'settings'];
 
 export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
   const level = Number.isFinite(s.level) ? s.level : 1;
-  const outfit = s.outfit || { head: null, neck: null, muka: null };
+  const stars = typeof s.stars === 'number' && Number.isFinite(s.stars) ? Math.max(0, Math.floor(s.stars)) : null;
+  const owned = Array.isArray(s.ownedItems) ? s.ownedItems : [];
+  const outfit = s.outfit || { head: null, neck: null, muka: null, hoodie: null };
 
   const care: MenuItem[] = [
     { kind: 'action', id: 'pet-nene', label: 'pet nene' },
     { kind: 'action', id: 'pet-muka', label: 'tickle muka' },
     { kind: 'action', id: 'sprint', label: s.sprintActive ? 'end sprint' : 'focus sprint' },
-    ...SNACK_META.map((sn) => ({
-      kind: 'swatch' as const,
-      id: `snack:${sn.id}`,
-      label: sn.label,
-      icon: SNACK_ICONS[sn.id],
-      equipped: false,
-      locked: false,
-      hint: sn.hint,
-    })),
+    ...SNACK_META.map((sn) => {
+      const cantAfford = sn.cost > 0 && stars !== null && stars < sn.cost;
+      const hint = sn.cost === 0 ? `free · +${sn.energy}` : `${sn.cost} ★ · +${sn.energy}`;
+      return {
+        kind: 'swatch' as const,
+        id: `snack:${sn.id}`,
+        label: sn.label,
+        icon: SNACK_ICONS[sn.id],
+        equipped: false,
+        locked: cantAfford,
+        price: sn.cost,
+        hint,
+      };
+    }),
   ];
 
   const closet: MenuItem[] = ITEMS.map((item) => {
-    const locked = level < item.level;
-    const equipped = outfit[item.slot as 'head' | 'neck' | 'muka'] === item.id;
+    const unlockedByLevelOrBuy = isItemUnlocked(item, level, owned);
+    const canBuy = !unlockedByLevelOrBuy && stars !== null && stars >= item.price;
+    const locked = !unlockedByLevelOrBuy && !canBuy;
+    const equipped = outfit[item.slot as 'head' | 'neck' | 'muka' | 'hoodie'] === item.id;
+    const hint = equipped
+      ? 'wearing'
+      : unlockedByLevelOrBuy
+        ? item.slot
+        : canBuy
+          ? `buy ${item.price} ★`
+          : `${item.price} ★ · lv ${item.level}`;
     return {
       kind: 'swatch' as const,
       id: item.id,
@@ -80,7 +102,9 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
       icon: WARDROBE_ICONS[item.id as WardrobeIconId] || '',
       equipped,
       locked,
-      hint: locked ? `lv ${item.level}` : equipped ? 'wearing' : item.slot,
+      buyable: canBuy,
+      price: item.price,
+      hint,
     };
   });
 

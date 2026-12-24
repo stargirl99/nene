@@ -5,6 +5,7 @@ export interface RendererOutfit {
   head?: string | null;
   neck?: string | null;
   muka?: string | null;
+  hoodie?: string | null;
   coat?: boolean;
   blanket?: boolean;
   headphones?: boolean;

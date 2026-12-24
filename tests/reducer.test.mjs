@@ -473,6 +473,61 @@ test('isSpawnToolEvent matches invoke_subagent, run_workflow, and swarm add only
   assert.equal(isSpawnToolEvent('read_file', {}), false);
 });
 
+test('stars currency earns across tasks, non-dev rewards, check-in, and pets with daily cap', () => {
+  let s = createDefaultState(1000);
+  assert.equal(s.stats.stars, 50);
+
+  // Any clean task completion grants base + streak stars
+  s = reduce(s, { v: 1, ts: 2000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' });
+  assert.equal(s.stats.stars, 62);
+
+  // Daily check-in grants once per local date
+  s = reduce(s, { v: 1, ts: 3000, kind: 'care', conv: '', care: { action: 'checkin', date: '2026-12-24', streakDays: 3 } });
+  assert.equal(s.stats.stars, 102); // +30 base + 10 streak
+  s = reduce(s, { v: 1, ts: 4000, kind: 'care', conv: '', care: { action: 'checkin', date: '2026-12-24', streakDays: 3 } });
+  assert.equal(s.stats.stars, 102, 'second check-in on same day is a no-op');
+
+  // Non-dev sprint and stretch rewards
+  s = reduce(s, { v: 1, ts: 5000, kind: 'care', conv: '', care: { action: 'reward', kind: 'sprint' } });
+  assert.equal(s.stats.stars, 142);
+  s = reduce(s, { v: 1, ts: 6000, kind: 'care', conv: '', care: { action: 'reward', kind: 'stretch' } });
+  assert.equal(s.stats.stars, 157);
+
+  // Petting caps at 30 stars per day
+  const beforePets = s.stats.stars;
+  for (let i = 0; i < 15; i++) {
+    s = reduce(s, { v: 1, ts: 7000 + i * 100, kind: 'care', conv: '', care: { action: 'pet_nene' } });
+  }
+  assert.equal(s.stats.stars, beforePets + 30);
+});
+
+test('buying snacks and closet items deducts stars and guards insufficient balance', () => {
+  let s = createDefaultState(1000);
+  s.stats.stars = 5;
+
+  // Paid snack when short on stars does not deduct or feed
+  const shortFeed = reduce(s, { v: 1, ts: 2000, kind: 'care', conv: '', care: { action: 'feed', snack: 'boba' } });
+  assert.equal(shortFeed.stats.stars, 5);
+  assert.equal(shortFeed.stats.snacks, 0);
+  assert.ok(shortFeed.reaction?.text.includes('need 12 stars'));
+
+  // Free biscuits always work even at 0 stars
+  s.stats.stars = 0;
+  const freeFeed = reduce(s, { v: 1, ts: 2500, kind: 'care', conv: '', care: { action: 'feed', snack: 'pocky' } });
+  assert.equal(freeFeed.stats.stars, 0);
+  assert.equal(freeFeed.stats.snacks, 1);
+
+  // Buying a closet item early unlocks it permanently
+  s.stats.stars = 70;
+  const bought = reduce(s, { v: 1, ts: 3000, kind: 'care', conv: '', care: { action: 'buy_item', itemId: 'hoodie-sage' } });
+  assert.equal(bought.stats.stars, 10);
+  assert.ok(bought.stats.ownedItems.includes('hoodie-sage'));
+
+  // Buying same item again is a no-op
+  const dup = reduce(bought, { v: 1, ts: 3500, kind: 'care', conv: '', care: { action: 'buy_item', itemId: 'hoodie-sage' } });
+  assert.equal(dup.stats.stars, 10);
+});
+
 
 
 

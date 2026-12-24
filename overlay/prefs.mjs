@@ -19,6 +19,7 @@ export const DEFAULT_PREFS = {
     head: null,
     neck: null,
     muka: null,
+    hoodie: null,
   },
   layout: null,
   breakNudges: true,

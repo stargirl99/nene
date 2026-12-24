@@ -91,6 +91,13 @@ export function createDefaultState(now = Date.now()) {
       energy: 86,
       xp: 0,
       level: 1,
+      stars: 50,
+      ownedItems: [],
+      lastCheckinDate: '',
+      petStarsDay: '',
+      petStarsToday: 0,
+      playStarsDay: '',
+      playStarsToday: 0,
       pats: 0,
       snacks: 0,
       tasksCompleted: 0,
@@ -137,7 +144,25 @@ function hydrateState(parsed) {
       typeof parsed.pendingRunCmdAt === 'number' && Number.isFinite(parsed.pendingRunCmdAt)
         ? parsed.pendingRunCmdAt
         : 0,
-    stats: { ...base.stats, ...(parsed.stats || {}) },
+    stats: (() => {
+      const merged = { ...base.stats, ...(parsed.stats || {}) };
+      if (typeof parsed.stats?.stars !== 'number' || !Number.isFinite(parsed.stats.stars)) {
+        const tasks = Number(merged.tasksCompleted) || 0;
+        const lv = Math.max(1, Number(merged.level) || 1);
+        merged.stars = 50 + Math.min(200, tasks * 8 + (lv - 1) * 15);
+      } else {
+        merged.stars = Math.max(0, Math.floor(merged.stars));
+      }
+      merged.ownedItems = Array.isArray(parsed.stats?.ownedItems)
+        ? Array.from(new Set(parsed.stats.ownedItems.filter((x) => typeof x === 'string' && x.trim())))
+        : [];
+      merged.lastCheckinDate = typeof merged.lastCheckinDate === 'string' ? merged.lastCheckinDate : '';
+      merged.petStarsDay = typeof merged.petStarsDay === 'string' ? merged.petStarsDay : '';
+      merged.petStarsToday = Number.isFinite(merged.petStarsToday) ? Math.max(0, Math.floor(merged.petStarsToday)) : 0;
+      merged.playStarsDay = typeof merged.playStarsDay === 'string' ? merged.playStarsDay : '';
+      merged.playStarsToday = Number.isFinite(merged.playStarsToday) ? Math.max(0, Math.floor(merged.playStarsToday)) : 0;
+      return merged;
+    })(),
     log: Array.isArray(parsed.log) ? parsed.log.slice(0, MAX_LOG_ENTRIES) : base.log,
   };
 }

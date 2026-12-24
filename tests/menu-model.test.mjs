@@ -61,7 +61,7 @@ test('buildMenuModel reflects wardrobe locks, equipped state, stream control, an
   const starPin = lv3.closet.find((i) => i.id === 'star-pin');
   const catEars = lv3.closet.find((i) => i.id === 'cat-ears');
   assert.equal(starPin?.locked, true);
-  assert.equal(starPin?.hint, 'lv 10');
+  assert.equal(starPin?.hint, '120 ★ · lv 10');
   assert.equal(catEars?.locked, false);
 
   const lv5 = buildMenuModel(sampleState({ level: 5, outfit: { head: 'beanie', neck: null, muka: null } }));
@@ -91,13 +91,37 @@ test('buildMenuModel reflects wardrobe locks, equipped state, stream control, an
 
 test('menu care tab shows focus sprint when inactive and end sprint when active', () => {
   const idle = buildMenuModel(sampleState({ sprintActive: false }));
-  assert.equal(idle.care.length, 7);
+  assert.equal(idle.care.length, 9);
   const startItem = idle.care.find((i) => i.id === 'sprint');
   assert.deepEqual(startItem, { kind: 'action', id: 'sprint', label: 'focus sprint' });
 
   const active = buildMenuModel(sampleState({ sprintActive: true }));
   const endItem = active.care.find((i) => i.id === 'sprint');
   assert.deepEqual(endItem, { kind: 'action', id: 'sprint', label: 'end sprint' });
+});
+
+test('stars balance controls snack affordability and early closet purchases', () => {
+  const broke = buildMenuModel(sampleState({ level: 1, stars: 0, ownedItems: [] }));
+  const biscuits = broke.care.find((i) => i.id === 'snack:pocky');
+  const boba = broke.care.find((i) => i.id === 'snack:boba');
+  const sage = broke.closet.find((i) => i.id === 'hoodie-sage');
+  assert.equal(biscuits?.locked, false);
+  assert.equal(biscuits?.hint, 'free · +12');
+  assert.equal(boba?.locked, true);
+  assert.equal(sage?.locked, true);
+  assert.equal(sage?.buyable, false);
+
+  const rich = buildMenuModel(sampleState({ level: 1, stars: 70, ownedItems: [] }));
+  const sageBuyable = rich.closet.find((i) => i.id === 'hoodie-sage');
+  assert.equal(sageBuyable?.locked, false);
+  assert.equal(sageBuyable?.buyable, true);
+  assert.equal(sageBuyable?.hint, 'buy 60 ★');
+
+  const owned = buildMenuModel(sampleState({ level: 1, stars: 0, ownedItems: ['hoodie-sage'] }));
+  const sageOwned = owned.closet.find((i) => i.id === 'hoodie-sage');
+  assert.equal(sageOwned?.locked, false);
+  assert.equal(sageOwned?.buyable, false);
+  assert.equal(sageOwned?.hint, 'hoodie');
 });
 
 test('nextFocusIndex skips locked swatches and wraps Home/End cleanly', () => {

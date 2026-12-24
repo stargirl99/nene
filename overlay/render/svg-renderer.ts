@@ -95,8 +95,8 @@ export class SvgRenderer implements Renderer {
             <stop offset="100%" stop-color="#1A1D29"/>
           </linearGradient>
           <linearGradient id="ov-hoodie" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#3A3E50"/>
-            <stop offset="100%" stop-color="#262A38"/>
+            <stop id="ov-hoodie-top" offset="0%" stop-color="#3A3E50"/>
+            <stop id="ov-hoodie-bot" offset="100%" stop-color="#262A38"/>
           </linearGradient>
           <linearGradient id="ov-iris" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#76492B"/>
@@ -133,7 +133,7 @@ export class SvgRenderer implements Renderer {
               <path d="M43 130 Q75 137 107 130" fill="none" stroke="#D9A45B" stroke-width="2.2" stroke-linecap="round"/>
             </g>
             <path d="M66 94 Q75 104 84 94 Z" fill="#EAE0D0" stroke="#141620" stroke-width="1.5"/>
-            <path d="M52 96 Q64 108 75 106 Q86 108 98 96 C95 90, 55 90, 52 96 Z"
+            <path id="ov-hood-collar" d="M52 96 Q64 108 75 106 Q86 108 98 96 C95 90, 55 90, 52 96 Z"
                   fill="#2F3343" stroke="#141620" stroke-width="1.8"/>
             <g id="ov-outfit-scarf" visibility="hidden">
               <path d="M50 93 Q75 106 100 93 C102 102, 95 109, 75 109 C55 109, 48 102, 50 93 Z"
@@ -490,6 +490,15 @@ export class SvgRenderer implements Renderer {
     this.ovOutfitBeanie.setAttribute('visibility', o?.head === 'beanie' ? 'visible' : 'hidden');
     this.ovOutfitStarPin.setAttribute('visibility', hasStarPin ? 'visible' : 'hidden');
     this.ovHairpinDefault.setAttribute('visibility', hasStarPin ? 'hidden' : 'visible');
+    const hoodiePalette: Record<string, [string, string, string]> = {
+      'hoodie-sage': ['#496356', '#33483D', '#2A3B32'],
+      'hoodie-cream': ['#E3D9C8', '#C6B9A4', '#B5A790'],
+      'hoodie-berry': ['#68425A', '#4B2E41', '#3E2536'],
+    };
+    const hp = (o?.hoodie && hoodiePalette[o.hoodie]) || ['#3A3E50', '#262A38', '#2F3343'];
+    this.neneSvg?.querySelector('#ov-hoodie-top')?.setAttribute('stop-color', hp[0]);
+    this.neneSvg?.querySelector('#ov-hoodie-bot')?.setAttribute('stop-color', hp[1]);
+    this.neneSvg?.querySelector('#ov-hood-collar')?.setAttribute('fill', hp[2]);
     if (this.mukaBowtie) {
       const hasBowtie = o?.muka === 'muka-bowtie' || o?.muka === 'bowtie';
       this.mukaBowtie.setAttribute('visibility', hasBowtie ? 'visible' : 'hidden');

@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
   setActorBox: (box) => ipcRenderer.send('muka:actor-box', box || null),
   pet: (target) => ipcRenderer.invoke('muka:pet', target),
   feed: (snack) => ipcRenderer.invoke('muka:feed', snack),
+  buyItem: (itemId) => ipcRenderer.invoke('muka:buy', itemId),
+  reward: (kind) => ipcRenderer.invoke('muka:reward', kind),
   setPreview: (state) => ipcRenderer.invoke('muka:preview', state),
   getPrefs: () => ipcRenderer.invoke('muka:prefs-get'),
   setPrefs: (patch) => ipcRenderer.invoke('muka:prefs-set', patch),

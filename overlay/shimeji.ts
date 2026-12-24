@@ -119,6 +119,8 @@ interface OverlayApi {
   setActorBox?: (box: Box | null) => void;
   pet: (target: 'nene' | 'muka') => Promise<PetSnapshot>;
   feed: (snack: string) => Promise<PetSnapshot>;
+  buyItem?: (itemId: string) => Promise<PetSnapshot>;
+  reward?: (kind: 'sprint' | 'stretch' | 'play') => Promise<PetSnapshot>;
   setPreview: (state: string) => Promise<PetSnapshot>;
   getPrefs: () => Promise<OverlayPrefs>;
   setPrefs: (patch: Partial<OverlayPrefs>) => Promise<OverlayPrefs>;
@@ -344,6 +346,7 @@ function effectiveOutfit(): RendererOutfit {
     head: currentOutfit?.head ?? null,
     neck: currentOutfit?.neck ?? null,
     muka: currentOutfit?.muka ?? null,
+    hoodie: currentOutfit?.hoodie ?? null,
     coat: Boolean(currentOutfit?.coat || currentOutfit?.neck === 'winter-coat'),
     blanket: blanketActive,
     headphones: sprintActive,
@@ -507,9 +510,12 @@ function checkSprintStatus(wallNow: number) {
     lastBreakNudgeAt = wallNow;
     breakNudgeActive = false;
     if (!isStreamMode) {
+      window.mukaOverlay?.reward?.('sprint').then((updated) => {
+        if (updated) applySnapshot(updated);
+      });
       window.mukaOverlay?.notify?.({
         title: 'Sprint done',
-        body: '25 minutes. stretch for a sec?',
+        body: '25 minutes (+40 stars). stretch for a sec?',
       });
       window.mukaOverlay?.setPrefs({ sprintEndsAt: 0 });
     }
@@ -1728,6 +1734,9 @@ window.addEventListener('mouseup', async (e) => {
         const head = lastFrameData.muka.points[0] || lastFrameData.pos;
         burst('spark', head.x, head.y - 12, 10);
         maybeSpeak('wee', 'muka', false);
+        window.mukaOverlay?.reward?.('play').then((updated) => {
+          if (updated) applySnapshot(updated);
+        });
       } else {
         lastMukaClickAt = nowClick;
         await triggerPet('muka');
@@ -1823,10 +1832,13 @@ nudgeStretchBtn.addEventListener('click', (e) => {
   activeEventTimes = [];
   lastBreakNudgeAt = Date.now();
   reactionKind = 'pet';
-  reactionText = 'nice! fresh shoulders, fresh code.';
+  reactionText = 'nice! fresh shoulders (+15 stars)';
   reactionUntil = performance.now() + 2600;
   maybeSpeak(reactionText, 'nene', false);
   burst('heart', lastFrameData.pos.x, lastFrameData.pos.y - 90, 5);
+  window.mukaOverlay?.reward?.('stretch').then((updated) => {
+    if (updated) applySnapshot(updated);
+  });
 });
 
 nudgeLaterBtn.addEventListener('click', (e) => {
@@ -1838,6 +1850,8 @@ nudgeLaterBtn.addEventListener('click', (e) => {
 function getMenuModel() {
   return buildMenuModel({
     level: snap.stats?.level || 1,
+    stars: typeof snap.stats?.stars === 'number' ? snap.stats.stars : 0,
+    ownedItems: Array.isArray(snap.stats?.ownedItems) ? snap.stats.ownedItems : [],
     outfit: currentOutfit,
     renderer: activeRendererKind,
     webglUnavailable,
@@ -1892,8 +1906,24 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       await triggerFeed(snackId);
       return;
     }
+    if (item.buyable) {
+      const updated = await window.mukaOverlay?.buyItem?.(item.id);
+      if (updated) applySnapshot(updated);
+      const ownedNow = Array.isArray(snap.stats?.ownedItems) ? snap.stats.ownedItems : [];
+      if (ownedNow.includes(item.id)) {
+        const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1, ownedNow);
+        currentOutfit = nextOutfit;
+        renderer.setOutfit?.(effectiveOutfit());
+        await window.mukaOverlay?.setPrefs({ outfit: nextOutfit });
+        burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 86, 12);
+        burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 72, 8);
+      }
+      renderMenu(true);
+      return;
+    }
     try {
-      const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1);
+      const ownedNow = Array.isArray(snap.stats?.ownedItems) ? snap.stats.ownedItems : [];
+      const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1, ownedNow);
       currentOutfit = nextOutfit;
       renderer.setOutfit?.(effectiveOutfit());
       await window.mukaOverlay?.setPrefs({ outfit: nextOutfit });
@@ -1987,7 +2017,8 @@ function renderMenu(preserveFocus = false) {
   title.textContent = 'nene & muka';
   const stats = document.createElement('span');
   stats.className = 'ctx-stats';
-  stats.textContent = `lv ${snap.stats.level} · mood ${Math.round(snap.stats.affection)}`;
+  const starCount = typeof snap.stats?.stars === 'number' ? snap.stats.stars : 0;
+  stats.textContent = `lv ${snap.stats.level} · ${starCount} ★ · mood ${Math.round(snap.stats.affection)}`;
   header.append(title, stats);
   ctxMenu.appendChild(header);
 
@@ -2131,7 +2162,7 @@ function buildSwatchButton(
 ): HTMLButtonElement {
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = 'ctx-swatch' + (item.equipped ? ' equipped' : '');
+  btn.className = 'ctx-swatch' + (item.equipped ? ' equipped' : '') + (item.buyable ? ' buyable' : '');
   btn.disabled = item.locked;
 
   const iconWrap = document.createElement('span');
@@ -2248,6 +2279,18 @@ async function triggerPet(target: 'nene' | 'muka') {
 }
 
 async function triggerFeed(snack: string) {
+  const beforeStars = typeof snap.stats?.stars === 'number' ? snap.stats.stars : 0;
+  const updated = await window.mukaOverlay?.feed(snack);
+  if (updated) {
+    applySnapshot(updated);
+    const shortMsg = updated.reaction?.text || '';
+    if (shortMsg.startsWith('need ') && (updated.stats?.stars ?? beforeStars) === beforeStars) {
+      reactionKind = 'pet';
+      reactionText = shortMsg;
+      reactionUntil = performance.now() + 2600;
+      return;
+    }
+  }
   buffs = applySnackBuff(buffs, snack, simNowMs);
   if (snack === 'leaf') {
     const lx = Math.max(
@@ -2270,9 +2313,10 @@ async function triggerFeed(snack: string) {
       color: '#7EA88C',
       kind: 'leaf',
     });
-    const updated = await window.mukaOverlay?.feed(snack);
-    if (updated) {
-      applySnapshot(updated);
+    if (updated?.reaction?.text) {
+      reactionKind = 'snack';
+      reactionText = updated.reaction.text;
+      reactionUntil = performance.now() + 3400;
     }
     return;
   }
@@ -2281,13 +2325,9 @@ async function triggerFeed(snack: string) {
   reactionKind = 'snack';
   reactionUntil = now + 3400;
   renderer.triggerSquish?.(0.15);
-  burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 72, 7);
-  burst('heart', lastFrameData.pos.x, lastFrameData.pos.y - 95, 3);
-  const updated = await window.mukaOverlay?.feed(snack);
-  if (updated) {
-    applySnapshot(updated);
-    if (updated.reaction?.text) reactionText = updated.reaction.text;
-  }
+  burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 72, snack === 'ramen' ? 11 : 7);
+  burst('heart', lastFrameData.pos.x, lastFrameData.pos.y - 95, snack === 'boba' ? 6 : 3);
+  if (updated?.reaction?.text) reactionText = updated.reaction.text;
   maybeSpeak(reactionText || 'yum!', 'nene', false);
 }
 

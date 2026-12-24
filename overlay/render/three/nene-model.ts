@@ -32,9 +32,16 @@ export interface OutfitConfig {
   head?: string | null;
   neck?: string | null;
   muka?: string | null;
+  hoodie?: string | null;
   coat?: boolean;
   blanket?: boolean;
 }
+
+const HOODIE_SWATCHES: Record<string, { main: string; dark: string }> = {
+  'hoodie-sage': { main: '#3E5549', dark: '#2E4137' },
+  'hoodie-cream': { main: '#D9CEBC', dark: '#BEB19C' },
+  'hoodie-berry': { main: '#59384D', dark: '#412738' },
+};
 
 export interface NeneRig {
   root: THREE.Group;
@@ -163,8 +170,11 @@ export function buildNene(): NeneRig {
     new THREE.Vector2(19.5, 24),
     new THREE.Vector2(13, 28),
   ];
+  // Per-rig cloned hoodie materials so colorway switches never mutate shared toon material cache.
+  const hoodieMat = track(toon(PALETTE.hoodie).clone());
+  const hoodieDarkMat = track(toon(PALETTE.hoodieDark).clone());
   const hoodieMesh = addOutline(
-    new THREE.Mesh(track(new THREE.LatheGeometry(hoodiePts, 24)), toon(PALETTE.hoodie)),
+    new THREE.Mesh(track(new THREE.LatheGeometry(hoodiePts, 24)), hoodieMat),
     1.6
   );
   hoodieMesh.position.set(0, 4, 0);
@@ -172,7 +182,7 @@ export function buildNene(): NeneRig {
 
   // Hood collar + cream inner tee
   const hoodCollar = addOutline(
-    new THREE.Mesh(track(new THREE.TorusGeometry(17.5, 4.8, 12, 24)), toon(PALETTE.hoodieDark)),
+    new THREE.Mesh(track(new THREE.TorusGeometry(17.5, 4.8, 12, 24)), hoodieDarkMat),
     1.3
   );
   hoodCollar.rotation.x = Math.PI / 2 + 0.12;
@@ -231,7 +241,7 @@ export function buildNene(): NeneRig {
     const upperArm = new THREE.Group();
     shoulder.add(upperArm);
     const upperMesh = addOutline(
-      new THREE.Mesh(track(new THREE.CapsuleGeometry(5.6, 8, 6, 12)), toon(PALETTE.hoodie)),
+      new THREE.Mesh(track(new THREE.CapsuleGeometry(5.6, 8, 6, 12)), hoodieMat),
       1.4
     );
     upperMesh.position.set(0, -7, 0);
@@ -241,7 +251,7 @@ export function buildNene(): NeneRig {
     forearm.position.set(0, -14, 0);
     upperArm.add(forearm);
     const foreMesh = addOutline(
-      new THREE.Mesh(track(new THREE.CapsuleGeometry(5.8, 7, 6, 12)), toon(PALETTE.hoodie)),
+      new THREE.Mesh(track(new THREE.CapsuleGeometry(5.8, 7, 6, 12)), hoodieMat),
       1.4
     );
     foreMesh.position.set(0, -6, 0);
@@ -610,6 +620,9 @@ export function buildNene(): NeneRig {
       hairpinGroup.visible = !hasStarPin;
       winterCoat.visible = Boolean(o?.coat || o?.neck === 'winter-coat');
       blanket.visible = Boolean(o?.blanket);
+      const swatch = o?.hoodie && o.hoodie in HOODIE_SWATCHES ? HOODIE_SWATCHES[o.hoodie] : null;
+      hoodieMat.color.set(swatch ? swatch.main : PALETTE.hoodie);
+      hoodieDarkMat.color.set(swatch ? swatch.dark : PALETTE.hoodieDark);
     },
     setHeadphones(on: boolean) {
       hpHead.visible = on;

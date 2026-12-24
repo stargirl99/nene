@@ -103,6 +103,8 @@ export type PetSnapshot = {
     xp: number;
     level: number;
     nextLevelXp: number;
+    stars?: number;
+    ownedItems?: string[];
   };
   work?: Array<{
     id: string;

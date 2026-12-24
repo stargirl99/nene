@@ -415,6 +415,14 @@ button:focus-visible {
   background: color-mix(in srgb, var(--amber) 14%, var(--paper));
 }
 
+.ctx-swatch.buyable {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+}
+
+.ctx-swatch.buyable .ctx-swatch-hint {
+  color: var(--amber);
+}
+
 .ctx-swatch:disabled {
   opacity: 0.45;
   cursor: not-allowed;

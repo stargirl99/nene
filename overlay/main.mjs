@@ -228,6 +228,9 @@ function emitMomentum(reactions) {
   if (Array.isArray(reactions)) {
     for (const r of reactions) {
       broadcast('muka:reaction', r);
+      if (r?.kind === 'comeback') {
+        emitCareAndPush({ action: 'reward', kind: 'comeback' });
+      }
     }
   }
   const nextStruggling = momentum.isStruggling();
@@ -256,6 +259,9 @@ function sendMemoryLineIfReady() {
   const yesterday = loadDiaryDay(dataDir, prevCalendarDate(today));
   const dates = listDiaryDates(dataDir, defaultLocalDate, now);
   const streakDays = diaryStreakDays(dates, today, todayActive);
+  if (currentState.stats?.lastCheckinDate !== today) {
+    emitCareAndPush({ action: 'checkin', date: today, streakDays });
+  }
   const line = pickMemoryLine({
     streakDays,
     yesterday,
@@ -1465,6 +1471,14 @@ ipcMain.handle('muka:pet', (_e, target = 'nene') => {
 
 ipcMain.handle('muka:feed', (_e, snackId = 'matcha') => {
   return emitCareAndPush({ action: 'feed', snack: snackId });
+});
+
+ipcMain.handle('muka:buy', (_e, itemId = '') => {
+  return emitCareAndPush({ action: 'buy_item', itemId: typeof itemId === 'string' ? itemId : '' });
+});
+
+ipcMain.handle('muka:reward', (_e, kind = '') => {
+  return emitCareAndPush({ action: 'reward', kind: typeof kind === 'string' ? kind : '' });
 });
 
 ipcMain.handle('muka:preview', (_e, requested = '') => {
