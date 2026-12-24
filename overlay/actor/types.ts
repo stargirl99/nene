@@ -67,6 +67,13 @@ export type PropId = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier' | 'b
 
 export type MukaMode = 'follow' | 'head' | 'beside' | 'curl' | 'scurry' | 'target' | 'spin' | 'nudge';
 
+export type MukaHints = {
+  cardRect: Box | null;
+  cardId: string | null;
+  shake: boolean;
+  leafAt: Vec | null;
+};
+
 export type MascotState =
   | 'idle'
   | 'thinking'
@@ -161,6 +168,7 @@ export type BrainCtx = {
   anchor: Vec | null;
   avoidRects?: Box[];
   daypart?: Daypart;
+  muka?: MukaHints;
   rng: () => number;
 };
 

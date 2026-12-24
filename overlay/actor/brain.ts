@@ -1,6 +1,7 @@
 import { createBehaviors } from './behaviors.ts';
 import { createIntroSequence, type IntroHandle, type IntroOptions } from './intro.ts';
 import { createInitialMuka, mukaModeForState, mukaStep } from './muka.ts';
+import { createMukaDirector } from './muka-director.ts';
 import { physicsStep } from './physics.ts';
 import { createReflexes, resolveDrop } from './reflexes.ts';
 import {
@@ -33,6 +34,7 @@ export interface BrainHandle {
   isIntroActive(): boolean;
   drainEvents(): ActorEvent[];
   startle(): void;
+  requestMukaSpin(): void;
 }
 
 export function createBrain(rng: () => number): BrainHandle {
@@ -53,6 +55,7 @@ export function createBrain(rng: () => number): BrainHandle {
   let mukaFacing: 1 | -1 = -1;
   let intro: IntroHandle | null = null;
   const reflexes = createReflexes(rng);
+  const mukaDirector = createMukaDirector(rng);
   const events: ActorEvent[] = [];
   let lastSurfaces: Surface[] = [];
   let lastNow = 0;
@@ -202,14 +205,22 @@ export function createBrain(rng: () => number): BrainHandle {
       }
 
       const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
-      const mMode = mukaModeForState(c.snap.state, 'reflex', pose);
+      const intent = mukaDirector.step(
+        ctx,
+        { pose, behavior: 'reflex', pos: body.pos },
+        mukaPoints[0] ?? body.pos,
+        c.now
+      );
+      const dirEvs = mukaDirector.drainEvents();
+      if (dirEvs.length > 0) events.push(...dirEvs);
       mukaPoints = mukaStep(
         mukaPoints,
         { pos: body.pos, facing: body.facing, pose, rotation },
-        mMode,
+        intent.mode,
         elapsedSec,
         dt,
-        c.bounds
+        c.bounds,
+        intent.target
       );
       if (Math.abs(mukaPoints[0].x - prevHeadX) > 0.25) {
         mukaFacing = mukaPoints[0].x > prevHeadX ? 1 : -1;
@@ -234,7 +245,7 @@ export function createBrain(rng: () => number): BrainHandle {
         bubbleAnchor,
         muka: {
           points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
-          mode: mMode,
+          mode: intent.mode,
           facing: mukaFacing,
         },
         behavior: 'reflex',
@@ -366,14 +377,23 @@ export function createBrain(rng: () => number): BrainHandle {
             : 'default');
 
     const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
-    const mMode = mukaModeForState(c.snap.state, active?.id || 'wander', pose);
+    const intent = mukaDirector.step(
+      ctx,
+      { pose, behavior: active?.id || 'wander', pos: body.pos },
+      mukaPoints[0] ?? body.pos,
+      c.now
+    );
+    const dirEvs = mukaDirector.drainEvents();
+    if (dirEvs.length > 0) events.push(...dirEvs);
+    const mMode = intent.mode;
     mukaPoints = mukaStep(
       mukaPoints,
       { pos: body.pos, facing: body.facing, pose, rotation },
       mMode,
       elapsedSec,
       dt,
-      c.bounds
+      c.bounds,
+      intent.target
     );
     if (Math.abs(mukaPoints[0].x - prevHeadX) > 0.25) {
       mukaFacing = mukaPoints[0].x > prevHeadX ? 1 : -1;
@@ -501,6 +521,9 @@ export function createBrain(rng: () => number): BrainHandle {
       if (!body || body.mode !== 'ground') return;
       body = { ...body, vel: { x: body.vel.x, y: -360 }, mode: 'air', surfaceId: null };
       prevMode = 'air';
+    },
+    requestMukaSpin() {
+      mukaDirector.requestSpin(lastNow);
     },
   };
 }
