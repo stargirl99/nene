@@ -66,29 +66,41 @@ export function physicsStep(
   }
 
   // Re-snap if the surface moved out from under the body (e.g. window resize).
+  // Dynamic ledges and interior walls drop into air when removed instead of teleporting.
   if (mode === 'ground' || mode === 'wall' || mode === 'ceiling') {
     let curSurf = surfaces.find((s) => s.id === surfaceId);
-    if (!curSurf) {
-      const kinds =
-        mode === 'ground'
-          ? (['floor', 'ledge'] as const)
-          : mode === 'wall'
-            ? (['wall-left', 'wall-right'] as const)
-            : (['ceiling'] as const);
-      const near = nearestSurface({ x, y }, surfaces, [...kinds]);
-      curSurf = near.surface;
-      surfaceId = curSurf.id;
-    }
+    const dynamicMissing =
+      !curSurf &&
+      surfaceId &&
+      ((mode === 'ground' && surfaceId !== 'floor') ||
+        (mode === 'wall' && surfaceId !== 'wall-left' && surfaceId !== 'wall-right'));
 
-    if (mode === 'ground') {
-      y = curSurf.a.y;
-      x = Math.max(curSurf.a.x, Math.min(curSurf.b.x, x));
-    } else if (mode === 'wall') {
-      x = curSurf.a.x;
-      y = Math.max(curSurf.a.y, Math.min(curSurf.b.y, y));
-    } else if (mode === 'ceiling') {
-      y = curSurf.a.y;
-      x = Math.max(curSurf.a.x, Math.min(curSurf.b.x, x));
+    if (dynamicMissing) {
+      mode = 'air';
+      surfaceId = null;
+    } else {
+      if (!curSurf) {
+        const kinds =
+          mode === 'ground'
+            ? (['floor', 'ledge'] as const)
+            : mode === 'wall'
+              ? (['wall-left', 'wall-right'] as const)
+              : (['ceiling'] as const);
+        const near = nearestSurface({ x, y }, surfaces, [...kinds]);
+        curSurf = near.surface;
+        surfaceId = curSurf.id;
+      }
+
+      if (mode === 'ground') {
+        y = curSurf.a.y;
+        x = Math.max(curSurf.a.x, Math.min(curSurf.b.x, x));
+      } else if (mode === 'wall') {
+        x = curSurf.a.x;
+        y = Math.max(curSurf.a.y, Math.min(curSurf.b.y, y));
+      } else if (mode === 'ceiling') {
+        y = curSurf.a.y;
+        x = Math.max(curSurf.a.x, Math.min(curSurf.b.x, x));
+      }
     }
   }
 
