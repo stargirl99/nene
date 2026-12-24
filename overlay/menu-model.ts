@@ -30,6 +30,7 @@ export interface MenuState {
   renderer: 'svg' | '3d';
   webglUnavailable: boolean;
   voice: boolean;
+  foley?: boolean;
   roam: boolean;
   bubble: boolean;
   nudges: boolean;
@@ -38,6 +39,7 @@ export interface MenuState {
   stream: boolean;
   streamBg: 'transparent' | 'chroma' | 'dark';
   autostart: boolean;
+  sprintActive?: boolean;
 }
 
 const SNACK_META: Array<{ id: SnackId; label: string; hint: string }> = [
@@ -56,6 +58,7 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
   const care: MenuItem[] = [
     { kind: 'action', id: 'pet-nene', label: 'pet nene' },
     { kind: 'action', id: 'pet-muka', label: 'tickle muka' },
+    { kind: 'action', id: 'sprint', label: s.sprintActive ? 'end sprint' : 'focus sprint' },
     ...SNACK_META.map((sn) => ({
       kind: 'swatch' as const,
       id: `snack:${sn.id}`,
@@ -101,6 +104,7 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
       ],
     },
     { kind: 'toggle', id: 'voice', label: 'voice', on: s.voice },
+    { kind: 'toggle', id: 'foley', label: 'foley', on: s.foley ?? true },
     { kind: 'toggle', id: 'roam', label: 'roam', on: s.roam },
     { kind: 'toggle', id: 'bubble', label: 'thought bubble', on: s.bubble },
     { kind: 'toggle', id: 'nudges', label: 'break nudges', on: s.nudges },
