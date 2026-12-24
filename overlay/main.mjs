@@ -35,6 +35,7 @@ import {
   shouldQuitForMissingAg,
 } from './presence.mjs';
 import { createStreamWindow, STREAM_HEIGHT, STREAM_WIDTH } from './stream-window.mjs';
+import { APP_USER_MODEL_ID, registerToastIdentity } from './toast-identity.mjs';
 import { approvalToastFor, toastFor } from './toasts.mjs';
 import { classifyUia, createLayoutMemory } from './uia-classify.mjs';
 import { DEFAULT_UIA_RULES } from './uia-rules.mjs';
@@ -48,7 +49,8 @@ const root = path.resolve(__dirname, '..');
 const dataDir = resolveDataDir();
 
 if (process.platform === 'win32') {
-  app.setAppUserModelId('dev.muka-pet.overlay');
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+  registerToastIdentity({ dataDir });
 }
 
 // Keep one single-instance lock across both dev (npm run shimeji) and installed plugin copies.
@@ -1053,6 +1055,7 @@ ipcMain.on('muka:icon-data-url', (_e, dataUrl) => {
   if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
     try {
       toastIcon = nativeImage.createFromDataURL(dataUrl);
+      registerToastIdentity({ dataDir, iconPng: toastIcon.toPNG() });
     } catch {
       toastIcon = null;
     }
