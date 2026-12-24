@@ -1072,6 +1072,82 @@ body.stream-mode .interactive {
   color: var(--ink-3);
 }
 
+/* Tab-back recap pill */
+.recap-pill {
+  position: fixed;
+  left: 0;
+  top: 0;
+  max-width: 280px;
+  padding: 5px 10px;
+  border-radius: var(--r-2);
+  background: var(--paper-raised);
+  border: 1px solid var(--line-strong);
+  box-shadow: inset 2px 0 0 var(--sage), var(--shadow-1);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  z-index: 6;
+}
+
+.recap-pill[hidden] {
+  display: none;
+}
+
+.recap-pill[data-kind="error"] {
+  box-shadow: inset 2px 0 0 var(--rose), var(--shadow-1);
+}
+
+.recap-pill[data-kind="welcome"] {
+  box-shadow: inset 2px 0 0 var(--amber), var(--shadow-1);
+}
+
+.recap-pill:hover {
+  border-color: var(--amber);
+}
+
+/* Focus sprint countdown chip */
+.sprint-chip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  padding: 1px 6px;
+  border-radius: var(--r-1);
+  background: var(--paper-raised);
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  white-space: nowrap;
+  z-index: 4;
+  pointer-events: auto;
+  opacity: 0.55;
+}
+
+.sprint-chip[hidden] {
+  display: none;
+}
+
+.sprint-chip:hover {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .recap-pill {
+    transition: opacity 160ms var(--ease), border-color 140ms var(--ease);
+  }
+
+  .sprint-chip {
+    transition: opacity 150ms var(--ease);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

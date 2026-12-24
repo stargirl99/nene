@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
   setMenuFocus: (open, restoreFocus = true) =>
     ipcRenderer.send('muka:set-menu-focus', { open: Boolean(open), restoreFocus: Boolean(restoreFocus) }),
   markBabyHome: (childId) => ipcRenderer.send('muka:baby-home', String(childId || '')),
+  notify: (payload) => ipcRenderer.send('muka:notify', payload),
   getTurn: () => ipcRenderer.invoke('muka:get-turn'),
   quit: () => ipcRenderer.send('muka:quit'),
   onState: (cb) => {
@@ -113,5 +114,25 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
     const handler = (_e, pt) => cb(pt);
     ipcRenderer.on('muka:cursor', handler);
     return () => ipcRenderer.removeListener('muka:cursor', handler);
+  },
+  onReaction: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('muka:reaction', handler);
+    return () => ipcRenderer.removeListener('muka:reaction', handler);
+  },
+  onStruggle: (cb) => {
+    const handler = (_e, flag) => cb(Boolean(flag));
+    ipcRenderer.on('muka:struggle', handler);
+    return () => ipcRenderer.removeListener('muka:struggle', handler);
+  },
+  onRecap: (cb) => {
+    const handler = (_e, recap) => cb(recap);
+    ipcRenderer.on('muka:recap', handler);
+    return () => ipcRenderer.removeListener('muka:recap', handler);
+  },
+  onMemory: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('muka:memory', handler);
+    return () => ipcRenderer.removeListener('muka:memory', handler);
   },
 });

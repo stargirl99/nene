@@ -11,9 +11,16 @@ import {
   screen,
 } from 'electron';
 import { readAutoExecutionMode } from '../server/approval.mjs';
-import { recordDiaryEvent } from '../server/diary.mjs';
+import {
+  defaultLocalDate,
+  listDiaryDates,
+  loadDiaryDay,
+  loadTodayDiary,
+  recordDiaryEvent,
+} from '../server/diary.mjs';
 import { appendEvent } from '../server/events.mjs';
 import { watchEvents } from '../server/event-watcher.mjs';
+import { diaryStreakDays, pickMemoryLine } from '../server/memory.mjs';
 import { deriveSnapshot, loadSnapshot, resolveDataDir } from '../server/state.mjs';
 import { parseTestSummary } from '../server/test-summary.mjs';
 import {
@@ -28,6 +35,7 @@ import { dockBounds, pickDisplay } from './display.mjs';
 import { createDockWindow } from './dock-window.mjs';
 import { focusAntigravity } from './focus.mjs';
 import { watchGit } from './git-watch.mjs';
+import { createMomentum } from './momentum.mjs';
 import { loadPrefs, savePrefs } from './prefs.mjs';
 import {
   createPresenceDebouncer,
@@ -35,6 +43,7 @@ import {
   nextPresence,
   shouldQuitForMissingAg,
 } from './presence.mjs';
+import { buildRecap, createRecapTracker } from './recap.mjs';
 import { createStreamWindow, STREAM_HEIGHT, STREAM_WIDTH } from './stream-window.mjs';
 import { APP_USER_MODEL_ID, registerToastIdentity } from './toast-identity.mjs';
 import { approvalToastFor, toastFor } from './toasts.mjs';
@@ -106,6 +115,10 @@ const layoutMemory = createLayoutMemory();
 let currentState = loadSnapshot(dataDir).state;
 let lastKnownLevel = currentState.stats?.level || 1;
 const debouncer = createPresenceDebouncer(250);
+const momentum = createMomentum();
+let lastStruggling = false;
+const recapTracker = createRecapTracker();
+let lastAgFocused = null;
 const pendingCommands = new Map();
 const commandPollers = new Set();
 const spawnPollers = new Set();
@@ -176,6 +189,22 @@ function sanitizeSnapshotForStream(snap) {
   };
 }
 
+function sanitizeReactionForStream(r) {
+  if (!r || typeof r !== 'object') return r;
+  const safeOverride =
+    r.mukaOverride && typeof r.mukaOverride === 'object'
+      ? {
+          ...(r.mukaOverride.wrench ? { wrench: true } : {}),
+          ...(r.mukaOverride.scoreboard === 'tests' ? { scoreboard: 'tests' } : {}),
+        }
+      : null;
+  return {
+    ...r,
+    text: typeof r.streamText === 'string' ? r.streamText : '',
+    mukaOverride: safeOverride && Object.keys(safeOverride).length ? safeOverride : null,
+  };
+}
+
 function broadcast(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
   if (dockWin && !dockWin.isDestroyed()) dockWin.webContents.send(channel, payload);
@@ -185,9 +214,55 @@ function broadcast(channel, payload) {
         ? sanitizeSnapshotForStream(payload)
         : channel === 'muka:work-update' && payload && typeof payload === 'object'
           ? { id: payload.id, exitCode: payload.exitCode, output: '', item: sanitizeWorkForStream(payload.item) }
-          : payload;
+          : channel === 'muka:reaction'
+            ? sanitizeReactionForStream(payload)
+            : payload;
     streamWin.webContents.send(channel, streamPayload);
   }
+}
+
+function emitMomentum(reactions) {
+  if (Array.isArray(reactions)) {
+    for (const r of reactions) {
+      broadcast('muka:reaction', r);
+    }
+  }
+  const nextStruggling = momentum.isStruggling();
+  if (nextStruggling !== lastStruggling) {
+    lastStruggling = nextStruggling;
+    broadcast('muka:struggle', nextStruggling);
+  }
+}
+
+function prevCalendarDate(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - 1));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function sendMemoryLineIfReady() {
+  if (!win || win.isDestroyed()) return;
+  const now = Date.now();
+  const today = defaultLocalDate(now);
+  const todayDiary = loadTodayDiary(dataDir, defaultLocalDate, now);
+  const todayActive =
+    todayDiary.date === today && Number(todayDiary.tasks || 0) + Number(todayDiary.edits || 0) > 0;
+  const yesterday = loadDiaryDay(dataDir, prevCalendarDate(today));
+  const dates = listDiaryDates(dataDir, defaultLocalDate, now);
+  const streakDays = diaryStreakDays(dates, today, todayActive);
+  const line = pickMemoryLine({
+    streakDays,
+    yesterday,
+    today,
+    lastMemoryDate: prefs.lastMemoryDate,
+  });
+  if (!line) return;
+  prefs = savePrefs(dataDir, { lastMemoryDate: today });
+  broadcast('muka:prefs-changed', prefs);
+  win.webContents.send('muka:memory', { line });
 }
 
 function showDesktopNotification(title, body) {
@@ -250,6 +325,7 @@ function syncGitWatcher(ws) {
   watchedWs = nextWs;
   stopGitWatch = watchGit(nextWs, (gitEv) => {
     broadcast('muka:git-event', gitEv);
+    emitMomentum(momentum.onGit(gitEv));
   });
 }
 
@@ -388,6 +464,7 @@ function pollCommandOutput(cmdInfo) {
       const summary = parseTestSummary(found.summaryOutput || found.output);
       if (summary) {
         broadcast('muka:test-summary', summary);
+        emitMomentum(momentum.onTestSummary(summary));
       }
       pushState(true);
       return;
@@ -449,7 +526,14 @@ function handleEvent(ev) {
   if (isChild) return;
   if (ev.conv && currentState.activeConv && ev.conv !== currentState.activeConv) return;
 
+  emitMomentum(momentum.onEvent(ev));
+
   syncGitWatcher(ev.ws || currentState.workspacePath);
+
+  if (ev.kind === 'invoke' && Number(ev.inv || 0) === 0) {
+    recapTracker.onPrompt();
+    if (win && !win.isDestroyed()) win.webContents.send('muka:recap', null);
+  }
 
   const convKey = ev.conv || '';
   if (ev.kind === 'tool_pre') {
@@ -499,6 +583,19 @@ function handleEvent(ev) {
     }
   } else if (ev.kind === 'stop') {
     pendingCommands.delete(convKey);
+    const reason = String(ev.reason || '');
+    if (reason !== 'USER_CANCELED') {
+      const agFocusedNow = Boolean(lastTrack?.focused && !lastTrack?.minimized);
+      const isError = Boolean(
+        (typeof ev.error === 'string' ? ev.error.trim() : ev.error) || reason === 'ERROR'
+      );
+      const recap = buildRecap(
+        momentum.turnSummary(),
+        { error: isError },
+        { streamSafe: false, now: Date.now() }
+      );
+      recapTracker.onStop(recap, agFocusedNow);
+    }
   }
 }
 
@@ -767,6 +864,16 @@ function applyWindowTrack(info) {
     }
   }
   const agActive = Boolean(info?.focused && !info?.minimized);
+  if (lastAgFocused === null) {
+    lastAgFocused = agActive;
+    if (!agActive) recapTracker.onFocusChange(false, Date.now());
+  } else if (agActive !== lastAgFocused) {
+    lastAgFocused = agActive;
+    const recap = recapTracker.onFocusChange(agActive, Date.now());
+    if (recap && win && !win.isDestroyed()) {
+      win.webContents.send('muka:recap', recap);
+    }
+  }
   if (agActive) {
     forceDock = false;
     uiaTracker?.resume();
@@ -1016,6 +1123,8 @@ function createWindow() {
     win.webContents.send('muka:visibility', win.isVisible());
     currentState = loadSnapshot(dataDir).state;
     pushState(true);
+    if (lastStruggling) win.webContents.send('muka:struggle', true);
+    sendMemoryLineIfReady();
 
     // Rasterize assets/logo.svg once inside the renderer canvas for Windows toast icons.
     try {
@@ -1218,7 +1327,20 @@ ipcMain.on('muka:baby-home', (e, childId) => {
   if (win && !win.isDestroyed() && e.sender !== win.webContents) return;
   if (typeof childId === 'string' && childId) {
     emitCareAndPush({ action: 'baby_home', childId });
+    emitMomentum(momentum.onBabyHome());
   }
+});
+
+ipcMain.on('muka:notify', (e, payload) => {
+  if (win && !win.isDestroyed() && e.sender !== win.webContents) return;
+  if (!payload || typeof payload !== 'object') return;
+  if (prefs.focusMode) return;
+  const agFocused = Boolean(lastTrack?.focused && !lastTrack?.minimized);
+  if (agFocused) return;
+  const title = typeof payload.title === 'string' ? payload.title.trim().slice(0, 80) : '';
+  const body = typeof payload.body === 'string' ? payload.body.trim().slice(0, 160) : '';
+  if (!title && !body) return;
+  showDesktopNotification(title || 'Nene & Muka', body);
 });
 
 ipcMain.on('muka:quit', () => {
