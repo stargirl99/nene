@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isPointOnNene } from '../overlay/actor/hit.ts';
+import { actorHitBox, isPointOnNene } from '../overlay/actor/hit.ts';
 
 function makeFrame(overrides = {}) {
   return {
@@ -40,5 +40,16 @@ test('isPointOnNene tracks left/right wall climb and ceiling hang bounds', () =>
   const hang = makeFrame({ pos: { x: 500, y: 32 }, pose: 'hang' });
   assert.equal(isPointOnNene({ x: 500, y: 110 }, hang), true);
   assert.equal(isPointOnNene({ x: 500, y: 240 }, hang), false);
+});
+
+test('actorHitBox expands cleanly with pad and covers sleeping pose', () => {
+  const sleeping = makeFrame({ pos: { x: 400, y: 700 }, pose: 'sleep' });
+  assert.equal(isPointOnNene({ x: 400, y: 660 }, sleeping), true);
+  const tight = actorHitBox(sleeping, 0);
+  const padded = actorHitBox(sleeping, 14);
+  assert.equal(padded.x, tight.x - 14);
+  assert.equal(padded.y, tight.y - 14);
+  assert.equal(padded.width, tight.width + 28);
+  assert.equal(padded.height, tight.height + 28);
 });
 

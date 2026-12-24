@@ -98,6 +98,7 @@ let isCalibrating = false;
 let menuOpen = false;
 let isDraggingInMain = false;
 let dragCursorTimer = null;
+let actorBox = null;
 let menuGraceUntil = 0;
 let winIgnoreMouse = true;
 let lastTrack = null;
@@ -709,6 +710,10 @@ function finishShowStage() {
     if (wasHidden) {
       win.showInactive();
       win.setAlwaysOnTop(true, 'pop-up-menu');
+      // Re-apply mouse-ignore state after showInactive() so Windows restores forwarding cleanly.
+      setWinIgnoreMouse(winIgnoreMouse, true);
+      lastPolledCursorKey = '';
+      sendStageCursor(true);
     }
     win.webContents.send('muka:visibility', true);
     if (wasHidden) {
@@ -1005,6 +1010,16 @@ function stopDragCursorPoll() {
   }
 }
 
+function pointInActorBox(x, y) {
+  if (!actorBox) return false;
+  return (
+    x >= actorBox.x &&
+    x <= actorBox.x + actorBox.width &&
+    y >= actorBox.y &&
+    y <= actorBox.y + actorBox.height
+  );
+}
+
 function sendStageCursor(force = false) {
   if (currentPresence !== 'stage' || !win || win.isDestroyed() || !win.isVisible()) return;
   if (isCalibrating || menuOpen) return;
@@ -1014,6 +1029,10 @@ function sendStageCursor(force = false) {
     const rx = Math.round(pt.x - b.x);
     const ry = Math.round(pt.y - b.y);
     const inside = rx >= 0 && ry >= 0 && rx <= b.width && ry <= b.height;
+    // Unlock click-through synchronously before IPC round-trip so fast hover-to-click grabs never miss.
+    if (inside && winIgnoreMouse && pointInActorBox(rx, ry)) {
+      setWinIgnoreMouse(false, true);
+    }
     const key = inside ? `${rx},${ry}` : 'out';
     if (!force && key === lastPolledCursorKey) return;
     lastPolledCursorKey = key;
@@ -1250,9 +1269,25 @@ function createWindow() {
   // Poll OS cursor while on stage so Windows { forward: true } drops over Chromium widgets never block grabbing.
   stageCursorTimer = setInterval(() => {
     if (!isDraggingInMain) sendStageCursor(false);
-  }, 50);
+  }, 20);
   stageCursorTimer.unref();
 }
+
+ipcMain.on('muka:actor-box', (e, box) => {
+  if (!win || win.isDestroyed()) return;
+  if (e.sender !== win.webContents) return;
+  if (
+    box &&
+    typeof box.x === 'number' &&
+    typeof box.y === 'number' &&
+    typeof box.width === 'number' &&
+    typeof box.height === 'number'
+  ) {
+    actorBox = { x: box.x, y: box.y, width: box.width, height: box.height };
+  } else {
+    actorBox = null;
+  }
+});
 
 ipcMain.on('muka:set-dragging', (e, dragging) => {
   if (!win || win.isDestroyed()) return;

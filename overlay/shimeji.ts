@@ -9,7 +9,7 @@ import { createBrain } from './actor/brain.ts';
 import { applySnackBuff, EMPTY_BUFFS, zoomActive, type BuffState } from './actor/buffs.ts';
 import { daypartOf, type Daypart } from './actor/daypart.ts';
 import { flingVelocity, type DragSample } from './actor/fling.ts';
-import { isPointOnNene } from './actor/hit.ts';
+import { actorHitBox, isPointOnNene } from './actor/hit.ts';
 import { INTRO_PEEK_LINES } from './actor/intro.ts';
 import {
   chooseAnchor,
@@ -116,6 +116,7 @@ interface OverlayApi {
   isDebug?: boolean;
   setIgnoreMouse: (ignore: boolean) => void;
   setDragging?: (dragging: boolean) => void;
+  setActorBox?: (box: Box | null) => void;
   pet: (target: 'nene' | 'muka') => Promise<PetSnapshot>;
   feed: (snack: string) => Promise<PetSnapshot>;
   setPreview: (state: string) => Promise<PetSnapshot>;
@@ -705,6 +706,9 @@ let dragStart: Vec = { x: 0, y: 0 };
 let dragOffset: Vec = { x: 0, y: 0 };
 let dragSamples: DragSample[] = [];
 let mukaMouseDown = false;
+let dragStartedAt = 0;
+let zeroButtonMoves = 0;
+let lastSentActorBox: Box | null = null;
 
 // Debug controls (MUKA_DEBUG=1)
 const behaviorIds = brain.getBehaviorIds();
@@ -755,6 +759,22 @@ function syncBrainForce() {
     appliedForceId = nextForce;
     brain.forceBehavior(nextForce);
   }
+}
+
+function syncActorBoxToMain(frame: ActorFrame) {
+  if (isStreamMode) return;
+  const next = actorHitBox(frame, 14);
+  if (
+    lastSentActorBox &&
+    Math.abs(next.x - lastSentActorBox.x) < 6 &&
+    Math.abs(next.y - lastSentActorBox.y) < 6 &&
+    Math.abs(next.width - lastSentActorBox.width) < 6 &&
+    Math.abs(next.height - lastSentActorBox.height) < 6
+  ) {
+    return;
+  }
+  lastSentActorBox = next;
+  window.mukaOverlay?.setActorBox?.(next);
 }
 
 function resolveActorHit(pt: Vec): 'nene' | 'muka' | null {
@@ -1577,6 +1597,7 @@ function tick(now: number) {
   renderer.setMukaOverride?.(mukaOverrideVal);
   renderer.setBabies?.(visBabies, babyOverflow);
   renderer.draw(drawFrame, snap, dt);
+  syncActorBoxToMain(drawFrame);
   sprintChip.update(sprintActive && !exiting ? sprintChipText : null, drawFrame.pos);
   if (cursor && !pendingDrag && !isDragging && !mukaMouseDown && !calibration.isActive() && ctxMenu.hidden) {
     syncHoverInteraction(cursor);
@@ -1605,22 +1626,28 @@ window.addEventListener('mousemove', (e) => {
   }
 
   if (pendingDrag || isDragging) {
-    if (isDragging && (e.buttons & 1) === 0) {
-      // Left button was released while outside the window.
-      const vel = flingVelocity(dragSamples, 100, 2400, performance.now());
-      pendingDrag = false;
-      isDragging = false;
-      dragMoved = false;
-      mukaMouseDown = false;
-      dragSamples = [];
-      document.body.classList.remove('is-dragging');
-      document.body.style.cursor = '';
-      window.mukaOverlay?.setDragging?.(false);
-      brain.fling(vel);
-      const bPos = brain.getBody().pos;
-      customAnchor = { x: bPos.x, y: floorY() };
-      syncHoverInteraction(cursor);
-      return;
+    if (isDragging && (e.buttons & 1) === 0 && performance.now() - dragStartedAt > 180) {
+      zeroButtonMoves += 1;
+      if (zeroButtonMoves >= 2) {
+        // Left button was released while outside the window.
+        const vel = flingVelocity(dragSamples, 100, 2400, performance.now());
+        pendingDrag = false;
+        isDragging = false;
+        dragMoved = false;
+        mukaMouseDown = false;
+        zeroButtonMoves = 0;
+        dragSamples = [];
+        document.body.classList.remove('is-dragging');
+        document.body.style.cursor = '';
+        window.mukaOverlay?.setDragging?.(false);
+        brain.fling(vel);
+        const bPos = brain.getBody().pos;
+        customAnchor = { x: bPos.x, y: floorY() };
+        syncHoverInteraction(cursor);
+        return;
+      }
+    } else if ((e.buttons & 1) !== 0) {
+      zeroButtonMoves = 0;
     }
     updateActiveDrag(cursor);
     return;
@@ -1666,6 +1693,8 @@ document.addEventListener('mousedown', (e) => {
     // If Muka overlaps Nene, a quick tap still pets Muka while dragging promotes cleanly to grabbing Nene.
     mukaMouseDown = rawHit === 'muka';
     dragStart = pt;
+    dragStartedAt = performance.now();
+    zeroButtonMoves = 0;
     dragOffset = { x: body.pos.x - pt.x, y: body.pos.y - pt.y };
     dragSamples = [{ t: performance.now(), x: body.pos.x, y: body.pos.y }];
     document.body.classList.add('is-dragging');
