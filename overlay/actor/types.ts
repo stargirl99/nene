@@ -1,3 +1,5 @@
+import type { Daypart } from './daypart.ts';
+
 export type Vec = { x: number; y: number };
 
 export type Box = { x: number; y: number; width: number; height: number };
@@ -158,6 +160,7 @@ export type BrainCtx = {
   hoverMs: number;
   anchor: Vec | null;
   avoidRects?: Box[];
+  daypart?: Daypart;
   rng: () => number;
 };
 

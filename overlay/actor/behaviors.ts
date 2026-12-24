@@ -1,3 +1,4 @@
+import { daypartEnergy } from './daypart.ts';
 import { PHYS } from './physics.ts';
 import { nearestSurface } from './surfaces.ts';
 import {
@@ -507,7 +508,7 @@ export function createBehaviors(): Behavior[] {
   const wander: Behavior = {
     id: 'wander',
     cooldownMs: 3500,
-    score: (c) => 30 + (c.snap.stats?.energy ?? 80) * 0.12,
+    score: (c) => (30 + (c.snap.stats?.energy ?? 80) * 0.12) * daypartEnergy(c.daypart ?? 'day'),
     start(c) {
       wanderT = 0;
       wanderRepickAt = 0;
@@ -543,7 +544,7 @@ export function createBehaviors(): Behavior[] {
   const sip: Behavior = {
     id: 'sip',
     cooldownMs: 3000,
-    score: (c) => 38 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0),
+    score: (c) => 38 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0) + (c.daypart === 'late' ? 10 : 0),
     start(c) {
       sipT = 0;
       sipDur = 6 + c.rng() * 5;
@@ -662,7 +663,7 @@ export function createBehaviors(): Behavior[] {
     score: (c) => {
       const energy = c.snap.stats?.energy ?? 80;
       if (energy <= 40 || pickClearSide(c) === 0) return 0;
-      return 12 + energy * 0.08;
+      return (12 + energy * 0.08) * daypartEnergy(c.daypart ?? 'day');
     },
     start(c) {
       const floor = getFloor(c.surfaces);
@@ -801,7 +802,7 @@ export function createBehaviors(): Behavior[] {
   const hangCeiling: Behavior = {
     id: 'hang-ceiling',
     cooldownMs: 18000,
-    score: (c) => ((c.snap.stats?.energy ?? 80) > 55 && pickClearSide(c) !== 0 ? 8 : 0),
+    score: (c) => ((c.snap.stats?.energy ?? 80) > 55 && pickClearSide(c) !== 0 ? 8 * daypartEnergy(c.daypart ?? 'day') : 0),
     start(c) {
       const floor = getFloor(c.surfaces);
       const ceil = c.surfaces.find((s) => s.kind === 'ceiling');
