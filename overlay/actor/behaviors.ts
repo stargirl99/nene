@@ -1,3 +1,5 @@
+import { cozyActive, zoomActive } from './buffs.ts';
+import { daypartEnergy } from './daypart.ts';
 import { PHYS } from './physics.ts';
 import { nearestSurface } from './surfaces.ts';
 import {
@@ -11,6 +13,8 @@ import {
   type Surface,
   type Vec,
 } from './types.ts';
+
+export const FLEE_HOVER_MS = 3500;
 
 export function poseForState(state: MascotState): { pose: PoseId; prop: PropId } {
   switch (state) {
@@ -423,13 +427,13 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
-  // 5. flee-cursor (run 220px away after 2s hover, staying clear of chat input and never waking from sleep)
+  // 5. flee-cursor (run 220px away after hover threshold, staying clear of chat input and never waking from sleep)
   let fleeTargetX = 0;
   let fleeT = 0;
   const fleeCursor: Behavior = {
     id: 'flee-cursor',
     cooldownMs: 5000,
-    score: (c) => (c.hoverMs > 2000 && c.cursor && c.snap.state !== 'sleeping' ? 800 : 0),
+    score: (c) => (!c.parked && c.hoverMs > FLEE_HOVER_MS && c.cursor && c.snap.state !== 'sleeping' ? 800 : 0),
     start(c) {
       fleeT = 0;
       const floor = getFloor(c.surfaces);
@@ -462,6 +466,7 @@ export function createBehaviors(): Behavior[] {
 
   // 6. nap (scores above avoid-input and steps clear of chatInput once before curling up)
   let napTargetX = 0;
+  let stretchUntil = 0;
   const nap: Behavior = {
     id: 'nap',
     cooldownMs: 2000,
@@ -469,6 +474,7 @@ export function createBehaviors(): Behavior[] {
     start(c) {
       const near = nearestSurface(c.body.pos, c.surfaces, ['floor', 'ledge']);
       napTargetX = findClearFloorX(c, near.point.x);
+      stretchUntil = c.now + 1600;
     },
     tick(c) {
       if (c.snap.state !== 'sleeping') {
@@ -479,6 +485,9 @@ export function createBehaviors(): Behavior[] {
       }
       if (c.body.mode === 'air') {
         return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+      }
+      if (c.now < stretchUntil) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stretch', prop: null, expr: 'yawn', done: false };
       }
       if (Math.abs(napTargetX - c.body.pos.x) > 12) {
         return {
@@ -500,11 +509,17 @@ export function createBehaviors(): Behavior[] {
   const wander: Behavior = {
     id: 'wander',
     cooldownMs: 3500,
-    score: (c) => 30 + (c.snap.stats?.energy ?? 80) * 0.12,
+    score: (c) => {
+      const base = (30 + (c.snap.stats?.energy ?? 80) * 0.12) * daypartEnergy(c.daypart ?? 'day');
+      if (zoomActive(c.buffs, c.now)) return base + 40;
+      if (cozyActive(c.buffs, c.now)) return base * 0.4;
+      return base;
+    },
     start(c) {
       wanderT = 0;
       wanderRepickAt = 0;
-      wanderTargetX = pickPoliteTargetX(c, 130);
+      const minDist = zoomActive(c.buffs, c.now) ? 200 : 130;
+      wanderTargetX = pickPoliteTargetX(c, minDist);
       const dist = Math.abs(wanderTargetX - c.body.pos.x);
       wanderMaxT = Math.min(40, Math.max(12, dist / PHYS.WALK + 4));
     },
@@ -515,7 +530,8 @@ export function createBehaviors(): Behavior[] {
       }
       const floor = getFloor(c.surfaces);
       if (wanderT >= wanderRepickAt && isNearMovingCursor(wanderTargetX, floor.a.y, c)) {
-        wanderTargetX = pickPoliteTargetX(c, 130);
+        const minDist = zoomActive(c.buffs, c.now) ? 200 : 130;
+        wanderTargetX = pickPoliteTargetX(c, minDist);
         wanderRepickAt = wanderT + 1.4;
       }
       if (Math.abs(wanderTargetX - c.body.pos.x) <= 8 || wanderT >= wanderMaxT) {
@@ -536,10 +552,13 @@ export function createBehaviors(): Behavior[] {
   const sip: Behavior = {
     id: 'sip',
     cooldownMs: 3000,
-    score: (c) => 38 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0),
+    score: (c) =>
+      cozyActive(c.buffs, c.now)
+        ? 160
+        : 38 + ((c.snap.stats?.energy ?? 80) < 50 ? 20 : 0) + (c.daypart === 'late' ? 10 : 0),
     start(c) {
       sipT = 0;
-      sipDur = 6 + c.rng() * 5;
+      sipDur = cozyActive(c.buffs, c.now) ? 12 + c.rng() * 4 : 6 + c.rng() * 5;
     },
     tick(c, dt) {
       sipT += dt;
@@ -653,9 +672,10 @@ export function createBehaviors(): Behavior[] {
     id: 'climb-wall',
     cooldownMs: 14000,
     score: (c) => {
+      if (cozyActive(c.buffs, c.now)) return 0;
       const energy = c.snap.stats?.energy ?? 80;
       if (energy <= 40 || pickClearSide(c) === 0) return 0;
-      return 12 + energy * 0.08;
+      return (12 + energy * 0.08) * daypartEnergy(c.daypart ?? 'day');
     },
     start(c) {
       const floor = getFloor(c.surfaces);
@@ -748,7 +768,7 @@ export function createBehaviors(): Behavior[] {
   const peekEdge: Behavior = {
     id: 'peek-edge',
     cooldownMs: 14000,
-    score: (c) => (pickClearSide(c) === 0 ? 0 : 10),
+    score: (c) => (cozyActive(c.buffs, c.now) || pickClearSide(c) === 0 ? 0 : 10),
     start(c) {
       const floor = getFloor(c.surfaces);
       const side = pickClearSide(c);
@@ -794,7 +814,10 @@ export function createBehaviors(): Behavior[] {
   const hangCeiling: Behavior = {
     id: 'hang-ceiling',
     cooldownMs: 18000,
-    score: (c) => ((c.snap.stats?.energy ?? 80) > 55 && pickClearSide(c) !== 0 ? 8 : 0),
+    score: (c) =>
+      !cozyActive(c.buffs, c.now) && (c.snap.stats?.energy ?? 80) > 55 && pickClearSide(c) !== 0
+        ? 8 * daypartEnergy(c.daypart ?? 'day')
+        : 0,
     start(c) {
       const floor = getFloor(c.surfaces);
       const ceil = c.surfaces.find((s) => s.kind === 'ceiling');
@@ -915,6 +938,131 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
+  // 16. peek-input (walks beside chat input and leans in curiously while user types)
+  let peekInputTargetX = 0;
+  let peekInputBoxCenterX = 0;
+  let peekInputT = 0;
+  let peekInputLeanT = 0;
+  let peekInputHintFalseMs = 0;
+
+  function resolvePeekInputTarget(c: BrainCtx): { x: number; boxCenterX: number } | null {
+    const rect = c.avoidRects?.[0];
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const floor = getFloor(c.surfaces);
+    const left = findClearFloorX(c, rect.x - 1);
+    if (left < rect.x && !isInAvoidZone(left, floor.a.y, c)) {
+      return { x: left, boxCenterX: rect.x + rect.width / 2 };
+    }
+    const right = findClearFloorX(c, rect.x + rect.width + 1);
+    if (!isInAvoidZone(right, floor.a.y, c)) {
+      return { x: right, boxCenterX: rect.x + rect.width / 2 };
+    }
+    return null;
+  }
+
+  const peekInput: Behavior = {
+    id: 'peek-input',
+    cooldownMs: 40000,
+    score: (c) => {
+      if (
+        c.parked ||
+        !c.typingHint ||
+        !c.avoidRects?.[0] ||
+        c.body.mode !== 'ground' ||
+        c.snap.lockedIn ||
+        c.snap.state !== 'idle'
+      ) {
+        return 0;
+      }
+      return resolvePeekInputTarget(c) ? 320 : 0;
+    },
+    start(c) {
+      peekInputT = 0;
+      peekInputLeanT = 0;
+      peekInputHintFalseMs = 0;
+      const target = resolvePeekInputTarget(c);
+      peekInputTargetX = target ? target.x : c.body.pos.x;
+      peekInputBoxCenterX = target ? target.boxCenterX : c.body.pos.x;
+    },
+    tick(c, dt) {
+      peekInputT += dt;
+      if (c.snap.lockedIn || c.snap.state !== 'idle') {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      if (!c.typingHint) {
+        peekInputHintFalseMs += dt * 1000;
+      } else {
+        peekInputHintFalseMs = 0;
+      }
+      if (peekInputHintFalseMs >= 1500 || peekInputT >= 14) {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (Math.abs(peekInputTargetX - c.body.pos.x) > 10) {
+        return {
+          input: moveTowardX(c.body.pos.x, peekInputTargetX, false, 10),
+          pose: 'walk',
+          prop: null,
+          done: false,
+        };
+      }
+      peekInputLeanT += dt;
+      const facing: 1 | -1 = peekInputBoxCenterX >= c.body.pos.x ? 1 : -1;
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'lean',
+        prop: null,
+        expr: peekInputLeanT < 3 ? 'focused' : 'happy',
+        facing,
+        done: false,
+      };
+    },
+  };
+
+  // 17. park (focus sprint mode: walk to left spot clear of avoidRects and alternate sit/sip)
+  let parkTargetX = 0;
+  let parkSitT = 0;
+  const park: Behavior = {
+    id: 'park',
+    cooldownMs: 0,
+    score: (c) =>
+      c.parked && !c.snap.lockedIn && c.snap.state !== 'sleeping' && c.body.mode === 'ground' ? 740 : 0,
+    start(c) {
+      const floor = getFloor(c.surfaces);
+      parkTargetX = findClearFloorX(c, floor.a.x + (floor.b.x - floor.a.x) * 0.12);
+      parkSitT = 0;
+    },
+    tick(c, dt) {
+      if (!c.parked || c.snap.lockedIn || c.snap.state === 'sleeping') {
+        return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
+      }
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (c.body.mode === 'air') {
+        return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+      }
+      if (Math.abs(parkTargetX - c.body.pos.x) > 10) {
+        return {
+          input: moveTowardX(c.body.pos.x, parkTargetX, false, 10),
+          pose: 'walk',
+          prop: null,
+          done: false,
+        };
+      }
+      parkSitT += dt;
+      const inSip = parkSitT % 28 >= 20;
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: inSip ? 'sip' : 'sit',
+        prop: inSip ? 'mug' : null,
+        done: false,
+      };
+    },
+  };
+
   return [
     tapGlass,
     lockIn,
@@ -923,6 +1071,8 @@ export function createBehaviors(): Behavior[] {
     fleeCursor,
     avoidInput,
     nap,
+    park,
+    peekInput,
     wander,
     sip,
     playMuka,

@@ -176,3 +176,50 @@ test('ledges catch falling body, release drops through, and resize resnaps ceili
   assert.ok(clampedHeld.pos.x <= 400 && clampedHeld.pos.y <= 300);
 });
 
+test('air wall bounce, ceiling bonk, and hard landing report impact speed', () => {
+  const s = windowSurfaces(800, 600);
+  const wall = physicsStep(
+    { pos: { x: 750, y: 300 }, vel: { x: 1500, y: 0 }, mode: 'air', surfaceId: null, facing: 1 },
+    s,
+    IDLE_INPUT,
+    1 / 60
+  );
+  assert.equal(wall.impact?.surface, 'wall');
+  assert.ok(wall.impact.speed >= 1400);
+
+  const ceilY = s.find((x) => x.kind === 'ceiling').a.y;
+  const ceil = physicsStep(
+    { pos: { x: 400, y: ceilY + 2 }, vel: { x: 0, y: -1200 }, mode: 'air', surfaceId: null, facing: 1 },
+    s,
+    IDLE_INPUT,
+    1 / 60
+  );
+  assert.equal(ceil.impact?.surface, 'ceiling');
+  assert.ok(ceil.impact.speed >= 1000);
+
+  const floorY = s.find((x) => x.kind === 'floor').a.y;
+  const land = physicsStep(
+    { pos: { x: 300, y: floorY - 5 }, vel: { x: 0, y: 600 }, mode: 'air', surfaceId: null, facing: 1 },
+    s,
+    IDLE_INPUT,
+    1 / 60
+  );
+  assert.equal(land.impact?.surface, 'floor');
+  assert.ok(land.impact.speed >= 600);
+
+  const walk = physicsStep(land, s, { ...IDLE_INPUT, moveX: 1 }, 1 / 60);
+  assert.equal(walk.impact, undefined);
+});
+
+test('speedMul scales ground walk speed and clamps to [0.5, 2]', () => {
+  const s = windowSurfaces(800, 600);
+  const floorY = s.find((x) => x.kind === 'floor').a.y;
+  const base = { pos: { x: 300, y: floorY }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
+  const fast = physicsStep(base, s, { ...IDLE_INPUT, moveX: 1, speedMul: 1.8 }, 1);
+  assert.ok(Math.abs(fast.vel.x - PHYS.WALK * 1.8) < 0.01);
+  const capped = physicsStep(base, s, { ...IDLE_INPUT, moveX: 1, speedMul: 9 }, 1);
+  assert.ok(Math.abs(capped.vel.x - PHYS.WALK * 2) < 0.01);
+  const slow = physicsStep(base, s, { ...IDLE_INPUT, moveX: 1, speedMul: 0.1 }, 1);
+  assert.ok(Math.abs(slow.vel.x - PHYS.WALK * 0.5) < 0.01);
+});
+

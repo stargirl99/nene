@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ActorFrame, ExprId, PetSnapshot, PoseId, Vec } from '../../actor/types.ts';
+import { headLook, LOOK_POSES } from '../look.ts';
 import type { JointId, NeneRig } from './nene-model.ts';
 import { POSES, type PoseDef, type Rot } from './poses.ts';
 import { Spring } from './spring.ts';
@@ -75,6 +76,7 @@ function smoothstep(t: number): number {
 export interface AnimatorHandle {
   apply(frame: ActorFrame, snap: PetSnapshot, dt: number, cursor?: Vec | null): void;
   triggerSquish(amount: number): void;
+  setForcedHeadphones(on: boolean): void;
 }
 
 export function createAnimator(rig: NeneRig): AnimatorHandle {
@@ -93,17 +95,24 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
   let blinkUntil = 0;
   let prevPosX: number | null = null;
   let prevPosY: number | null = null;
+  let forcedHeadphones = false;
 
   const ahogeSpring = new Spring(140, 10);
   const hairLSpring = new Spring(110, 11);
   const hairRSpring = new Spring(110, 11);
   const stringSpring = new Spring(120, 10);
   const squishSpring = new Spring(140, 12);
+  const lookYawSpring = new Spring(110, 14);
+  const lookTiltSpring = new Spring(110, 14);
 
   return {
     triggerSquish(amount: number) {
       squishSpring.value = amount;
       squishSpring.vel = 0;
+    },
+
+    setForcedHeadphones(on: boolean) {
+      forcedHeadphones = Boolean(on);
     },
 
     apply(frame: ActorFrame, _snap: PetSnapshot, dt: number, cursor?: Vec | null) {
@@ -138,7 +147,8 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       const climbMoving = currentPose !== 'climb' || Math.abs(vy) > 4;
       if (climbMoving) {
         const dir = currentPose === 'climb' && vy > 4 ? -1 : 1;
-        cyclePhase += safeDt * Math.PI * 2 * (curDef.hz ?? 1) * dir;
+        const gait = currentPose === 'walk' ? Math.max(0.5, Math.min(2, frame.gait ?? 1)) : 1;
+        cyclePhase += safeDt * Math.PI * 2 * (curDef.hz ?? 1) * gait * dir;
       }
 
       const targetRots = samplePose(curDef, cyclePhase, climbMoving);
@@ -159,6 +169,14 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       if (currentPose === 'walk' || currentPose === 'run') {
         const h = targetRots.head;
         targetRots.head = [h[0], h[1] - frame.facing * 14, h[2]];
+      }
+
+      const rawLook = headLook(frame, cursor ?? null);
+      const smoothYaw = lookYawSpring.step(rawLook.yaw, safeDt);
+      const smoothTilt = lookTiltSpring.step(rawLook.tilt, safeDt);
+      if (LOOK_POSES.has(currentPose)) {
+        const h = targetRots.head;
+        targetRots.head = [h[0], h[1] + smoothYaw, h[2] + smoothTilt];
       }
 
       const easeT = smoothstep(blendT);
@@ -239,7 +257,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       // Props, headphones, glasses
       const prop = frame.prop ?? curDef.prop ?? null;
       rig.setProp(prop);
-      rig.setHeadphones(Boolean(curDef.headphones));
+      rig.setHeadphones(forcedHeadphones || Boolean(curDef.headphones));
       rig.setGlasses(Boolean(curDef.glasses));
 
       // Blink scheduler

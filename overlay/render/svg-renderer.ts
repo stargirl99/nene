@@ -1,5 +1,6 @@
 import { truncateBabyLabel, type BabyActor } from '../actor/babies.ts';
 import { ACTOR_BOX, type ActorFrame, type PetSnapshot, type Vec } from '../actor/types.ts';
+import { headLook } from './look.ts';
 import type { Renderer, RendererOutfit } from './types.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -59,6 +60,7 @@ export class SvgRenderer implements Renderer {
 
   private outfit: RendererOutfit | null = null;
   private scoreboardText: string | null = null;
+  private mukaOverride: { wrench?: boolean; scoreboard?: string | null } | null = null;
   private babies: BabyActor[] = [];
   private babyOverflow = 0;
 
@@ -70,6 +72,7 @@ export class SvgRenderer implements Renderer {
   private nextBlinkAt = 2.4;
   private lastMukaPoints: Vec[] = [];
   private cursor: Vec | null = null;
+  private lookTarget: Vec | null = null;
   private prevPos: Vec | null = null;
   private prevMukaHead: Vec | null = null;
   private climbPhase = 0;
@@ -467,6 +470,10 @@ export class SvgRenderer implements Renderer {
     this.scoreboardText = text || null;
   }
 
+  public setMukaOverride(o: { wrench?: boolean; scoreboard?: string | null } | null): void {
+    this.mukaOverride = o;
+  }
+
   public setBabies(babies: BabyActor[], overflow: number): void {
     this.babies = Array.isArray(babies) ? babies.slice(0, 6) : [];
     this.babyOverflow = Math.max(0, Math.floor(overflow || 0));
@@ -515,6 +522,10 @@ export class SvgRenderer implements Renderer {
     this.cursor = p;
   }
 
+  public setLookTarget(p: Vec | null): void {
+    this.lookTarget = p;
+  }
+
   public draw(frame: ActorFrame, snap: PetSnapshot, dt: number): void {
     const safeDt = Math.min(0.05, Math.max(0, dt));
     this.elapsed += safeDt;
@@ -535,8 +546,9 @@ export class SvgRenderer implements Renderer {
 
     const pose = frame.pose;
     const lockedPose = ['think', 'read', 'type', 'terminal', 'inspect'].includes(pose);
-    this.ovHpOn.setAttribute('visibility', lockedPose ? 'visible' : 'hidden');
-    this.ovHpNeck.setAttribute('visibility', lockedPose ? 'hidden' : 'visible');
+    const hpOn = lockedPose || Boolean(this.outfit?.headphones);
+    this.ovHpOn.setAttribute('visibility', hpOn ? 'visible' : 'hidden');
+    this.ovHpNeck.setAttribute('visibility', hpOn ? 'hidden' : 'visible');
     this.ovGlasses.setAttribute('visibility', pose === 'read' || pose === 'inspect' ? 'visible' : 'hidden');
 
     const propKey = this.ovProps[pose] ? pose : 'walk';
@@ -549,7 +561,7 @@ export class SvgRenderer implements Renderer {
     let eyeMode: 'default' | 'blink' | 'happy' | 'error' | 'sleep' = 'default';
     if (frame.expr === 'happy') eyeMode = 'happy';
     else if (frame.expr === 'error') eyeMode = 'error';
-    else if (frame.expr === 'sleep') eyeMode = 'sleep';
+    else if (frame.expr === 'sleep' || frame.expr === 'yawn' || pose === 'stretch') eyeMode = 'sleep';
     else if (isBlink) eyeMode = 'blink';
 
     this.ovEyesDefault.setAttribute('visibility', eyeMode === 'default' ? 'visible' : 'hidden');
@@ -558,7 +570,12 @@ export class SvgRenderer implements Renderer {
     this.ovEyesError.setAttribute('visibility', eyeMode === 'error' ? 'visible' : 'hidden');
     this.ovEyesSleep.setAttribute('visibility', eyeMode === 'sleep' ? 'visible' : 'hidden');
 
-    if (frame.expr === 'happy') {
+    this.ovMouth.setAttribute('fill', 'none');
+    if (frame.expr === 'yawn' || pose === 'stretch') {
+      this.ovMouth.setAttribute('d', 'M75 76 A3.5 5 0 1 0 75 86 A3.5 5 0 1 0 75 76 Z');
+      this.ovMouth.setAttribute('fill', '#D67C76');
+      this.ovBlush.setAttribute('opacity', '0.72');
+    } else if (frame.expr === 'happy') {
       this.ovMouth.setAttribute('d', 'M69 79 Q75 86 81 79');
       this.ovBlush.setAttribute('opacity', '0.9');
     } else if (frame.expr === 'error') {
@@ -589,7 +606,8 @@ export class SvgRenderer implements Renderer {
 
     const sitDrop = pose === 'sit' || pose === 'sit-ledge' ? 8 : 0;
     const sleepDrop = pose === 'sleep' ? 14 : 0;
-    const walkFreq = pose === 'run' ? 16.6 : 9.7;
+    const gait = pose === 'walk' ? Math.max(0.5, Math.min(2, frame.gait ?? 1)) : 1;
+    const walkFreq = pose === 'run' ? 16.6 : 9.7 * gait;
     // Rise on passing stance (cos peak) and plant feet cleanly at full stride (sin peak).
     const bobY =
       pose === 'walk' || pose === 'run'
@@ -645,6 +663,11 @@ export class SvgRenderer implements Renderer {
       this.ovLegR.setAttribute('transform', `translate(84 130) rotate(${(-8 + swing).toFixed(1)}) translate(-84 -130)`);
       this.ovArmL.setAttribute('transform', '');
       this.ovArmR.setAttribute('transform', '');
+    } else if (pose === 'stretch') {
+      this.ovLegL.setAttribute('transform', '');
+      this.ovLegR.setAttribute('transform', '');
+      this.ovArmL.setAttribute('transform', 'translate(47 104) rotate(150) translate(-47 -104)');
+      this.ovArmR.setAttribute('transform', 'translate(103 104) rotate(-150) translate(-103 -104)');
     } else {
       this.ovLegL.setAttribute('transform', '');
       this.ovLegR.setAttribute('transform', '');
@@ -663,12 +686,17 @@ export class SvgRenderer implements Renderer {
       ka?.setAttribute('transform', `translate(102 104) rotate(${tap.toFixed(1)}) translate(-102 -104)`);
     }
 
+    const activeLook = this.lookTarget ?? this.cursor;
+    const look = headLook(frame, activeLook);
     let headRot = Math.sin(t * 1.2) * 1.8;
     if (pose === 'peek') headRot = 20;
     else if (pose === 'think') headRot = -7 + Math.sin(t * 1.5) * 1.5;
     else if (pose === 'flustered') headRot = Math.sin(t * 22) * 3;
     else if (pose === 'inspect') headRot = 5;
     else if (pose === 'sleep') headRot = -9;
+    else if (pose === 'lean') headRot += 8;
+    const flipSign = frame.facing === 1 ? -1 : 1;
+    headRot += look.tilt * flipSign;
     this.ovHead.setAttribute('transform', `translate(75 92) rotate(${headRot.toFixed(2)}) translate(-75 -92)`);
 
     let px = 0;
@@ -679,11 +707,10 @@ export class SvgRenderer implements Renderer {
     } else if (pose === 'think') {
       px = 1.4;
       py = -1.4;
-    } else if (this.cursor) {
+    } else if (activeLook) {
       // Account for horizontal flip when facing === 1.
-      const flipSign = frame.facing === 1 ? -1 : 1;
-      const dx = (this.cursor.x - frame.pos.x) * flipSign;
-      const dy = this.cursor.y - (frame.pos.y - 82);
+      const dx = (activeLook.x - frame.pos.x) * flipSign;
+      const dy = activeLook.y - (frame.pos.y - 82);
       px = Math.max(-2.2, Math.min(2.2, dx / 120));
       py = Math.max(-1.6, Math.min(1.6, dy / 140));
     }
@@ -700,7 +727,8 @@ export class SvgRenderer implements Renderer {
           ? -(ACTOR_BOX.halfW + FOOT_INSET)
           : ACTOR_BOX.halfW + FOOT_INSET
         : 0;
-    const nx = Math.round(frame.pos.x - ACTOR_BOX.halfW + climbShiftX);
+    const leanShiftX = pose === 'lean' ? frame.facing * 2 : 0;
+    const nx = Math.round(frame.pos.x - ACTOR_BOX.halfW + climbShiftX + leanShiftX);
     const ny = Math.round(frame.pos.y + offsetY);
     const knockScale = frame.behavior === 'tap-glass' && frame.pose === 'knock' ? ' scale(1.15)' : '';
     this.neneEl.style.transform =
@@ -819,21 +847,27 @@ export class SvgRenderer implements Renderer {
 
     const mMode = frame.muka.mode;
     const expr =
-      snap.state === 'celebrating' || mMode === 'scurry'
-        ? 'happy'
-        : snap.state === 'error'
-          ? 'dizzy'
-          : snap.state === 'sleeping'
-            ? 'sleep'
-            : 'default';
+      mMode === 'nudge'
+        ? 'default'
+        : snap.state === 'celebrating' || mMode === 'scurry' || mMode === 'spin' || mMode === 'target'
+          ? 'happy'
+          : snap.state === 'error'
+            ? 'dizzy'
+            : snap.state === 'sleeping'
+              ? 'sleep'
+              : 'default';
     this.mfDefault.setAttribute('visibility', expr === 'default' ? 'visible' : 'hidden');
     this.mfHappy.setAttribute('visibility', expr === 'happy' ? 'visible' : 'hidden');
     this.mfDizzy.setAttribute('visibility', expr === 'dizzy' ? 'visible' : 'hidden');
     this.mfSleep.setAttribute('visibility', expr === 'sleep' ? 'visible' : 'hidden');
-    this.mukaWrench.setAttribute('visibility', snap.state === 'running' ? 'visible' : 'hidden');
-    if (this.scoreboardText) {
+    this.mukaWrench.setAttribute(
+      'visibility',
+      snap.state === 'running' || Boolean(this.mukaOverride?.wrench) ? 'visible' : 'hidden'
+    );
+    const score = this.scoreboardText ?? this.mukaOverride?.scoreboard ?? null;
+    if (score) {
       this.mukaScoreGroup.setAttribute('visibility', 'visible');
-      this.mukaScoreText.textContent = this.scoreboardText;
+      this.mukaScoreText.textContent = score;
     } else {
       this.mukaScoreGroup.setAttribute('visibility', 'hidden');
     }

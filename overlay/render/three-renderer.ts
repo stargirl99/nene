@@ -47,6 +47,7 @@ export class ThreeRenderer implements Renderer {
   private babies: BabyActor[] = [];
   private babyOverflow = 0;
   private scoreboardText: string | null = null;
+  private mukaOverride: { wrench?: boolean; scoreboard?: string | null } | null = null;
 
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
@@ -54,6 +55,7 @@ export class ThreeRenderer implements Renderer {
   private viewH = 800;
   private visible = true;
   private cursor: Vec | null = null;
+  private lookTarget: Vec | null = null;
   private outfit: RendererOutfit | null = null;
 
   private elapsed = 0;
@@ -140,6 +142,7 @@ export class ThreeRenderer implements Renderer {
       this.sceneHandle.scene.add(this.muka.root);
       if (this.outfit) {
         this.nene.setOutfit(this.outfit);
+        this.animator.setForcedHeadphones(Boolean(this.outfit.headphones));
       }
       this.renderAccum = 1;
     } catch (err) {
@@ -171,6 +174,10 @@ export class ThreeRenderer implements Renderer {
     this.cursor = p;
   }
 
+  public setLookTarget(p: Vec | null): void {
+    this.lookTarget = p;
+  }
+
   public setVisible(visible: boolean): void {
     this.visible = visible;
     if (visible) {
@@ -181,10 +188,15 @@ export class ThreeRenderer implements Renderer {
   public setOutfit(outfit: RendererOutfit | null): void {
     this.outfit = outfit;
     this.nene?.setOutfit(outfit);
+    this.animator?.setForcedHeadphones(Boolean(outfit?.headphones));
   }
 
   public setScoreboard(text: string | null): void {
     this.scoreboardText = text || null;
+  }
+
+  public setMukaOverride(o: { wrench?: boolean; scoreboard?: string | null } | null): void {
+    this.mukaOverride = o;
   }
 
   public setBabies(babies: BabyActor[], overflow: number): void {
@@ -325,24 +337,27 @@ export class ThreeRenderer implements Renderer {
         : 0;
     this.prevMukaHead = { x: headPt.x, y: headPt.y };
 
-    this.animator.apply(frame, snap, renderDt, this.cursor);
+    this.animator.apply(frame, snap, renderDt, this.lookTarget ?? this.cursor);
 
+    const mMode = frame.muka.mode;
     const mukaExpr: MukaFaceExpr =
-      snap.state === 'celebrating' || frame.muka.mode === 'scurry'
-        ? 'happy'
-        : snap.state === 'error'
-          ? 'dizzy'
-          : snap.state === 'sleeping'
-            ? 'sleep'
-            : 'default';
+      mMode === 'nudge'
+        ? 'default'
+        : snap.state === 'celebrating' || mMode === 'scurry' || mMode === 'spin' || mMode === 'target'
+          ? 'happy'
+          : snap.state === 'error'
+            ? 'dizzy'
+            : snap.state === 'sleeping'
+              ? 'sleep'
+              : 'default';
 
     this.muka.update(
       frame.muka.points,
       { speed: mukaSpeed, t: this.elapsed },
       mukaExpr,
       {
-        wrench: snap.state === 'running',
-        scoreboard: this.scoreboardText,
+        wrench: snap.state === 'running' || Boolean(this.mukaOverride?.wrench),
+        scoreboard: this.scoreboardText ?? this.mukaOverride?.scoreboard ?? null,
         bowtie: this.outfit?.muka === 'muka-bowtie' || this.outfit?.muka === 'bowtie',
       }
     );

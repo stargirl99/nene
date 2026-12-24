@@ -72,13 +72,17 @@ export function mukaStep(
   mode: MukaMode,
   t: number,
   dt: number,
-  bounds?: { w: number; h: number }
+  bounds?: { w: number; h: number },
+  target?: Vec | null
 ): Vec[] {
   const cur = Array.isArray(prev) && prev.length === SEGMENT_COUNT ? prev : createInitialMuka(nene.pos);
   const lerp = Math.min(1, dt * 8);
 
   if (mode === 'curl') {
-    const center = clampToBounds({ x: nene.pos.x + nene.facing * 44, y: nene.pos.y - 8 }, bounds);
+    const center = clampToBounds(
+      target ? { x: target.x, y: target.y } : { x: nene.pos.x + nene.facing * 44, y: nene.pos.y - 8 },
+      bounds
+    );
     const out: Vec[] = new Array(SEGMENT_COUNT);
     for (let i = 0; i < SEGMENT_COUNT; i++) {
       const ang = (i / (SEGMENT_COUNT - 1)) * Math.PI * 1.6 + 0.4;
@@ -94,15 +98,35 @@ export function mukaStep(
   }
 
   let targetHead: Vec;
+  let headSpeed: number;
   if (mode === 'head') {
     targetHead = { x: nene.pos.x, y: nene.pos.y - 106 };
+    headSpeed = 10;
   } else if (mode === 'beside') {
     targetHead = { x: nene.pos.x + nene.facing * 52, y: nene.pos.y - 4 };
+    headSpeed = 6.5;
   } else if (mode === 'scurry') {
     targetHead = {
       x: nene.pos.x + Math.sin(t * 3.4) * 48,
       y: nene.pos.y - 6 - Math.abs(Math.sin(t * 6.8)) * 10,
     };
+    headSpeed = 14;
+  } else if (mode === 'target') {
+    targetHead = target ? { x: target.x, y: target.y } : { x: cur[0].x, y: cur[0].y };
+    headSpeed = 5;
+  } else if (mode === 'spin') {
+    const center = target ?? cur[0];
+    targetHead = {
+      x: center.x + Math.cos(t * 9) * 16,
+      y: center.y + Math.sin(t * 9) * 16,
+    };
+    headSpeed = 20;
+  } else if (mode === 'nudge') {
+    targetHead = {
+      x: nene.pos.x + nene.facing * 30,
+      y: nene.pos.y - 22 + Math.sin(t * 9) * 6,
+    };
+    headSpeed = 12;
   } else {
     // Follow mode: trail behind Nene along her current surface (wall or horizontal).
     if (nene.pose === 'climb') {
@@ -112,10 +136,10 @@ export function mukaStep(
     } else {
       targetHead = { x: nene.pos.x - nene.facing * 56, y: nene.pos.y - 4 };
     }
+    headSpeed = 6.5;
   }
 
   const clampedTarget = clampToBounds(targetHead, bounds);
-  const headSpeed = mode === 'scurry' ? 14 : mode === 'head' ? 10 : 6.5;
   const hLerp = Math.min(1, dt * headSpeed);
   const nextHead = clampToBounds(
     {
@@ -126,8 +150,10 @@ export function mukaStep(
   );
 
   // Relax ground trailing segments onto the floor and uncoil behind the head so Muka never bunches into a circle.
+  const isTargetFloorWalk = mode === 'target' && Math.abs(clampedTarget.y - (nene.pos.y - 4)) < 30;
   const isGroundWalk =
-    (mode === 'follow' || mode === 'beside') && nene.pose !== 'climb' && nene.pose !== 'hang';
+    isTargetFloorWalk ||
+    ((mode === 'follow' || mode === 'beside') && nene.pose !== 'climb' && nene.pose !== 'hang');
   if (isGroundWalk) {
     const headDx = nextHead.x - cur[0].x;
     const speedPx = dt > 1e-4 ? Math.abs(headDx) / dt : 0;

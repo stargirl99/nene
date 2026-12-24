@@ -1,4 +1,20 @@
+import type { BuffState } from './buffs.ts';
+import type { Daypart } from './daypart.ts';
+
 export type Vec = { x: number; y: number };
+
+export type Box = { x: number; y: number; width: number; height: number };
+
+export type Impact = { surface: 'wall' | 'ceiling' | 'floor'; speed: number };
+
+export type ActorEvent =
+  | { kind: 'land'; speed: number }
+  | { kind: 'bonk'; surface: Impact['surface']; speed: number }
+  | { kind: 'dazed' }
+  | { kind: 'perch'; gentle: boolean }
+  | { kind: 'cling' }
+  | { kind: 'muka-nudge' }
+  | { kind: 'muka-munched' };
 
 export type SurfaceKind = 'floor' | 'wall-left' | 'wall-right' | 'ceiling' | 'ledge';
 
@@ -18,6 +34,7 @@ export type Body = {
   mode: BodyMode;
   surfaceId: string | null;
   facing: 1 | -1;
+  impact?: Impact;
 };
 
 export type PoseId =
@@ -41,13 +58,22 @@ export type PoseId =
   | 'inspect'
   | 'terminal'
   | 'sip'
-  | 'knock';
+  | 'knock'
+  | 'stretch'
+  | 'lean';
 
-export type ExprId = 'default' | 'blink' | 'happy' | 'error' | 'sleep' | 'focused' | 'surprised';
+export type ExprId = 'default' | 'blink' | 'happy' | 'error' | 'sleep' | 'focused' | 'surprised' | 'yawn';
 
 export type PropId = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier' | 'blanket' | null;
 
-export type MukaMode = 'follow' | 'head' | 'beside' | 'curl' | 'scurry';
+export type MukaMode = 'follow' | 'head' | 'beside' | 'curl' | 'scurry' | 'target' | 'spin' | 'nudge';
+
+export type MukaHints = {
+  cardRect: Box | null;
+  cardId: string | null;
+  shake: boolean;
+  leafAt: Vec | null;
+};
 
 export type MascotState =
   | 'idle'
@@ -107,6 +133,7 @@ export type PhysInput = {
   climb: -1 | 0 | 1;
   jump: boolean;
   release: boolean;
+  speedMul?: number;
 };
 
 export type IntroPhase = 'peek' | 'vault' | 'land' | 'greet';
@@ -127,6 +154,7 @@ export type ActorFrame = {
   };
   behavior: string;
   introPhase?: IntroPhase;
+  gait?: number;
 };
 
 export type BrainCtx = {
@@ -139,7 +167,12 @@ export type BrainCtx = {
   cursorMovedMs: number;
   hoverMs: number;
   anchor: Vec | null;
-  avoidRects?: Array<{ x: number; y: number; width: number; height: number }>;
+  avoidRects?: Box[];
+  daypart?: Daypart;
+  muka?: MukaHints;
+  buffs?: BuffState;
+  typingHint?: boolean;
+  parked?: boolean;
   rng: () => number;
 };
 
@@ -148,6 +181,7 @@ export type BehaviorTickResult = {
   pose: PoseId;
   prop: PropId;
   expr?: ExprId;
+  facing?: 1 | -1;
   done: boolean;
 };
 

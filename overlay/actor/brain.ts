@@ -1,16 +1,22 @@
 import { createBehaviors } from './behaviors.ts';
+import { ZOOM_SPEED_MUL, zoomActive } from './buffs.ts';
 import { createIntroSequence, type IntroHandle, type IntroOptions } from './intro.ts';
 import { createInitialMuka, mukaModeForState, mukaStep } from './muka.ts';
+import { createMukaDirector } from './muka-director.ts';
 import { physicsStep } from './physics.ts';
+import { createReflexes, resolveDrop } from './reflexes.ts';
 import {
   ACTOR_BOX,
   IDLE_PHYS_INPUT,
+  type ActorEvent,
   type ActorFrame,
   type Behavior,
   type Body,
   type BrainCtx,
   type ExprId,
+  type Impact,
   type PoseId,
+  type Surface,
   type Vec,
 } from './types.ts';
 
@@ -27,6 +33,9 @@ export interface BrainHandle {
   getBehaviorIds(): string[];
   startIntro(opts?: IntroOptions): void;
   isIntroActive(): boolean;
+  drainEvents(): ActorEvent[];
+  startle(): void;
+  requestMukaSpin(): void;
 }
 
 export function createBrain(rng: () => number): BrainHandle {
@@ -46,6 +55,32 @@ export function createBrain(rng: () => number): BrainHandle {
   let mukaPoints: Vec[] = [];
   let mukaFacing: 1 | -1 = -1;
   let intro: IntroHandle | null = null;
+  const reflexes = createReflexes(rng);
+  const mukaDirector = createMukaDirector(rng);
+  const events: ActorEvent[] = [];
+  let lastSurfaces: Surface[] = [];
+  let lastNow = 0;
+
+  function recordImpact(impact: Impact | undefined, now: number) {
+    if (!impact) return;
+    if (impact.surface === 'floor') {
+      events.push({ kind: 'land', speed: impact.speed });
+    } else {
+      events.push({ kind: 'bonk', surface: impact.surface, speed: impact.speed });
+    }
+    const reflexEvs = reflexes.onImpact(impact, now);
+    if (reflexEvs.length > 0) events.push(...reflexEvs);
+  }
+
+  function stripImpact(b: Body): Body {
+    return {
+      pos: b.pos,
+      vel: b.vel,
+      mode: b.mode,
+      surfaceId: b.surfaceId,
+      facing: b.facing,
+    };
+  }
 
   function recordRecent(id: string) {
     recent = [id, ...recent.filter((x) => x !== id)].slice(0, 3);
@@ -101,6 +136,8 @@ export function createBrain(rng: () => number): BrainHandle {
 
   function tick(c: BrainCtx, dt: number): ActorFrame {
     elapsedSec += dt;
+    lastSurfaces = c.surfaces;
+    lastNow = c.now;
     if (!body) {
       body = { ...c.body, pos: { ...c.body.pos }, vel: { ...c.body.vel } };
       mukaPoints = createInitialMuka({ x: body.pos.x + 56, y: body.pos.y - 4 });
@@ -112,7 +149,8 @@ export function createBrain(rng: () => number): BrainHandle {
     if (body.mode === 'held') {
       intro = null;
       const nextBody = physicsStep(body, c.surfaces, IDLE_PHYS_INPUT, dt);
-      body = nextBody;
+      recordImpact(nextBody.impact, c.now);
+      body = stripImpact(nextBody);
       poseT += dt;
       const mode = mukaModeForState(c.snap.state, active?.id || 'held');
       mukaPoints = mukaStep(
@@ -134,6 +172,84 @@ export function createBrain(rng: () => number): BrainHandle {
         bubbleAnchor: { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height },
         muka: { points: mukaPoints, mode, facing: mukaFacing },
         behavior: 'held',
+      };
+    }
+
+    // Reflex layer (perch, wall cling, impact daze) runs before intro and behaviors.
+    const reflexRes = !forcedId ? reflexes.step(ctx, dt) : null;
+    if (reflexRes) {
+      const nextBody = physicsStep(body, c.surfaces, reflexRes.input, dt);
+      recordImpact(nextBody.impact, c.now);
+      if (prevMode === 'air' && nextBody.mode === 'ground') {
+        landUntil = c.now + 300;
+      }
+      prevMode = nextBody.mode;
+      body = stripImpact(nextBody);
+
+      if (reflexRes.done) {
+        active = null;
+        lastEvalAt = -Infinity;
+      }
+
+      const pose = reflexRes.pose;
+      if (pose !== lastPose) {
+        lastPose = pose;
+        poseT = 0;
+      } else {
+        poseT += dt;
+      }
+
+      let rotation = 0;
+      if (body.mode === 'wall' && pose === 'climb') {
+        const surf = c.surfaces.find((s) => s.id === body!.surfaceId);
+        rotation = surf?.kind === 'wall-left' ? 90 : -90;
+      }
+
+      const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
+      const intent = mukaDirector.step(
+        ctx,
+        { pose, behavior: 'reflex', pos: body.pos },
+        mukaPoints[0] ?? body.pos,
+        c.now
+      );
+      const dirEvs = mukaDirector.drainEvents();
+      if (dirEvs.length > 0) events.push(...dirEvs);
+      mukaPoints = mukaStep(
+        mukaPoints,
+        { pos: body.pos, facing: body.facing, pose, rotation },
+        intent.mode,
+        elapsedSec,
+        dt,
+        c.bounds,
+        intent.target
+      );
+      if (Math.abs(mukaPoints[0].x - prevHeadX) > 0.25) {
+        mukaFacing = mukaPoints[0].x > prevHeadX ? 1 : -1;
+      }
+
+      let bubbleAnchor: Vec;
+      if (body.mode === 'wall') {
+        const wallCenterX = Math.max(66, Math.min(c.bounds.w - 66, body.pos.x + (rotation > 0 ? 54 : -54)));
+        bubbleAnchor = { x: wallCenterX, y: body.pos.y - 66 };
+      } else {
+        bubbleAnchor = { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height };
+      }
+
+      return {
+        pos: { ...body.pos },
+        facing: body.facing,
+        pose,
+        poseT,
+        expr: reflexRes.expr,
+        prop: null,
+        rotation,
+        bubbleAnchor,
+        muka: {
+          points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
+          mode: intent.mode,
+          facing: mukaFacing,
+        },
+        behavior: 'reflex',
       };
     }
 
@@ -206,14 +322,23 @@ export function createBrain(rng: () => number): BrainHandle {
       }
     }
 
+    const zoomed = zoomActive(c.buffs, c.now);
     const stepRes = active!.tick(ctx, dt);
-    const nextBody = physicsStep(body, c.surfaces, stepRes.input, dt);
+    const physInput =
+      zoomed && stepRes.pose === 'walk'
+        ? { ...stepRes.input, speedMul: ZOOM_SPEED_MUL }
+        : stepRes.input;
+    const nextBody = physicsStep(body, c.surfaces, physInput, dt);
+    recordImpact(nextBody.impact, c.now);
 
     if (prevMode === 'air' && nextBody.mode === 'ground') {
       landUntil = c.now + 300;
     }
     prevMode = nextBody.mode;
-    body = nextBody;
+    body = stripImpact(nextBody);
+    if (stepRes.facing) {
+      body = { ...body, facing: stepRes.facing };
+    }
 
     if (stepRes.done) {
       if (forcedId && active) {
@@ -261,14 +386,23 @@ export function createBrain(rng: () => number): BrainHandle {
             : 'default');
 
     const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
-    const mMode = mukaModeForState(c.snap.state, active?.id || 'wander', pose);
+    const intent = mukaDirector.step(
+      ctx,
+      { pose, behavior: active?.id || 'wander', pos: body.pos },
+      mukaPoints[0] ?? body.pos,
+      c.now
+    );
+    const dirEvs = mukaDirector.drainEvents();
+    if (dirEvs.length > 0) events.push(...dirEvs);
+    const mMode = intent.mode;
     mukaPoints = mukaStep(
       mukaPoints,
       { pos: body.pos, facing: body.facing, pose, rotation },
       mMode,
       elapsedSec,
       dt,
-      c.bounds
+      c.bounds,
+      intent.target
     );
     if (Math.abs(mukaPoints[0].x - prevHeadX) > 0.25) {
       mukaFacing = mukaPoints[0].x > prevHeadX ? 1 : -1;
@@ -312,6 +446,7 @@ export function createBrain(rng: () => number): BrainHandle {
         facing: mukaFacing,
       },
       behavior: active?.id || 'wander',
+      gait: zoomed && pose === 'walk' ? ZOOM_SPEED_MUL : 1,
     };
   }
 
@@ -327,11 +462,38 @@ export function createBrain(rng: () => number): BrainHandle {
     },
     fling(v: Vec) {
       if (!body) return;
-      body = { ...body, vel: { x: v.x, y: v.y }, mode: 'air', surfaceId: null };
-      prevMode = 'air';
+      const drop = resolveDrop(body.pos, v, lastSurfaces);
+      if (drop.kind === 'perch') {
+        body = {
+          ...body,
+          pos: { x: drop.x, y: drop.y },
+          vel: { x: 0, y: 0 },
+          mode: 'ground',
+          surfaceId: drop.surfaceId,
+        };
+        prevMode = 'ground';
+      } else if (drop.kind === 'cling') {
+        const surf = lastSurfaces.find((s) => s.id === drop.surfaceId);
+        const facing: 1 | -1 = surf?.kind === 'wall-left' ? -1 : 1;
+        body = {
+          ...body,
+          pos: { x: drop.x, y: drop.y },
+          vel: { x: 0, y: 0 },
+          mode: 'wall',
+          surfaceId: drop.surfaceId,
+          facing,
+        };
+        prevMode = 'wall';
+      } else {
+        body = { ...body, vel: { x: v.x, y: v.y }, mode: 'air', surfaceId: null };
+        prevMode = 'air';
+      }
+      const evs = reflexes.onDrop(drop, lastNow);
+      if (evs.length > 0) events.push(...evs);
     },
     setHeld(p: Vec) {
       intro = null;
+      reflexes.cancel();
       if (!body) {
         body = { pos: { ...p }, vel: { x: 0, y: 0 }, mode: 'held', surfaceId: null, facing: -1 };
       } else {
@@ -345,7 +507,10 @@ export function createBrain(rng: () => number): BrainHandle {
     },
     forceBehavior(id: string | null) {
       forcedId = id;
-      if (id) intro = null;
+      if (id) {
+        intro = null;
+        reflexes.cancel();
+      }
       lastEvalAt = -Infinity;
     },
     getBehaviorIds() {
@@ -358,6 +523,17 @@ export function createBrain(rng: () => number): BrainHandle {
     },
     isIntroActive() {
       return intro !== null;
+    },
+    drainEvents() {
+      return events.splice(0, events.length);
+    },
+    startle() {
+      if (!body || body.mode !== 'ground') return;
+      body = { ...body, vel: { x: body.vel.x, y: -360 }, mode: 'air', surfaceId: null };
+      prevMode = 'air';
+    },
+    requestMukaSpin() {
+      mukaDirector.requestSpin(lastNow);
     },
   };
 }

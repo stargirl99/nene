@@ -57,16 +57,16 @@ test('lockedIn preempts idle behavior within one evaluation', () => {
   assert.equal(frame.behavior, 'lock-in');
 });
 
-test('flee-cursor triggers after 2s hover and moves away from cursor', () => {
+test('flee-cursor triggers after 3.5s hover and moves away from cursor', () => {
   const surfaces = windowSurfaces(1280, 800);
   const rng = mulberry32(11);
   const brain = createBrain(rng);
   let body = makeBody(surfaces, 600);
   const cursor = { x: 600, y: body.pos.y - 40 };
 
-  let frame;
-  for (let i = 0; i <= 180; i++) {
-    frame = brain.tick(
+  // 3.0s hover must not trigger flee
+  for (let i = 0; i <= 90; i++) {
+    const f = brain.tick(
       {
         now: i * (1000 / 120),
         snap: makeSnap(),
@@ -75,16 +75,40 @@ test('flee-cursor triggers after 2s hover and moves away from cursor', () => {
         bounds: { w: 1280, h: 800 },
         cursor,
         cursorMovedMs: 5000,
-        hoverMs: 2500,
+        hoverMs: 3000,
         anchor: null,
         rng,
       },
       1 / 120
     );
     body = brain.getBody();
+    assert.notEqual(f.behavior, 'flee-cursor');
   }
-  assert.ok(Math.abs(body.pos.x - 600) > 100, `expected flee away from 600, got ${body.pos.x}`);
-  assert.ok(frame.behavior === 'flee-cursor' || Math.abs(body.pos.x - 600) >= 180);
+
+  // Reset position near cursor and hover for 3.6s -> must flee
+  const brain2 = createBrain(mulberry32(11));
+  let body2 = makeBody(surfaces, 600);
+  let frame;
+  for (let i = 0; i <= 180; i++) {
+    frame = brain2.tick(
+      {
+        now: i * (1000 / 120),
+        snap: makeSnap(),
+        body: body2,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor,
+        cursorMovedMs: 5000,
+        hoverMs: 3600,
+        anchor: null,
+        rng,
+      },
+      1 / 120
+    );
+    body2 = brain2.getBody();
+  }
+  assert.ok(Math.abs(body2.pos.x - 600) > 100, `expected flee away from 600, got ${body2.pos.x}`);
+  assert.ok(frame.behavior === 'flee-cursor' || Math.abs(body2.pos.x - 600) >= 180);
 });
 
 test('rejects wander targets near a moving cursor', () => {
@@ -279,7 +303,7 @@ test('flee-cursor respects cooldownMs and yields instead of looping on tiny wind
         bounds: { w: 300, h: 220 },
         cursor,
         cursorMovedMs: 5000,
-        hoverMs: 2500,
+        hoverMs: 3600,
         anchor: null,
         rng,
       },
@@ -414,5 +438,244 @@ test('tap-glass preempts lock-in when awaitingApproval is true', () => {
   }
   assert.equal(frame.behavior, 'tap-glass');
   assert.equal(frame.pose, 'knock');
+});
+
+test('brain queues land events and drainEvents empties the queue', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const rng = mulberry32(41);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 500);
+  brain.summon({ x: 500, y: 200 });
+
+  for (let i = 0; i < 240; i++) {
+    brain.tick(
+      {
+        now: i * (1000 / 120),
+        snap: makeSnap(),
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng,
+      },
+      1 / 120
+    );
+    body = brain.getBody();
+  }
+
+  const events = brain.drainEvents();
+  const landEv = events.find((e) => e.kind === 'land');
+  assert.ok(landEv && landEv.speed > 0, `expected land event with speed > 0, got ${JSON.stringify(events)}`);
+  assert.deepEqual(brain.drainEvents(), []);
+});
+
+test('startle hops only when grounded and ignores held state', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const rng = mulberry32(43);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 500);
+
+  const tickOnce = (now) => {
+    brain.tick(
+      {
+        now,
+        snap: makeSnap(),
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng,
+      },
+      1 / 120
+    );
+    body = brain.getBody();
+  };
+
+  tickOnce(0);
+  assert.equal(body.mode, 'ground');
+  brain.startle();
+  tickOnce(1000 / 120);
+  assert.equal(body.mode, 'air');
+  assert.ok(body.vel.y < 0, `expected upward velocity after startle, got ${body.vel.y}`);
+
+  brain.setHeld({ x: 500, y: 400 });
+  brain.startle();
+  tickOnce(2000 / 120);
+  assert.equal(body.mode, 'held');
+});
+
+test('nap starts with stretch/yawn for ~1.6s then transitions to sleep', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const rng = mulberry32(55);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 500);
+  const snap = makeSnap({ state: 'sleeping' });
+
+  let sawStretch = false;
+  let stretchFrames = 0;
+  let lastFrame;
+  for (let i = 0; i < 360; i++) {
+    lastFrame = brain.tick(
+      {
+        now: i * (1000 / 120),
+        snap,
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng,
+      },
+      1 / 120
+    );
+    body = brain.getBody();
+    if (lastFrame.pose === 'stretch') {
+      assert.equal(lastFrame.expr, 'yawn');
+      sawStretch = true;
+      stretchFrames++;
+    }
+  }
+  assert.ok(sawStretch, 'expected nap to begin with stretch pose');
+  assert.ok(stretchFrames >= 160 && stretchFrames <= 210, `expected ~1.6s stretch (~192 frames), got ${stretchFrames}`);
+  assert.equal(lastFrame.pose, 'sleep');
+  assert.equal(lastFrame.expr, 'sleep');
+});
+
+test('parked brain walks to the left park spot clear of avoidRects, alternates sit/sip, and ignores cursor hover flee', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  const expectedSpot = floor.a.x + (floor.b.x - floor.a.x) * 0.12;
+  const avoidRects = [{ x: 900, y: 680, width: 340, height: 120 }];
+  const rng = mulberry32(61);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 600);
+
+  let sawSit = false;
+  let sawSip = false;
+  const dt = 1 / 30;
+  for (let i = 0; i < 30 * 45; i++) {
+    const f = brain.tick(
+      {
+        now: i * (1000 * dt),
+        snap: makeSnap(),
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: { x: body.pos.x, y: body.pos.y - 40 },
+        cursorMovedMs: 5000,
+        hoverMs: 5000,
+        anchor: null,
+        avoidRects,
+        parked: true,
+        rng,
+      },
+      dt
+    );
+    body = brain.getBody();
+    assert.notEqual(f.behavior, 'flee-cursor', 'flee-cursor must be disabled while parked');
+    if (f.behavior === 'park' && f.pose === 'sit') sawSit = true;
+    if (f.behavior === 'park' && f.pose === 'sip') {
+      sawSip = true;
+      assert.equal(f.prop, 'mug');
+    }
+  }
+  assert.ok(Math.abs(body.pos.x - expectedSpot) <= 14, `expected parked near ${expectedSpot}, got ${body.pos.x}`);
+  assert.ok(sawSit && sawSip, 'expected parked brain to alternate sit and sip');
+});
+
+test('lock-in preempts park and park resumes after', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const rng = mulberry32(63);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 200);
+  const dt = 1 / 60;
+
+  let t = 0;
+  let frame;
+  for (let i = 0; i < 60 * 3; i++) {
+    t += 1000 * dt;
+    frame = brain.tick(
+      {
+        now: t,
+        snap: makeSnap(),
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        parked: true,
+        rng,
+      },
+      dt
+    );
+    body = brain.getBody();
+  }
+  assert.equal(frame.behavior, 'park');
+
+  // Lock-in preempts within 1s
+  let locked = false;
+  for (let i = 0; i < 60; i++) {
+    t += 1000 * dt;
+    frame = brain.tick(
+      {
+        now: t,
+        snap: makeSnap({ state: 'coding', lockedIn: true }),
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        parked: true,
+        rng,
+      },
+      dt
+    );
+    body = brain.getBody();
+    if (frame.behavior === 'lock-in') {
+      locked = true;
+      break;
+    }
+  }
+  assert.ok(locked, 'expected lock-in to preempt park');
+
+  // Unlock -> park resumes
+  let resumed = false;
+  for (let i = 0; i < 60 * 2; i++) {
+    t += 1000 * dt;
+    frame = brain.tick(
+      {
+        now: t,
+        snap: makeSnap({ state: 'idle', lockedIn: false }),
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        parked: true,
+        rng,
+      },
+      dt
+    );
+    body = brain.getBody();
+    if (frame.behavior === 'park') {
+      resumed = true;
+      break;
+    }
+  }
+  assert.ok(resumed, 'expected park to resume after lock-in');
 });
 

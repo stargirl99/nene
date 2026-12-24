@@ -67,7 +67,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, expr: ExprId, look: Look
     ctx.lineTo(rightX - 18, eyeY);
     ctx.lineTo(rightX + 20, eyeY + 16);
     ctx.stroke();
-  } else if (expr === 'sleep') {
+  } else if (expr === 'sleep' || expr === 'yawn') {
     ctx.strokeStyle = '#181620';
     ctx.lineWidth = 8.5;
     ctx.lineCap = 'round';
@@ -175,6 +175,12 @@ export function drawFace(ctx: CanvasRenderingContext2D, expr: ExprId, look: Look
     ctx.fillStyle = '#D67C76';
     ctx.beginPath();
     ctx.ellipse(128, 194, 8, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (expr === 'yawn') {
+    ctx.fillStyle = '#D67C76';
+    ctx.beginPath();
+    ctx.ellipse(128, 194, 5, 8, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   } else if (expr === 'sleep') {

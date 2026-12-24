@@ -7,6 +7,7 @@ export interface RendererOutfit {
   muka?: string | null;
   coat?: boolean;
   blanket?: boolean;
+  headphones?: boolean;
 }
 
 export interface Renderer {
@@ -18,8 +19,10 @@ export interface Renderer {
   setOpacity?(alpha: number): void;
   triggerSquish?(amount: number): void;
   setCursor?(p: Vec | null): void;
+  setLookTarget?(p: Vec | null): void;
   setVisible?(visible: boolean): void;
   setOutfit?(outfit: RendererOutfit | null): void;
   setScoreboard?(text: string | null): void;
+  setMukaOverride?(o: { wrench?: boolean; scoreboard?: string | null } | null): void;
   setBabies?(babies: BabyActor[], overflow: number): void;
 }

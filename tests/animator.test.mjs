@@ -27,6 +27,8 @@ const ALL_POSES = [
   'terminal',
   'sip',
   'knock',
+  'stretch',
+  'lean',
 ];
 
 test('every PoseId has an entry in POSES', () => {
@@ -300,6 +302,51 @@ test('mid-blend pose interruption does not pop and stationary climb-hold pauses 
   for (let i = 0; i < 18; i++) val = s.step(1, 1 / 12);
   assert.ok(Math.abs(val - 1) < 0.02, `Spring must settle cleanly at 12fps, got ${val}`);
 
+  rig.dispose();
+});
+
+test('setForcedHeadphones keeps headphones on even during idle stand/sit poses', () => {
+  const rig = buildNene();
+  let lastHp = null;
+  const origSetHp = rig.setHeadphones.bind(rig);
+  rig.setHeadphones = (on) => {
+    lastHp = on;
+    origSetHp(on);
+  };
+  const animator = createAnimator(rig);
+  const snap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'idle',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+  const frame = {
+    pos: { x: 400, y: 700 },
+    facing: 1,
+    pose: 'sit',
+    poseT: 0.2,
+    expr: 'default',
+    prop: null,
+    rotation: 0,
+    bubbleAnchor: { x: 400, y: 568 },
+    muka: { points: [], mode: 'follow', facing: 1 },
+    behavior: 'park',
+  };
+
+  animator.apply(frame, snap, 1 / 60);
+  assert.equal(lastHp, false);
+
+  animator.setForcedHeadphones(true);
+  animator.apply(frame, snap, 1 / 60);
+  assert.equal(lastHp, true);
+
+  animator.setForcedHeadphones(false);
+  animator.apply(frame, snap, 1 / 60);
+  assert.equal(lastHp, false);
   rig.dispose();
 });
 
