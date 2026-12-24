@@ -462,6 +462,17 @@ test('petting wakes Nene up from low energy and low energy waits 45s idle before
   assert.equal(afterPetSnap.state, 'idle');
 });
 
+test('isSpawnToolEvent matches invoke_subagent, run_workflow, and swarm add only', async () => {
+  const { isSpawnToolEvent } = await import('../server/reducer.mjs');
+  assert.equal(isSpawnToolEvent('invoke_subagent', { Role: 'Helper' }), true);
+  assert.equal(isSpawnToolEvent('run_workflow', {}), true);
+  assert.equal(isSpawnToolEvent('swarm', { action: 'add', name: 'soul-core' }), true);
+  assert.equal(isSpawnToolEvent('swarm', { action: 'status' }), false);
+  assert.equal(isSpawnToolEvent('swarm', { action: 'title', title: 'demo' }), false);
+  assert.equal(isSpawnToolEvent('swarm', { action: 'kill', name: 'soul-core' }), false);
+  assert.equal(isSpawnToolEvent('read_file', {}), false);
+});
+
 
 
 

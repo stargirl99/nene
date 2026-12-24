@@ -192,4 +192,52 @@ test('findSpawnedConversation ignores non-GENERIC noise and supports excludeIds 
   }
 });
 
+test('findSpawnedConversation detects parallel swarm add workers via snake_case conversation_id and inline name', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-swarm-tr-'));
+  try {
+    const p = path.join(dir, 'transcript.jsonl');
+    const lines = [
+      JSON.stringify({
+        type: 'GENERIC',
+        created_at: '2026-12-24T19:02:19Z',
+        content:
+          'Created At: 2026-12-24T19:02:19Z\n{"status":"added","name":"soul-core","conversation_id":"78020771-c338-4661-a524-fc706ecda262"}',
+      }),
+      JSON.stringify({
+        type: 'GENERIC',
+        created_at: '2026-12-24T19:02:20Z',
+        content:
+          'Created At: 2026-12-24T19:02:20Z\n{"status":"added","name":"reviewer","conversation_id":"2e54e81f-b0cd-4045-bfbb-7218ad5c5588"}',
+      }),
+      JSON.stringify({
+        type: 'GENERIC',
+        created_at: '2026-12-24T19:02:25Z',
+        content: '{"status":"killed","name":"soul-core"}',
+      }),
+    ];
+    fs.writeFileSync(p, lines.join('\n') + '\n', 'utf8');
+
+    const first = findSpawnedConversation(p, '2026-12-24T19:02:00Z');
+    assert.deepEqual(first, {
+      conversationId: '2e54e81f-b0cd-4045-bfbb-7218ad5c5588',
+      role: 'reviewer',
+    });
+
+    const second = findSpawnedConversation(p, '2026-12-24T19:02:00Z', new Set([first.conversationId]));
+    assert.deepEqual(second, {
+      conversationId: '78020771-c338-4661-a524-fc706ecda262',
+      role: 'soul-core',
+    });
+
+    const third = findSpawnedConversation(
+      p,
+      '2026-12-24T19:02:00Z',
+      new Set([first.conversationId, second.conversationId])
+    );
+    assert.equal(third, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

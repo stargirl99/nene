@@ -170,7 +170,10 @@ export function findToolOutput(transcriptPath, sinceIso) {
   return null;
 }
 
-const UUID_RE = /"conversationId"\s*:\s*"([0-9a-f-]{8,64})"/i;
+const UUID_RE = /"conversation(?:Id|_id)"\s*:\s*"([0-9a-f-]{8,64})"/i;
+const SWARM_ADDED_RE = /"status"\s*:\s*"added"/i;
+const INLINE_NAME_RE = /"name"\s*:\s*"([^"\\]{1,40})"/;
+const SPAWN_TAIL_BYTES = 256 * 1024;
 
 function recAfterSince(rec, sinceIso, sinceMs) {
   if (!sinceIso) return true;
@@ -183,7 +186,7 @@ function recAfterSince(rec, sinceIso, sinceMs) {
 }
 
 export function findSpawnedConversation(transcriptPath, sinceIso, excludeIds = null) {
-  const lines = readTailLines(transcriptPath, TAIL_BYTES);
+  const lines = readTailLines(transcriptPath, SPAWN_TAIL_BYTES);
   if (!lines.length) return null;
 
   const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
@@ -210,19 +213,22 @@ export function findSpawnedConversation(transcriptPath, sinceIso, excludeIds = n
       continue;
     }
 
-    // Require a nearby spawn tool call or subagent creation response so arbitrary JSON in read_file is ignored.
-    let role = '';
-    let hasSpawnCall = /created the following subagent|subagent/i.test(rec.content);
-    for (let j = i - 1; j >= Math.max(0, i - 6); j--) {
-      const prev = parsed[j];
-      if (prev?.type === 'PLANNER_RESPONSE' && Array.isArray(prev.tool_calls)) {
-        const call = prev.tool_calls.find((tc) => /invoke_subagent|swarm|run_workflow/i.test(String(tc?.name || '')));
-        if (call) {
-          hasSpawnCall = true;
-          if (call.args) {
-            role = String(call.args.Role || call.args.TypeName || call.args.name || '').trim();
+    // Require a nearby spawn tool call or subagent/swarm creation response so arbitrary JSON in read_file is ignored.
+    const isSwarmAdded = SWARM_ADDED_RE.test(rec.content);
+    let role = isSwarmAdded ? (rec.content.match(INLINE_NAME_RE)?.[1] || '').trim() : '';
+    let hasSpawnCall = isSwarmAdded || /created the following subagent|subagent/i.test(rec.content);
+    if (!role || !hasSpawnCall) {
+      for (let j = i - 1; j >= Math.max(0, i - 24); j--) {
+        const prev = parsed[j];
+        if (prev?.type === 'PLANNER_RESPONSE' && Array.isArray(prev.tool_calls)) {
+          const call = prev.tool_calls.find((tc) => /invoke_subagent|swarm|run_workflow/i.test(String(tc?.name || '')));
+          if (call) {
+            hasSpawnCall = true;
+            if (!role && call.args) {
+              role = String(call.args.Role || call.args.TypeName || call.args.name || '').trim();
+            }
+            break;
           }
-          break;
         }
       }
     }

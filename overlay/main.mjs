@@ -21,6 +21,7 @@ import {
 import { appendEvent } from '../server/events.mjs';
 import { watchEvents } from '../server/event-watcher.mjs';
 import { diaryStreakDays, pickMemoryLine } from '../server/memory.mjs';
+import { isSpawnToolEvent } from '../server/reducer.mjs';
 import { deriveSnapshot, loadSnapshot, resolveDataDir } from '../server/state.mjs';
 import { parseTestSummary } from '../server/test-summary.mjs';
 import {
@@ -122,7 +123,6 @@ let lastAgFocused = null;
 const pendingCommands = new Map();
 const commandPollers = new Set();
 const spawnPollers = new Set();
-const SPAWN_TOOL_RE = /invoke_subagent|swarm|run_workflow/i;
 
 function logOverlay(msg) {
   try {
@@ -537,11 +537,13 @@ function handleEvent(ev) {
 
   const convKey = ev.conv || '';
   if (ev.kind === 'tool_pre') {
-    if (SPAWN_TOOL_RE.test(String(ev.tool || ''))) {
+    const toolName = String(ev.tool || '');
+    if (isSpawnToolEvent(toolName, ev.args)) {
       const transcriptPath = ev.transcript || currentState.transcriptPath || '';
       const fallbackRole =
         (typeof ev.args?.Role === 'string' && ev.args.Role) ||
         (typeof ev.args?.TypeName === 'string' && ev.args.TypeName) ||
+        (typeof ev.args?.name === 'string' && ev.args.name) ||
         'agent';
       pollSpawnedChild({
         transcriptPath,
@@ -549,6 +551,17 @@ function handleEvent(ev) {
         parentConv: convKey,
         fallbackRole,
       });
+    } else if (/^swarm$/i.test(toolName) && String(ev.args?.action || '').toLowerCase() === 'kill') {
+      const targetName = typeof ev.args?.name === 'string' ? ev.args.name.trim().toLowerCase() : '';
+      if (targetName) {
+        for (const [childId, b] of Object.entries(currentState.babies || {})) {
+          if (!b || b.phase === 'returning' || b.phase === 'home') continue;
+          const lbl = String(b.label || '').trim().toLowerCase();
+          if (lbl === targetName || lbl.startsWith(`${targetName}-`)) {
+            emitCareAndPush({ action: 'baby_returning', childId });
+          }
+        }
+      }
     }
     const item = toWorkItem(ev);
     if (item) {

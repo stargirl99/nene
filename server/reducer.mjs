@@ -84,6 +84,16 @@ export const PET_MUKA_LINES = [
 
 const SPAWN_TOOL_RE = /invoke_subagent|swarm|run_workflow/i;
 
+export function isSpawnToolEvent(tool, args) {
+  const name = String(tool || '');
+  if (!SPAWN_TOOL_RE.test(name)) return false;
+  if (/^swarm$/i.test(name)) {
+    const action = typeof args?.action === 'string' ? args.action.toLowerCase() : '';
+    return action === 'add';
+  }
+  return true;
+}
+
 export function clamp(n, min, max) {
   return Math.max(min, Math.min(max, n));
 }
@@ -427,7 +437,7 @@ export function reduce(state, ev) {
   const ts = typeof ev.ts === 'number' ? ev.ts : next.lastActivityAt;
   const conv = typeof ev.conv === 'string' ? ev.conv : '';
 
-  if (ev.kind === 'tool_pre' && conv && SPAWN_TOOL_RE.test(String(ev.tool || ''))) {
+  if (ev.kind === 'tool_pre' && conv && isSpawnToolEvent(ev.tool, ev.args)) {
     delete next.lastSpawnAt[conv];
     next.lastSpawnAt[conv] = ts;
     const spawnKeys = Object.keys(next.lastSpawnAt);
