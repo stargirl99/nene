@@ -96,6 +96,8 @@ let forceDock = false;
 let dockFocused = false;
 let isCalibrating = false;
 let menuOpen = false;
+let isDraggingInMain = false;
+let dragCursorTimer = null;
 let menuGraceUntil = 0;
 let winIgnoreMouse = true;
 let lastTrack = null;
@@ -194,9 +196,9 @@ function sanitizeReactionForStream(r) {
   const safeOverride =
     r.mukaOverride && typeof r.mukaOverride === 'object'
       ? {
-          ...(r.mukaOverride.wrench ? { wrench: true } : {}),
-          ...(r.mukaOverride.scoreboard === 'tests' ? { scoreboard: 'tests' } : {}),
-        }
+        ...(r.mukaOverride.wrench ? { wrench: true } : {}),
+        ...(r.mukaOverride.scoreboard === 'tests' ? { scoreboard: 'tests' } : {}),
+      }
       : null;
   return {
     ...r,
@@ -803,13 +805,13 @@ function evaluatePresence(immediate = false) {
         ? 'hidden'
         : 'dock'
       : nextPresence({
-          agFound,
-          agMinimized: Boolean(lastTrack?.minimized),
-          agFocused: Boolean(lastTrack?.focused),
-          overlayFocused: isCalibrating || menuOpen || inMenuGrace || selfOnStage,
-          userHidden,
-          dockEnabled: Boolean(prefs.dockEnabled),
-        });
+        agFound,
+        agMinimized: Boolean(lastTrack?.minimized),
+        agFocused: Boolean(lastTrack?.focused),
+        overlayFocused: isCalibrating || menuOpen || inMenuGrace || selfOnStage,
+        userHidden,
+        dockEnabled: Boolean(prefs.dockEnabled),
+      });
 
   if (immediate) {
     clearDebounceTimer();
@@ -984,7 +986,7 @@ function registerHotkeys() {
 
 function setWinIgnoreMouse(ignore, syncRenderer = false) {
   if (!win || win.isDestroyed()) return;
-  const want = Boolean(ignore);
+  const want = isDraggingInMain ? false : Boolean(ignore);
   winIgnoreMouse = want;
   if (want) {
     win.setIgnoreMouseEvents(true, { forward: true });
@@ -996,9 +998,36 @@ function setWinIgnoreMouse(ignore, syncRenderer = false) {
   }
 }
 
+function stopDragCursorPoll() {
+  if (dragCursorTimer) {
+    clearInterval(dragCursorTimer);
+    dragCursorTimer = null;
+  }
+}
+
+function sendStageCursor(force = false) {
+  if (currentPresence !== 'stage' || !win || win.isDestroyed() || !win.isVisible()) return;
+  if (isCalibrating || menuOpen) return;
+  try {
+    const pt = screen.getCursorScreenPoint();
+    const b = win.getBounds();
+    const rx = Math.round(pt.x - b.x);
+    const ry = Math.round(pt.y - b.y);
+    const inside = rx >= 0 && ry >= 0 && rx <= b.width && ry <= b.height;
+    const key = inside ? `${rx},${ry}` : 'out';
+    if (!force && key === lastPolledCursorKey) return;
+    lastPolledCursorKey = key;
+    win.webContents.send('muka:cursor', inside || isDraggingInMain ? { x: rx, y: ry } : null);
+  } catch {
+    // ignore cursor query errors
+  }
+}
+
 function resetCalibrationState() {
   isCalibrating = false;
   menuOpen = false;
+  isDraggingInMain = false;
+  stopDragCursorPoll();
   if (win && !win.isDestroyed()) {
     try {
       win.setFocusable(false);
@@ -1067,6 +1096,7 @@ function cleanup() {
     clearInterval(stageCursorTimer);
     stageCursorTimer = null;
   }
+  stopDragCursorPoll();
   if (dockMoveTimer) {
     clearInterval(dockMoveTimer);
     dockMoveTimer = null;
@@ -1219,24 +1249,26 @@ function createWindow() {
 
   // Poll OS cursor while on stage so Windows { forward: true } drops over Chromium widgets never block grabbing.
   stageCursorTimer = setInterval(() => {
-    if (currentPresence !== 'stage' || !win || win.isDestroyed() || !win.isVisible()) return;
-    if (isCalibrating || menuOpen) return;
-    try {
-      const pt = screen.getCursorScreenPoint();
-      const b = win.getBounds();
-      const rx = Math.round(pt.x - b.x);
-      const ry = Math.round(pt.y - b.y);
-      const inside = rx >= 0 && ry >= 0 && rx <= b.width && ry <= b.height;
-      const key = inside ? `${rx},${ry}` : 'out';
-      if (key === lastPolledCursorKey) return;
-      lastPolledCursorKey = key;
-      win.webContents.send('muka:cursor', inside ? { x: rx, y: ry } : null);
-    } catch {
-      // ignore cursor query errors
-    }
+    if (!isDraggingInMain) sendStageCursor(false);
   }, 50);
   stageCursorTimer.unref();
 }
+
+ipcMain.on('muka:set-dragging', (e, dragging) => {
+  if (!win || win.isDestroyed()) return;
+  if (e.sender !== win.webContents) return;
+  const next = Boolean(dragging);
+  if (next === isDraggingInMain) return;
+  isDraggingInMain = next;
+  if (next) {
+    setWinIgnoreMouse(false, false);
+    stopDragCursorPoll();
+    dragCursorTimer = setInterval(() => sendStageCursor(false), 16);
+    dragCursorTimer.unref();
+  } else {
+    stopDragCursorPoll();
+  }
+});
 
 ipcMain.on('muka:ignore-mouse', (e, ignore) => {
   if (!win || win.isDestroyed()) return;

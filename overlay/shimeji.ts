@@ -115,6 +115,7 @@ interface TestSummary {
 interface OverlayApi {
   isDebug?: boolean;
   setIgnoreMouse: (ignore: boolean) => void;
+  setDragging?: (dragging: boolean) => void;
   pet: (target: 'nene' | 'muka') => Promise<PetSnapshot>;
   feed: (snack: string) => Promise<PetSnapshot>;
   setPreview: (state: string) => Promise<PetSnapshot>;
@@ -704,7 +705,6 @@ let dragStart: Vec = { x: 0, y: 0 };
 let dragOffset: Vec = { x: 0, y: 0 };
 let dragSamples: DragSample[] = [];
 let mukaMouseDown = false;
-let activePointerId: number | null = null;
 
 // Debug controls (MUKA_DEBUG=1)
 const behaviorIds = brain.getBehaviorIds();
@@ -720,9 +720,11 @@ let lastSpawn = 0;
 
 function setClickThrough(ignore: boolean, force = false) {
   if (isStreamMode) return;
-  if (!force && ignoringMouse === ignore) return;
-  ignoringMouse = ignore;
-  window.mukaOverlay?.setIgnoreMouse(ignore);
+  const want = pendingDrag || isDragging || mukaMouseDown ? false : ignore;
+  document.body.classList.toggle('capture-surface', !want);
+  if (!force && ignoringMouse === want) return;
+  ignoringMouse = want;
+  window.mukaOverlay?.setIgnoreMouse(want);
 }
 
 function floorY(): number {
@@ -755,18 +757,6 @@ function syncBrainForce() {
   }
 }
 
-function releaseCapturedPointer() {
-  if (activePointerId === null) return;
-  try {
-    if (document.body.hasPointerCapture?.(activePointerId)) {
-      document.body.releasePointerCapture(activePointerId);
-    }
-  } catch {
-    // ignore capture release failures
-  }
-  activePointerId = null;
-}
-
 function resolveActorHit(pt: Vec): 'nene' | 'muka' | null {
   const raw = renderer.hitTest(pt);
   if (raw) return raw;
@@ -795,14 +785,36 @@ function syncHoverInteraction(pt: Vec | null) {
   setClickThrough(!overInteractive);
 }
 
+function updateActiveDrag(pt: Vec) {
+  if (!pendingDrag && !isDragging) return;
+  setClickThrough(false);
+  if (!isDragging && Math.hypot(pt.x - dragStart.x, pt.y - dragStart.y) > 4) {
+    isDragging = true;
+    dragMoved = true;
+    mukaMouseDown = false;
+    document.body.classList.add('is-dragging');
+  }
+  if (isDragging) {
+    document.body.style.cursor = 'grabbing';
+    const clamped = clampPosToWindow({
+      x: pt.x + dragOffset.x,
+      y: pt.y + dragOffset.y,
+    });
+    brain.setHeld(clamped);
+    dragSamples.push({ t: performance.now(), x: clamped.x, y: clamped.y });
+    if (dragSamples.length > 24) dragSamples.shift();
+  }
+}
+
 function cancelActivePointer() {
   const wasHeld = isDragging || brain.getBody().mode === 'held';
-  releaseCapturedPointer();
   pendingDrag = false;
   isDragging = false;
   dragMoved = false;
   mukaMouseDown = false;
   dragSamples = [];
+  document.body.classList.remove('is-dragging');
+  window.mukaOverlay?.setDragging?.(false);
   if (wasHeld) {
     brain.fling({ x: 0, y: 0 });
   }
@@ -1580,7 +1592,7 @@ function tick(now: number) {
 }
 
 // Pointer & click-through handling
-window.addEventListener('pointermove', (e) => {
+window.addEventListener('mousemove', (e) => {
   if (calibration.isActive() || !ctxMenu.hidden) {
     document.body.style.cursor = '';
     setClickThrough(false);
@@ -1593,28 +1605,24 @@ window.addEventListener('pointermove', (e) => {
   }
 
   if (pendingDrag || isDragging) {
-    // Only drop on buttons===0 if pointer capture isn't active and drag already started.
-    if (isDragging && activePointerId === null && e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
-      cancelActivePointer();
+    if (isDragging && (e.buttons & 1) === 0) {
+      // Left button was released while outside the window.
+      const vel = flingVelocity(dragSamples, 100, 2400, performance.now());
+      pendingDrag = false;
+      isDragging = false;
+      dragMoved = false;
+      mukaMouseDown = false;
+      dragSamples = [];
+      document.body.classList.remove('is-dragging');
       document.body.style.cursor = '';
+      window.mukaOverlay?.setDragging?.(false);
+      brain.fling(vel);
+      const bPos = brain.getBody().pos;
+      customAnchor = { x: bPos.x, y: floorY() };
+      syncHoverInteraction(cursor);
       return;
     }
-    setClickThrough(false);
-    if (!isDragging && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 4) {
-      isDragging = true;
-      dragMoved = true;
-      mukaMouseDown = false;
-    }
-    if (isDragging) {
-      document.body.style.cursor = 'grabbing';
-      const clamped = clampPosToWindow({
-        x: e.clientX + dragOffset.x,
-        y: e.clientY + dragOffset.y,
-      });
-      brain.setHeld(clamped);
-      dragSamples.push({ t: performance.now(), x: clamped.x, y: clamped.y });
-      if (dragSamples.length > 24) dragSamples.shift();
-    }
+    updateActiveDrag(cursor);
     return;
   }
 
@@ -1633,13 +1641,9 @@ document.addEventListener('mouseleave', () => {
 window.addEventListener('blur', () => {
   if (calibration.isActive()) return;
   closeMenu(false);
-  if (isDragging && activePointerId === null) {
-    cancelActivePointer();
-    document.body.style.cursor = '';
-  }
 });
 
-document.addEventListener('pointerdown', (e) => {
+document.addEventListener('mousedown', (e) => {
   if (calibration.isActive()) return;
   if (!ctxMenu.hidden && !(e.target as HTMLElement)?.closest('#ctx-menu')) {
     closeMenu(true);
@@ -1664,13 +1668,9 @@ document.addEventListener('pointerdown', (e) => {
     dragStart = pt;
     dragOffset = { x: body.pos.x - pt.x, y: body.pos.y - pt.y };
     dragSamples = [{ t: performance.now(), x: body.pos.x, y: body.pos.y }];
-    activePointerId = e.pointerId;
-    try {
-      document.body.setPointerCapture?.(e.pointerId);
-    } catch {
-      activePointerId = null;
-    }
+    document.body.classList.add('is-dragging');
     document.body.style.cursor = 'grabbing';
+    window.mukaOverlay?.setDragging?.(true);
     setClickThrough(false, true);
   } else if (rawHit === 'muka') {
     e.preventDefault();
@@ -1680,15 +1680,11 @@ document.addEventListener('pointerdown', (e) => {
   }
 });
 
-window.addEventListener('pointercancel', () => {
-  cancelActivePointer();
-  document.body.style.cursor = '';
-});
-
-window.addEventListener('pointerup', async (e) => {
+window.addEventListener('mouseup', async (e) => {
   const pt = { x: e.clientX, y: e.clientY };
-  releaseCapturedPointer();
+  document.body.classList.remove('is-dragging');
   document.body.style.cursor = '';
+  window.mukaOverlay?.setDragging?.(false);
 
   if (mukaMouseDown && !isDragging) {
     mukaMouseDown = false;
@@ -2356,9 +2352,18 @@ mountWorkStack(workStack);
 window.mukaOverlay?.onBounds((b) => updateViewport(b.width, b.height));
 window.mukaOverlay?.onIgnoreMouseSync?.((ignore) => {
   ignoringMouse = Boolean(ignore);
+  document.body.classList.toggle('capture-surface', !ignoringMouse);
 });
 window.mukaOverlay?.onCursor?.((pt) => {
-  if (pendingDrag || isDragging || mukaMouseDown) return;
+  if (pendingDrag || isDragging) {
+    if (pt) {
+      cursor = pt;
+      cursorMovedMs = 0;
+      updateActiveDrag(pt);
+    }
+    return;
+  }
+  if (mukaMouseDown) return;
   if (!pt) {
     cursor = null;
     hoverMs = 0;

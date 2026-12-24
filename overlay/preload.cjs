@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('mukaOverlay', {
   isDebug: process.env.MUKA_DEBUG === '1',
   setIgnoreMouse: (ignore) => ipcRenderer.send('muka:ignore-mouse', Boolean(ignore)),
+  setDragging: (dragging) => ipcRenderer.send('muka:set-dragging', Boolean(dragging)),
   pet: (target) => ipcRenderer.invoke('muka:pet', target),
   feed: (snack) => ipcRenderer.invoke('muka:feed', snack),
   setPreview: (state) => ipcRenderer.invoke('muka:preview', state),
