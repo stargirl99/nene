@@ -83,6 +83,22 @@ function collectFiles(dir, out = []) {
   return out;
 }
 
+async function collectFilesAsync(dir, out = []) {
+  try {
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) await collectFilesAsync(full, out);
+      else if (ent.isFile()) out.push(full);
+    }
+  } catch {
+    // ignore missing or unreadable dirs
+  }
+  return out;
+}
+
+const REMOTE_POLL_MIN_MS = 4500;
+
 export function watchGit(ws, onGit) {
   const gitDir = resolveGitDir(ws);
   if (!gitDir || typeof onGit !== 'function') {
@@ -92,6 +108,11 @@ export function watchGit(ws, onGit) {
   const commonDir = resolveCommonDir(gitDir);
   const headLog = path.join(gitDir, 'logs', 'HEAD');
   const remotesDir = path.join(commonDir, 'logs', 'refs', 'remotes');
+
+  let closed = false;
+  let scanningHead = false;
+  let scanningRemotes = false;
+  let lastRemotePollAt = 0;
 
   const offsets = new Map();
   const seedFile = (file) => {
@@ -107,9 +128,12 @@ export function watchGit(ws, onGit) {
     seedFile(f);
   }
 
-  const readNewLines = (file, isRemote = false) => {
+  const readNewLinesAsync = async (file, isRemote = false) => {
+    if (closed) return;
+    let fh = null;
     try {
-      const st = fs.statSync(file);
+      const st = await fs.promises.stat(file);
+      if (closed) return;
       const prev = offsets.has(file) ? offsets.get(file) : st.size;
       if (st.size < prev) {
         offsets.set(file, st.size);
@@ -117,14 +141,10 @@ export function watchGit(ws, onGit) {
       }
       if (st.size === prev) return;
 
-      const fd = fs.openSync(file, 'r');
+      fh = await fs.promises.open(file, 'r');
       const buf = Buffer.alloc(st.size - prev);
-      let bytesRead = 0;
-      try {
-        bytesRead = fs.readSync(fd, buf, 0, buf.length, prev);
-      } finally {
-        fs.closeSync(fd);
-      }
+      const { bytesRead } = await fh.read(buf, 0, buf.length, prev);
+      if (closed) return;
       const slice = buf.subarray(0, bytesRead);
       const lastNl = slice.lastIndexOf(0x0a);
       if (lastNl === -1) return;
@@ -143,36 +163,86 @@ export function watchGit(ws, onGit) {
       }
     } catch {
       // fail open on transient lock or missing file
+    } finally {
+      if (fh) {
+        try {
+          await fh.close();
+        } catch {
+          // ignore
+        }
+      }
     }
   };
 
-  const pollAll = () => {
-    readNewLines(headLog, false);
-    for (const f of collectFiles(remotesDir)) {
-      if (!offsets.has(f)) offsets.set(f, 0);
-      readNewLines(f, true);
+  const pollHead = async () => {
+    if (closed || scanningHead) return;
+    scanningHead = true;
+    try {
+      await readNewLinesAsync(headLog, false);
+    } finally {
+      scanningHead = false;
+    }
+  };
+
+  const pollRemotes = async (force = false) => {
+    if (closed || scanningRemotes) return;
+    const now = Date.now();
+    if (!force && now - lastRemotePollAt < REMOTE_POLL_MIN_MS) return;
+    lastRemotePollAt = now;
+    scanningRemotes = true;
+    try {
+      const files = await collectFilesAsync(remotesDir);
+      for (const f of files) {
+        if (closed) break;
+        if (!offsets.has(f)) offsets.set(f, 0);
+        await readNewLinesAsync(f, true);
+      }
+    } finally {
+      scanningRemotes = false;
     }
   };
 
   const watchers = [];
-  const tryWatch = (dir) => {
+  const tryWatch = (dir, cb, recursive = false) => {
     try {
-      if (!fs.existsSync(dir)) return;
-      const w = fs.watch(dir, { recursive: false }, () => pollAll());
+      if (!fs.existsSync(dir)) return false;
+      const w = fs.watch(dir, { recursive }, () => cb());
       w.on('error', () => {});
       watchers.push(w);
+      return true;
     } catch {
-      // ignore watch unsupported
+      return false;
     }
   };
 
-  tryWatch(path.dirname(headLog));
-  tryWatch(remotesDir);
+  tryWatch(path.dirname(headLog), () => {
+    pollHead();
+  }, false);
 
-  const timer = setInterval(pollAll, 1500);
+  const supportsRecursive = process.platform === 'win32' || process.platform === 'darwin';
+  const watchedRemotesRecursively =
+    supportsRecursive &&
+    tryWatch(remotesDir, () => {
+      pollRemotes(true);
+    }, true);
+
+  if (!watchedRemotesRecursively) {
+    tryWatch(remotesDir, () => {
+      pollRemotes(true);
+    }, false);
+    tryWatch(path.join(remotesDir, 'origin'), () => {
+      pollRemotes(true);
+    }, false);
+  }
+
+  const timer = setInterval(() => {
+    pollHead();
+    pollRemotes(false);
+  }, 1500);
   timer.unref();
 
   return () => {
+    closed = true;
     clearInterval(timer);
     for (const w of watchers) {
       try {

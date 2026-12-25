@@ -153,6 +153,7 @@ export function createBrain(rng: () => number): BrainHandle {
       body = stripImpact(nextBody);
       poseT += dt;
       const mode = mukaModeForState(c.snap.state, active?.id || 'held');
+      const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
       mukaPoints = mukaStep(
         mukaPoints,
         { pos: body.pos, facing: body.facing, pose: 'held', rotation: 0 },
@@ -161,6 +162,9 @@ export function createBrain(rng: () => number): BrainHandle {
         dt,
         c.bounds
       );
+      if (Math.abs(mukaPoints[0].x - prevHeadX) > 0.25) {
+        mukaFacing = mukaPoints[0].x > prevHeadX ? 1 : -1;
+      }
       return {
         pos: { ...body.pos },
         facing: body.facing,
@@ -170,7 +174,11 @@ export function createBrain(rng: () => number): BrainHandle {
         prop: null,
         rotation: 0,
         bubbleAnchor: { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height },
-        muka: { points: mukaPoints, mode, facing: mukaFacing },
+        muka: {
+          points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
+          mode,
+          facing: mukaFacing,
+        },
         behavior: 'held',
       };
     }

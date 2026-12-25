@@ -210,8 +210,17 @@ export function renderDiary(day) {
 function writeFileAtomic(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, content, 'utf8');
-  fs.renameSync(tmp, filePath);
+  try {
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
 }
 
 function readDiaryDayFile(filePath, expectedDate) {
@@ -257,7 +266,7 @@ export function loadTodayDiary(dataDir, localDate = defaultLocalDate, now = Date
 }
 
 export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate) {
-  if (!dataDir || !ev) return null;
+  if (!dataDir || !ev || ev.kind === 'care') return null;
   const ts = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : Date.now();
   const evDate = localDate(ts);
   const diaryDir = path.join(dataDir, DIARY_DIR);

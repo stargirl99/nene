@@ -1,10 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isSensitiveFile, redactText } from './redact.mjs';
 
 export const EVENTS_FILE = 'events.jsonl';
 export const EVENTS_PREV_FILE = 'events.1.jsonl';
 export const ROTATE_BYTES = 2 * 1024 * 1024;
 export const MAX_STR = 8192;
+
+const ROTATE_LOCK_FILE = 'events.rotate.lock';
+const ROTATE_LOCK_STALE_MS = 10_000;
 
 const KIND_MAP = {
   SessionStart: 'session',
@@ -13,6 +17,55 @@ const KIND_MAP = {
   PostToolUse: 'tool_post',
   Stop: 'stop',
 };
+
+const SENSITIVE_CONTENT_KEYS = new Set([
+  'Content',
+  'Target',
+  'Replacement',
+  'CodeContent',
+  'TargetContent',
+  'ReplacementContent',
+]);
+
+const REDACTED_ARG_KEYS = new Set([
+  'CommandLine',
+  'command',
+  'Content',
+  'Target',
+  'Replacement',
+  'CodeContent',
+  'TargetContent',
+  'ReplacementContent',
+]);
+
+function extractArgFilePath(args) {
+  if (!args || typeof args !== 'object') return '';
+  const raw = args.Path || args.path || args.TargetFile || args.AbsolutePath || args.File || '';
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function sanitizeArgs(val, sensitiveTarget, depth = 0) {
+  if (depth > 8) return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => sanitizeArgs(item, sensitiveTarget, depth + 1));
+  }
+  if (val && typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (sensitiveTarget && SENSITIVE_CONTENT_KEYS.has(k)) {
+        continue;
+      }
+      if (typeof v === 'string') {
+        const cleaned = REDACTED_ARG_KEYS.has(k) ? redactText(v) : v;
+        out[k] = truncateValue(cleaned, depth + 1);
+      } else {
+        out[k] = sanitizeArgs(v, sensitiveTarget, depth + 1);
+      }
+    }
+    return out;
+  }
+  return truncateValue(val, depth);
+}
 
 function truncateValue(val, depth = 0) {
   if (depth > 8) return val;
@@ -51,7 +104,7 @@ export function toEvent(payload, now = Date.now()) {
     ev.transcript = payload.transcriptPath.trim();
   }
   if (typeof payload.lastUserInput === 'string' && payload.lastUserInput.trim()) {
-    ev.prompt = payload.lastUserInput.trim().slice(0, 160);
+    ev.prompt = redactText(payload.lastUserInput.trim()).slice(0, 160);
   }
 
   if (kind === 'invoke') {
@@ -61,21 +114,73 @@ export function toEvent(payload, now = Date.now()) {
       ev.tool = payload.toolCall.name;
     }
     if (payload.toolCall?.args && typeof payload.toolCall.args === 'object') {
-      ev.args = truncateValue(payload.toolCall.args);
+      const targetPath = extractArgFilePath(payload.toolCall.args);
+      const sensitive = isSensitiveFile(targetPath);
+      ev.args = sanitizeArgs(payload.toolCall.args, sensitive);
     }
     if (kind === 'tool_post' && typeof payload.error === 'string' && payload.error.trim()) {
-      ev.error = truncateValue(payload.error.trim());
+      ev.error = truncateValue(redactText(payload.error.trim()));
     }
   } else if (kind === 'stop') {
     if (typeof payload.terminationReason === 'string' && payload.terminationReason) {
       ev.reason = payload.terminationReason;
     }
     if (typeof payload.error === 'string' && payload.error.trim()) {
-      ev.error = truncateValue(payload.error.trim());
+      ev.error = truncateValue(redactText(payload.error.trim()));
     }
   }
 
   return ev;
+}
+
+function tryRotateEventsFile(dataDir, filePath, prevPath) {
+  let st;
+  try {
+    st = fs.statSync(filePath);
+  } catch {
+    return;
+  }
+  if (st.size < ROTATE_BYTES) return;
+
+  const lockPath = path.join(dataDir, ROTATE_LOCK_FILE);
+  let lockFd = null;
+  try {
+    lockFd = fs.openSync(lockPath, 'wx');
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      // Clear abandoned lock left by a crashed hook process, then skip this turn.
+      try {
+        const lst = fs.statSync(lockPath);
+        if (Date.now() - lst.mtimeMs > ROTATE_LOCK_STALE_MS) {
+          fs.unlinkSync(lockPath);
+        }
+      } catch {
+        // lock already cleared
+      }
+    }
+    return;
+  }
+
+  try {
+    // Re-check size under lock so concurrent hooks cannot clobber events.1.jsonl with a freshly created file.
+    const st2 = fs.statSync(filePath);
+    if (st2.size >= ROTATE_BYTES) {
+      fs.renameSync(filePath, prevPath);
+    }
+  } catch {
+    // file rotated away or transiently busy
+  } finally {
+    try {
+      fs.closeSync(lockFd);
+    } catch {
+      // ignore close failure
+    }
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // ignore unlink failure
+    }
+  }
 }
 
 export function appendEvent(dataDir, ev) {
@@ -84,18 +189,7 @@ export function appendEvent(dataDir, ev) {
   const filePath = path.join(dataDir, EVENTS_FILE);
   const prevPath = path.join(dataDir, EVENTS_PREV_FILE);
 
-  try {
-    const st = fs.statSync(filePath);
-    if (st.size >= ROTATE_BYTES) {
-      try {
-        fs.renameSync(filePath, prevPath);
-      } catch {
-        // another concurrent hook may have just rotated it
-      }
-    }
-  } catch {
-    // file does not exist yet
-  }
+  tryRotateEventsFile(dataDir, filePath, prevPath);
 
   fs.appendFileSync(filePath, `${JSON.stringify(ev)}\n`, 'utf8');
 }

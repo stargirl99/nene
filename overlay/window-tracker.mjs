@@ -31,7 +31,7 @@ export class AntigravityWindowTracker extends EventEmitter {
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', psFile],
       {
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
         env: { ...process.env, MUKA_SELF_PID: String(this.selfPid) },
       }

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -10,6 +10,8 @@ import {
 
 const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 const MAX_LINE_SCAN_BYTES = 512 * 1024;
+const WIN_CMD_EXT_RE = /\.(?:cmd|bat)$/i;
+const WIN_EDITOR_CANDIDATES = ['antigravity-ide', 'antigravity', 'code'];
 
 function normalizeNewlines(str) {
   return String(str || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -60,6 +62,9 @@ export function findEditLineInFile(fullPath, before, after) {
 
 function resolveEditLineFromEvent(fullPath, currentLine, ev) {
   if (currentLine && currentLine > 1) return currentLine;
+  if (Number.isFinite(Number(ev?.editLine)) && Number(ev.editLine) > 1) {
+    return Math.floor(Number(ev.editLine));
+  }
   const tool = String(ev?.tool || '').toLowerCase();
   if (
     !tool.includes('edit_file') &&
@@ -86,6 +91,18 @@ export function resolveWorkItem(ev) {
   if (!item || item.kind !== 'edit' || !item.fullPath) return item;
   const line = resolveEditLineFromEvent(item.fullPath, item.line, ev);
   return line !== item.line ? { ...item, line } : item;
+}
+
+export function resolveEventFileAndWork(ev) {
+  const target = extractFileTarget(ev);
+  const item = toWorkItem(ev);
+  const fullPath = item?.kind === 'edit' && item.fullPath ? item.fullPath : target?.fullPath || '';
+  const initialLine = (item?.kind === 'edit' ? item.line : target?.line) || 1;
+  const line = fullPath ? resolveEditLineFromEvent(fullPath, initialLine, ev) : initialLine;
+  return {
+    fileTarget: target ? (line !== target.line ? { ...target, line } : target) : null,
+    work: item && item.kind === 'edit' && line !== item.line ? { ...item, line } : item,
+  };
 }
 
 export function buildGotoTarget(filePath, line = 1) {
@@ -126,14 +143,96 @@ export function locateLineInText(content, matchLine, hintLine = 1) {
   return safeHint;
 }
 
+function resolveOnWinPath(names, env, existsSync) {
+  const rawPath = env.PATH || env.Path || '';
+  if (!rawPath) return '';
+  const dirs = rawPath
+    .split(';')
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+
+  for (const name of names) {
+    const hasExt = /\.[a-z0-9]+$/i.test(name);
+    const suffixes = hasExt ? [''] : ['.exe', '.cmd'];
+    for (const dir of dirs) {
+      for (const ext of suffixes) {
+        const candidate = path.win32.join(dir, `${name}${ext}`);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  return '';
+}
+
+function defaultWhereSync(name) {
+  try {
+    const res = spawnSync('where.exe', [name], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 1500,
+    });
+    if (res.status !== 0 || !res.stdout) return '';
+    const lines = res.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const exe = lines.find((l) => /\.exe$/i.test(l));
+    if (exe) return exe;
+    const cmd = lines.find((l) => WIN_CMD_EXT_RE.test(l));
+    return cmd || '';
+  } catch {
+    return '';
+  }
+}
+
+function quoteForCmd(arg) {
+  // Reject control characters and embedded quotes before passing through cmd.exe /c.
+  const safe = String(arg ?? '').replace(/[\r\n\0"]/g, '');
+  return `"${safe}"`;
+}
+
+function buildSpawnInvocation(spec, rawArgs, env) {
+  if (spec.isCmd) {
+    const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe';
+    const cmdLine = [spec.command, ...rawArgs].map(quoteForCmd).join(' ');
+    return {
+      command: comspec,
+      args: ['/d', '/s', '/c', `"${cmdLine}"`],
+      extraOpts: { windowsVerbatimArguments: true },
+    };
+  }
+  return {
+    command: spec.command,
+    args: rawArgs,
+    extraOpts: {},
+  };
+}
+
 export function findEditorLaunchSpec(opts = {}) {
   const platform = opts.platform || process.platform;
   const env = opts.env || process.env;
   const existsSync = opts.existsSync || fs.existsSync;
+  const whereSync = opts.whereSync || (opts.existsSync ? null : defaultWhereSync);
 
   const customBin = typeof env.MUKA_EDITOR_BIN === 'string' ? env.MUKA_EDITOR_BIN.trim() : '';
   if (customBin) {
-    return { command: customBin, prefixArgs: [], extraEnv: null };
+    if (platform === 'win32' && !/[\\/]/.test(customBin) && !/\.[a-z0-9]+$/i.test(customBin)) {
+      const resolvedCustom = resolveOnWinPath([customBin], env, existsSync);
+      if (resolvedCustom) {
+        return {
+          command: resolvedCustom,
+          prefixArgs: [],
+          extraEnv: null,
+          isCmd: WIN_CMD_EXT_RE.test(resolvedCustom),
+        };
+      }
+    }
+    return {
+      command: customBin,
+      prefixArgs: [],
+      extraEnv: null,
+      isCmd: platform === 'win32' && WIN_CMD_EXT_RE.test(customBin),
+    };
   }
 
   if (platform === 'win32') {
@@ -161,12 +260,38 @@ export function findEditorLaunchSpec(opts = {}) {
             command: exePath,
             prefixArgs: [cliJs],
             extraEnv: { ELECTRON_RUN_AS_NODE: '1', VSCODE_DEV: '' },
+            isCmd: false,
           };
         }
-        return { command: exePath, prefixArgs: [], extraEnv: null };
+        return { command: exePath, prefixArgs: [], extraEnv: null, isCmd: false };
       }
     }
-    return { command: 'antigravity-ide', prefixArgs: [], extraEnv: null };
+
+    const fromPath = resolveOnWinPath(WIN_EDITOR_CANDIDATES, env, existsSync);
+    if (fromPath) {
+      return {
+        command: fromPath,
+        prefixArgs: [],
+        extraEnv: null,
+        isCmd: WIN_CMD_EXT_RE.test(fromPath),
+      };
+    }
+
+    if (typeof whereSync === 'function') {
+      for (const name of WIN_EDITOR_CANDIDATES) {
+        const found = whereSync(name);
+        if (found) {
+          return {
+            command: found,
+            prefixArgs: [],
+            extraEnv: null,
+            isCmd: WIN_CMD_EXT_RE.test(found),
+          };
+        }
+      }
+    }
+
+    return null;
   }
 
   if (platform === 'darwin') {
@@ -176,26 +301,30 @@ export function findEditorLaunchSpec(opts = {}) {
       '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
     ];
     for (const bin of macBins) {
-      if (existsSync(bin)) return { command: bin, prefixArgs: [], extraEnv: null };
+      if (existsSync(bin)) return { command: bin, prefixArgs: [], extraEnv: null, isCmd: false };
     }
   }
 
-  return { command: 'antigravity-ide', prefixArgs: [], extraEnv: null };
+  return { command: 'antigravity-ide', prefixArgs: [], extraEnv: null, isCmd: false };
 }
 
-export function openFileInEditor(target, deps = {}) {
+function prepareOpenFile(target, deps = {}) {
   if (!target || typeof target !== 'object') {
     return { ok: false, error: 'missing file target' };
   }
 
   const rawPath = typeof target.filePath === 'string' ? target.filePath.trim() : '';
-  if (!rawPath || rawPath.includes('\0') || /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawPath)) {
+  if (
+    !rawPath ||
+    rawPath.includes('\0') ||
+    /[\r\n"]/.test(rawPath) ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawPath)
+  ) {
     return { ok: false, error: 'invalid file path' };
   }
 
   const statSync = deps.statSync || fs.statSync;
   const readFileSync = deps.readFileSync || fs.readFileSync;
-  const spawnFn = deps.spawn || spawn;
   const existsSync = deps.existsSync || fs.existsSync;
   const env = deps.env || process.env;
   const platform = deps.platform || process.platform;
@@ -223,22 +352,83 @@ export function openFileInEditor(target, deps = {}) {
     }
   }
 
-  const spec = findEditorLaunchSpec({ platform, env, existsSync });
-  const args = [...spec.prefixArgs, '--reuse-window', '--goto', buildGotoTarget(resolved, targetLine)];
+  const spec = findEditorLaunchSpec({ platform, env, existsSync, whereSync: deps.whereSync });
+  if (!spec || !spec.command) {
+    return { ok: false, error: 'editor binary not found' };
+  }
 
+  const rawArgs = [...spec.prefixArgs, '--reuse-window', '--goto', buildGotoTarget(resolved, targetLine)];
+  const invocation = buildSpawnInvocation(spec, rawArgs, env);
+  const childEnv = spec.extraEnv ? { ...env, ...spec.extraEnv } : env;
+
+  return {
+    ok: true,
+    resolved,
+    targetLine,
+    invocation,
+    childEnv,
+  };
+}
+
+export function openFileInEditor(target, deps = {}) {
+  const prep = prepareOpenFile(target, deps);
+  if (!prep.ok) return prep;
+
+  const spawnFn = deps.spawn || spawn;
   try {
-    const childEnv = spec.extraEnv ? { ...env, ...spec.extraEnv } : env;
-    const child = spawnFn(spec.command, args, {
-      env: childEnv,
+    const child = spawnFn(prep.invocation.command, prep.invocation.args, {
+      env: prep.childEnv,
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+      ...prep.invocation.extraOpts,
     });
-    child?.on?.('error', () => {});
+    child?.on?.('error', (err) => {
+      if (typeof deps.onError === 'function') deps.onError(err);
+    });
     child?.unref?.();
-    return { ok: true, filePath: resolved, line: targetLine };
+    return { ok: true, filePath: prep.resolved, line: prep.targetLine };
   } catch (err) {
     return { ok: false, error: err?.message || 'failed to launch editor' };
   }
+}
+
+export function openFileInEditorAsync(target, deps = {}) {
+  const prep = prepareOpenFile(target, deps);
+  if (!prep.ok) return Promise.resolve(prep);
+
+  const spawnFn = deps.spawn || spawn;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    try {
+      const child = spawnFn(prep.invocation.command, prep.invocation.args, {
+        env: prep.childEnv,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        ...prep.invocation.extraOpts,
+      });
+      if (!child || typeof child.on !== 'function') {
+        finish({ ok: true, filePath: prep.resolved, line: prep.targetLine });
+        return;
+      }
+      const listen = typeof child.once === 'function' ? child.once.bind(child) : child.on.bind(child);
+      listen('spawn', () => {
+        child.unref?.();
+        finish({ ok: true, filePath: prep.resolved, line: prep.targetLine });
+      });
+      listen('error', (err) => {
+        if (typeof deps.onError === 'function') deps.onError(err);
+        finish({ ok: false, error: err?.message || 'failed to launch editor' });
+      });
+    } catch (err) {
+      finish({ ok: false, error: err?.message || 'failed to launch editor' });
+    }
+  });
 }
 

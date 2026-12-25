@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { redact } from '../server/redact.mjs';
+import { isSensitiveFile, redact } from '../server/redact.mjs';
 import { toWorkItem } from '../server/work-items.mjs';
 
 test('hides sensitive files completely', () => {
@@ -101,6 +101,55 @@ test('masks extended secret formats, connection URLs, sk-proj, and truncated quo
   assert.ok(!redact(`k="${skProj}"`).text.includes('Ab12_cd34'));
   const trunc = 'password: "verysecretvalue_cut_off';
   assert.ok(!redact(trunc).text.includes('verysecretvalue_cut_off'));
+});
+
+test('masks Google, GitHub, Slack, GitLab, npm, HuggingFace, Bearer, and JWT tokens', () => {
+  const googleKey = 'AIza' + 'SyA1234567890abcdefghijklmnopqrstuv';
+  assert.equal(redact(`key=${googleKey}`).text, 'key=••••');
+
+  const ghPat = 'github_pat_' + '11A2B3C4D5E6F7G8H9I0J1_extra';
+  assert.ok(!redact(`tok=${ghPat}`).text.includes('11A2B3C4'));
+
+  const ghs = 'ghs_' + 'AbCdEfGhIjKlMnOpQrStUvWx';
+  assert.ok(!redact(`tok=${ghs}`).text.includes('AbCdEfGh'));
+
+  const slack = 'xoxb-1234567890-abcdef123456';
+  assert.ok(!redact(`slack=${slack}`).text.includes('1234567890'));
+
+  const gitlab = 'glpat-' + 'abcdefghij1234567890';
+  assert.ok(!redact(`gl=${gitlab}`).text.includes('abcdefghij'));
+
+  const npmTok = 'npm_' + 'AbCdEf1234567890GhIjKl';
+  assert.ok(!redact(`//registry/:_authToken=${npmTok}`).text.includes('AbCdEf123456'));
+
+  const hfTok = 'hf_' + 'ZxCvBnMlKjHgFdSaQwErTy';
+  assert.ok(!redact(`HF=${hfTok}`).text.includes('ZxCvBnMl'));
+
+  const bearer = 'Bearer ' + 'AbCdEf0123456789_tokenValue';
+  assert.ok(!redact(`Authorization: ${bearer}`).text.includes('tokenValue'));
+
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+  assert.ok(!redact(`jwt=${jwt}`).text.includes('eyJhbGciOiJIUzI1NiJ9'));
+});
+
+test('detects extended sensitive basenames via isSensitiveFile and redact', () => {
+  const sensitivePaths = [
+    '.npmrc',
+    'home/.netrc',
+    'C:\\Users\\demo\\_netrc',
+    '.pypirc',
+    '.pgpass',
+    'k8s/kubeconfig',
+    'deploy/prod.env',
+    'config/gcp-credentials-prod.json',
+    '.aws/credentials',
+  ];
+  for (const p of sensitivePaths) {
+    assert.equal(isSensitiveFile(p), true, `expected ${p} to be sensitive`);
+    assert.equal(redact('secret=value', p).hidden, true);
+  }
+  assert.equal(isSensitiveFile('src/credentials-helper.ts'), false);
+  assert.equal(isSensitiveFile('package.json'), false);
 });
 
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDiaryEntry } from '../server/diary.mjs';
 import { appendEvent } from '../server/events.mjs';
-import { openFileInEditor } from '../server/open-file.mjs';
+import { openFileInEditorAsync } from '../server/open-file.mjs';
 import {
   deriveSnapshot,
   loadSnapshot,
@@ -17,24 +17,23 @@ import { readRecentEvents, turnSteps } from '../server/turn.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const root = path.resolve(__dirname, '..');
-const htmlPath = path.join(root, 'dist', 'app.html');
-const dataDir = resolveDataDir();
-const startCompact = process.argv.includes('--mini') || process.argv.includes('--compact');
-const noBrowser = process.argv.includes('--server-only');
+const defaultHtmlPath = path.join(root, 'dist', 'app.html');
+const MAX_BODY_BYTES = 32768;
 
-function emitCare(care) {
-  appendEvent(dataDir, {
-    v: 1,
-    ts: Date.now(),
-    kind: 'care',
-    conv: '',
-    care,
-  });
-  return deriveSnapshot(loadSnapshot(dataDir).state);
-}
+let win32Proc = null;
+let queuedWin32Params = null;
 
 function applyWin32Window({ pinned, width, height }) {
   if (process.platform !== 'win32') return;
+
+  if (win32Proc) {
+    queuedWin32Params = {
+      pinned: pinned !== undefined ? pinned : queuedWin32Params?.pinned,
+      width: Number.isFinite(width) ? width : queuedWin32Params?.width,
+      height: Number.isFinite(height) ? height : queuedWin32Params?.height,
+    };
+    return;
+  }
 
   const pinFlag = pinned === undefined ? -1 : pinned ? 1 : 0;
   const w = Number.isFinite(width) ? Math.round(width) : 0;
@@ -82,10 +81,23 @@ for ($i = 0; $i -lt 25; $i++) {
 }
 `;
 
-  spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
+  const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
     stdio: 'ignore',
     windowsHide: true,
   });
+  win32Proc = child;
+
+  const done = () => {
+    if (win32Proc !== child) return;
+    win32Proc = null;
+    if (queuedWin32Params) {
+      const next = queuedWin32Params;
+      queuedWin32Params = null;
+      applyWin32Window(next);
+    }
+  };
+  child.on('error', done);
+  child.on('close', done);
 }
 
 function findBrowser() {
@@ -98,25 +110,94 @@ function findBrowser() {
   return candidates.find((p) => fs.existsSync(p)) || '';
 }
 
-function readJsonBody(req) {
-  return new Promise((resolve) => {
+export function isAllowedLoopbackRequest(headers, boundPort) {
+  const h = headers && typeof headers === 'object' ? headers : {};
+  const host = typeof h.host === 'string' ? h.host.trim().toLowerCase() : '';
+  const portSuffix = boundPort ? `:${boundPort}` : '';
+  const allowedHosts = new Set([
+    `127.0.0.1${portSuffix}`,
+    `localhost${portSuffix}`,
+    `[::1]${portSuffix}`,
+  ]);
+
+  if (boundPort && host && !allowedHosts.has(host)) {
+    return false;
+  }
+
+  const fetchSite = typeof h['sec-fetch-site'] === 'string' ? h['sec-fetch-site'].trim().toLowerCase() : '';
+  if (fetchSite === 'cross-site') {
+    return false;
+  }
+
+  const origin = typeof h.origin === 'string' ? h.origin.trim() : '';
+  if (!origin) {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:') return false;
+    const isLoopbackHost =
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '[::1]' ||
+      parsed.hostname === '::1';
+    if (!isLoopbackHost) return false;
+    if (boundPort && String(parsed.port) !== String(boundPort)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
     let body = '';
+    let byteLen = 0;
+    let settled = false;
+
+    const ok = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
     req.on('data', (chunk) => {
+      if (settled) return;
+      byteLen += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+      if (byteLen > maxBytes) {
+        const err = new Error('body too large');
+        err.statusCode = 413;
+        fail(err);
+        req.destroy();
+        return;
+      }
       body += chunk;
-      if (body.length > 32768) req.destroy();
     });
     req.on('end', () => {
       try {
-        resolve(body ? JSON.parse(body) : {});
+        ok(body ? JSON.parse(body) : {});
       } catch {
-        resolve({});
+        ok({});
       }
     });
-    req.on('error', () => resolve({}));
+    req.on('error', (err) => fail(err));
+    req.on('close', () => {
+      if (!settled) {
+        const err = new Error('connection closed');
+        err.statusCode = 400;
+        fail(err);
+      }
+    });
   });
 }
 
 function sendJson(res, payload, code = 200) {
+  if (res.writableEnded) return;
   const body = JSON.stringify(payload);
   res.writeHead(code, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -125,148 +206,204 @@ function sendJson(res, payload, code = 200) {
   res.end(body);
 }
 
-let lastClientPing = 0;
-let everConnected = false;
+export function createFloatServer(opts = {}) {
+  const dataDir = opts.dataDir || resolveDataDir();
+  const htmlPath = opts.htmlPath || defaultHtmlPath;
+  const openFileFn = opts.openFile || openFileInEditorAsync;
+  const win32Fn = opts.applyWin32Window || applyWin32Window;
+  const onPing = typeof opts.onPing === 'function' ? opts.onPing : null;
 
-const httpServer = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', 'http://127.0.0.1');
-
-  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-    const html = fs.readFileSync(htmlPath, 'utf8');
-    res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
+  function emitCare(care) {
+    appendEvent(dataDir, {
+      v: 1,
+      ts: Date.now(),
+      kind: 'care',
+      conv: '',
+      care,
     });
-    res.end(html);
-    return;
+    return deriveSnapshot(loadSnapshot(dataDir).state);
   }
 
-  if (req.method === 'GET' && url.pathname === '/api/state') {
-    everConnected = true;
-    lastClientPing = Date.now();
-    sendJson(res, deriveSnapshot(loadSnapshot(dataDir).state));
-    return;
-  }
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const addr = server.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : 0;
 
-  if (req.method === 'GET' && url.pathname === '/api/diary') {
-    const requestedDate = url.searchParams.get('date') || undefined;
-    sendJson(res, getDiaryEntry(dataDir, requestedDate));
-    return;
-  }
+      if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
+        if (!isAllowedLoopbackRequest(req.headers, boundPort)) {
+          sendJson(res, { ok: false, error: 'forbidden origin' }, 403);
+          return;
+        }
+      }
 
-  if (req.method === 'GET' && url.pathname === '/api/turn') {
-    const { state } = loadSnapshot(dataDir);
-    const steps = turnSteps(readRecentEvents(dataDir), state.activeConv);
-    sendJson(res, { conv: state.activeConv || '', steps });
-    return;
-  }
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+        const html = fs.readFileSync(htmlPath, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(html);
+        return;
+      }
 
-  if (req.method === 'POST' && url.pathname === '/api/pet') {
-    const body = await readJsonBody(req);
-    sendJson(res, emitCare({ action: body.target === 'muka' ? 'pet_muka' : 'pet_nene' }));
-    return;
-  }
+      if (req.method === 'GET' && url.pathname === '/api/state') {
+        if (onPing) onPing();
+        sendJson(res, deriveSnapshot(loadSnapshot(dataDir).state));
+        return;
+      }
 
-  if (req.method === 'POST' && url.pathname === '/api/feed') {
-    const body = await readJsonBody(req);
-    sendJson(res, emitCare({ action: 'feed', snack: body.snack || 'matcha' }));
-    return;
-  }
+      if (req.method === 'GET' && url.pathname === '/api/diary') {
+        const requestedDate = url.searchParams.get('date') || undefined;
+        sendJson(res, getDiaryEntry(dataDir, requestedDate));
+        return;
+      }
 
-  if (req.method === 'POST' && url.pathname === '/api/preview') {
-    const body = await readJsonBody(req);
-    sendJson(res, emitCare({ action: 'preview', state: typeof body.state === 'string' ? body.state : '' }));
-    return;
-  }
+      if (req.method === 'GET' && url.pathname === '/api/turn') {
+        const { state } = loadSnapshot(dataDir);
+        const steps = turnSteps(readRecentEvents(dataDir), state.activeConv);
+        sendJson(res, { conv: state.activeConv || '', steps });
+        return;
+      }
 
-  if (req.method === 'POST' && url.pathname === '/api/open-file') {
-    const body = await readJsonBody(req);
-    sendJson(
-      res,
-      openFileInEditor({
-        filePath: typeof body.filePath === 'string' ? body.filePath : '',
-        line: typeof body.line === 'number' ? body.line : undefined,
-        matchLine: typeof body.matchLine === 'string' ? body.matchLine : undefined,
-      })
+      if (req.method === 'POST' && url.pathname === '/api/pet') {
+        const body = await readJsonBody(req);
+        sendJson(res, emitCare({ action: body.target === 'muka' ? 'pet_muka' : 'pet_nene' }));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/feed') {
+        const body = await readJsonBody(req);
+        sendJson(res, emitCare({ action: 'feed', snack: body.snack || 'matcha' }));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/preview') {
+        const body = await readJsonBody(req);
+        sendJson(res, emitCare({ action: 'preview', state: typeof body.state === 'string' ? body.state : '' }));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/open-file') {
+        const body = await readJsonBody(req);
+        const result = await openFileFn({
+          filePath: typeof body.filePath === 'string' ? body.filePath : '',
+          line: typeof body.line === 'number' ? body.line : undefined,
+          matchLine: typeof body.matchLine === 'string' ? body.matchLine : undefined,
+        });
+        sendJson(res, result);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/pin') {
+        const body = await readJsonBody(req);
+        win32Fn({ pinned: Boolean(body.pinned) });
+        sendJson(res, { ok: true, pinned: Boolean(body.pinned) });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/compact') {
+        const body = await readJsonBody(req);
+        if (body.compact) {
+          win32Fn({ width: 332, height: 312 });
+        } else {
+          win32Fn({ width: 364, height: 580 });
+        }
+        sendJson(res, { ok: true, compact: Boolean(body.compact) });
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('Not found');
+    } catch (err) {
+      const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+      if (!res.headersSent && !res.writableEnded) {
+        sendJson(res, { ok: false, error: err?.message || 'internal error' }, status);
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  return server;
+}
+
+const isDirectRun =
+  typeof process.argv[1] === 'string' && path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectRun) {
+  const dataDir = resolveDataDir();
+  const startCompact = process.argv.includes('--mini') || process.argv.includes('--compact');
+  const noBrowser = process.argv.includes('--server-only');
+  let lastClientPing = 0;
+  let everConnected = false;
+
+  const httpServer = createFloatServer({
+    dataDir,
+    onPing: () => {
+      everConnected = true;
+      lastClientPing = Date.now();
+    },
+  });
+
+  httpServer.listen(0, '127.0.0.1', () => {
+    const addr = httpServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const targetUrl = `http://127.0.0.1:${port}/${startCompact ? '?compact=1' : ''}`;
+    console.log(`Nene & Muka floating window server: ${targetUrl}`);
+    console.log(`Syncing live state from: ${dataDir}`);
+
+    if (noBrowser) return;
+
+    const browser = findBrowser();
+    if (!browser) {
+      console.error('Could not locate Microsoft Edge or Google Chrome. Open the URL above manually.');
+      return;
+    }
+
+    const profileDir = path.join(os.tmpdir(), 'muka-pet-floating-profile');
+    const winW = startCompact ? 332 : 364;
+    const winH = startCompact ? 312 : 580;
+
+    const child = spawn(
+      browser,
+      [
+        `--app=${targetUrl}`,
+        `--user-data-dir=${profileDir}`,
+        `--window-size=${winW},${winH}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+      ],
+      {
+        stdio: 'ignore',
+        detached: false,
+      }
     );
-    return;
-  }
 
-  if (req.method === 'POST' && url.pathname === '/api/pin') {
-    const body = await readJsonBody(req);
-    applyWin32Window({ pinned: Boolean(body.pinned) });
-    sendJson(res, { ok: true, pinned: Boolean(body.pinned) });
-    return;
-  }
+    child.on('error', (err) => {
+      console.error(`Failed to launch browser: ${err?.message || err}`);
+    });
 
-  if (req.method === 'POST' && url.pathname === '/api/compact') {
-    const body = await readJsonBody(req);
-    if (body.compact) {
-      applyWin32Window({ width: 332, height: 312 });
-    } else {
-      applyWin32Window({ width: 364, height: 580 });
-    }
-    sendJson(res, { ok: true, compact: Boolean(body.compact) });
-    return;
-  }
+    // Pin Always-on-Top once the window appears
+    applyWin32Window({ pinned: true });
 
-  res.writeHead(404);
-  res.end('Not found');
-});
+    child.on('exit', () => {
+      setTimeout(() => {
+        if (!everConnected || Date.now() - lastClientPing > 2500) {
+          httpServer.close();
+          process.exit(0);
+        }
+      }, 1500);
+    });
 
-httpServer.listen(0, '127.0.0.1', () => {
-  const addr = httpServer.address();
-  const port = typeof addr === 'object' && addr ? addr.port : 0;
-  const targetUrl = `http://127.0.0.1:${port}/${startCompact ? '?compact=1' : ''}`;
-  console.log(`Nene & Muka floating window server: ${targetUrl}`);
-  console.log(`Syncing live state from: ${dataDir}`);
-
-  if (noBrowser) return;
-
-  const browser = findBrowser();
-  if (!browser) {
-    console.error('Could not locate Microsoft Edge or Google Chrome. Open the URL above manually.');
-    return;
-  }
-
-  const profileDir = path.join(os.tmpdir(), 'muka-pet-floating-profile');
-  const winW = startCompact ? 332 : 364;
-  const winH = startCompact ? 312 : 580;
-
-  const child = spawn(
-    browser,
-    [
-      `--app=${targetUrl}`,
-      `--user-data-dir=${profileDir}`,
-      `--window-size=${winW},${winH}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-    ],
-    {
-      stdio: 'ignore',
-      detached: false,
-    }
-  );
-
-  // Pin Always-on-Top once the window appears
-  applyWin32Window({ pinned: true });
-
-  child.on('exit', () => {
-    setTimeout(() => {
-      if (!everConnected || Date.now() - lastClientPing > 2500) {
+    // Auto-clean exit once the floating window has been closed
+    setInterval(() => {
+      if (everConnected && Date.now() - lastClientPing > 8000) {
         httpServer.close();
         process.exit(0);
       }
-    }, 1500);
+    }, 3000).unref();
   });
-
-  // Auto-clean exit once the floating window has been closed
-  setInterval(() => {
-    if (everConnected && Date.now() - lastClientPing > 8000) {
-      httpServer.close();
-      process.exit(0);
-    }
-  }, 3000).unref();
-});
+}
 

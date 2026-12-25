@@ -191,4 +191,115 @@ test('hook fails open cleanly on JSON null stdin', () => {
   }
 });
 
+test('toEvent redacts secrets and strips sensitive file contents before events.jsonl persistence', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-redact-ev-'));
+  try {
+    const aiKey = 'AIza' + 'SyD9876543210abcdefghijklmnopqrstuv';
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoiYWxpY2UifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+
+    const envWrite = toEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'c1',
+        toolCall: {
+          name: 'write_file',
+          args: {
+            Path: 'C:/repo/.env.local',
+            Content: 'SUPER_SECRET_DB_VAL=never_write_this_to_disk',
+            Overwrite: true,
+          },
+        },
+      },
+      10
+    );
+    assert.equal(envWrite.args.Path, 'C:/repo/.env.local');
+    assert.equal('Content' in envWrite.args, false);
+
+    const awsEdit = toEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'c1',
+        toolCall: {
+          name: 'edit_file',
+          args: {
+            Path: '.aws/credentials',
+            Edits: [{ Target: 'old_aws_secret', Replacement: 'new_aws_secret' }],
+          },
+        },
+      },
+      11
+    );
+    assert.equal('Target' in awsEdit.args.Edits[0], false);
+    assert.equal('Replacement' in awsEdit.args.Edits[0], false);
+
+    const cmdEv = toEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'c1',
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: `curl -H "Authorization: Bearer ${jwt}" "https://api.example?key=${aiKey}"` },
+        },
+      },
+      12
+    );
+
+    const promptEv = toEvent(
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'c1',
+        invocationNum: 0,
+        lastUserInput: `use key ${aiKey} with Bearer ${jwt}`,
+      },
+      13
+    );
+
+    const errEv = toEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'c1',
+        toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
+        error: `401 unauthorized for Bearer ${jwt} and ${aiKey}`,
+      },
+      14
+    );
+
+    for (const ev of [envWrite, awsEdit, cmdEv, promptEv, errEv]) {
+      appendEvent(dir, ev);
+    }
+
+    const onDisk = fs.readFileSync(path.join(dir, EVENTS_FILE), 'utf8');
+    assert.ok(!onDisk.includes('never_write_this_to_disk'));
+    assert.ok(!onDisk.includes('new_aws_secret'));
+    assert.ok(!onDisk.includes(aiKey));
+    assert.ok(!onDisk.includes(jwt));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('appendEvent respects active rotation lock and cleans up lock after rotation', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-lock-'));
+  try {
+    const cur = path.join(dir, EVENTS_FILE);
+    const prev = path.join(dir, 'events.1.jsonl');
+    const lock = path.join(dir, 'events.rotate.lock');
+    fs.writeFileSync(prev, 'precious-backup\n', 'utf8');
+    fs.writeFileSync(cur, 'a'.repeat(ROTATE_BYTES) + '\n', 'utf8');
+    fs.writeFileSync(lock, '', 'utf8');
+
+    // Active lock prevents concurrent process from clobbering events.1.jsonl
+    appendEvent(dir, { v: 1, ts: 1, kind: 'session', conv: 'c1' });
+    assert.equal(fs.readFileSync(prev, 'utf8'), 'precious-backup\n');
+
+    // Removing lock lets next append rotate cleanly and remove the lock file
+    fs.unlinkSync(lock);
+    appendEvent(dir, { v: 1, ts: 2, kind: 'session', conv: 'c2' });
+    assert.ok(fs.statSync(prev).size >= ROTATE_BYTES);
+    assert.equal(fs.existsSync(lock), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

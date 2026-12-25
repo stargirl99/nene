@@ -18,7 +18,13 @@ public class AgyTracker {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+  public static void EnableDpiAwareness() {
+    // Declare Per-Monitor v2 DPI awareness so DWM/GetWindowRect return physical coordinates on mixed-DPI displays.
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+  }
 
   private static readonly Dictionary<uint, string> _procCache = new Dictionary<uint, string>();
 
@@ -104,6 +110,7 @@ public class AgyTracker {
 }
 "@
 
+[AgyTracker]::EnableDpiAwareness()
 $selfPid = if ($env:MUKA_SELF_PID) { [int]$env:MUKA_SELF_PID } else { 0 }
 $prev = ""
 while ($true) {

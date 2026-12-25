@@ -6,31 +6,47 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const psFile = path.join(__dirname, 'focus-antigravity.ps1');
 
+let pending = null;
+
 export function focusAntigravity() {
   if (process.platform !== 'win32') return Promise.resolve(false);
-  return new Promise((resolve) => {
+  if (pending) return pending;
+
+  pending = new Promise((resolve) => {
+    let settled = false;
     let out = '';
     const proc = spawn(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', psFile],
       { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }
     );
-    proc.stdout.setEncoding('utf8');
-    proc.stdout.on('data', (chunk) => {
-      out += chunk;
-    });
-    proc.on('error', () => resolve(false));
-    proc.on('close', () => {
-      resolve(out.trim() === 'FOCUSED');
-    });
-    setTimeout(() => {
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pending = null;
+      resolve(ok);
+    };
+    const timer = setTimeout(() => {
       try {
         proc.kill();
       } catch {
         // ignore
       }
-      resolve(false);
-    }, 4000).unref();
+      finish(false);
+    }, 4000);
+    timer.unref();
+
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      out += chunk;
+    });
+    proc.on('error', () => finish(false));
+    proc.on('close', () => {
+      finish(out.trim() === 'FOCUSED');
+    });
   });
+
+  return pending;
 }
 

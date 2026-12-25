@@ -2,7 +2,7 @@ const MASK = '••••';
 const HIDDEN_TEXT = '[hidden: sensitive file]';
 
 const SENSITIVE_BASENAME_RE =
-  /^(?:\.env(?:\..+)?|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|id_ecdsa(?:\.pub)?|secrets?\.(?:json|ya?ml|toml|env|txt)|credentials\.(?:json|ya?ml))$/i;
+  /^(?:\.env(?:\..+)?|.+\.env|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|id_ecdsa(?:\.pub)?|secrets?\.(?:json|ya?ml|toml|env|txt)|credentials(?:\.(?:json|ya?ml))?|.*credentials.*\.json|\.npmrc|[._]netrc|\.pypirc|\.pgpass|kubeconfig)$/i;
 const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore)$/i;
 
 const PRIVATE_KEY_BLOCK_RE =
@@ -15,7 +15,14 @@ const TOKEN_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{20,}\b/g,
   /\bghp_[A-Za-z0-9]{36,}\b/g,
   /\bgho_[A-Za-z0-9]{36,}\b/g,
+  /\b(?:github_pat_[A-Za-z0-9_]{22,}|gh[supr]_[A-Za-z0-9]{20,})\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
+  /AIza[0-9A-Za-z_-]{35}/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bglpat-[A-Za-z0-9_-]{20,}\b/g,
+  /\b(?:npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,})\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
 ];
 
 // Matches explicit secret key names (including compound env vars like AWS_SECRET_ACCESS_KEY,
@@ -38,11 +45,15 @@ const KV_BARE_RE = new RegExp(
   'gi'
 );
 
-function isSensitiveFile(filePath) {
+export function isSensitiveFile(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
   const clean = filePath.replace(/\\/g, '/').trim();
   const base = clean.split('/').pop() || '';
   return SENSITIVE_BASENAME_RE.test(base) || SENSITIVE_EXT_RE.test(base);
+}
+
+export function redactText(text) {
+  return redact(text).text;
 }
 
 export function redact(text, file) {

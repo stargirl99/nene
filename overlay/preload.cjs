@@ -5,7 +5,6 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
   setIgnoreMouse: (ignore) => ipcRenderer.send('muka:ignore-mouse', Boolean(ignore)),
   setDragging: (dragging) => ipcRenderer.send('muka:set-dragging', Boolean(dragging)),
   setActorBox: (box) => ipcRenderer.send('muka:actor-box', box || null),
-  diag: (msg) => ipcRenderer.send('muka:diag', String(msg || '')),
   pet: (target) => ipcRenderer.invoke('muka:pet', target),
   feed: (snack) => ipcRenderer.invoke('muka:feed', snack),
   buyItem: (itemId) => ipcRenderer.invoke('muka:buy', itemId),

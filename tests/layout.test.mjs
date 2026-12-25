@@ -508,3 +508,17 @@ test('peek-input ends within 1.5s after typingHint drops and yields to lock-in',
   assert.ok(locked, 'expected lock-in to preempt peek-input within 1s');
 });
 
+test('chooseAnchor handles repeated lookups and regex-special filenames consistently', () => {
+  const named = {
+    editorTabs: [
+      { label: 'Diff: app+v2[1].ts (app+v2[1].ts)', rect: { x: 200, y: 36, width: 180, height: 30 } },
+      { label: 'other.ts', rect: { x: 400, y: 36, width: 100, height: 30 } },
+    ],
+    approval: false,
+  };
+  const first = chooseAnchor('coding', named, { file: 'src/app+v2[1].ts' });
+  const second = chooseAnchor('coding', named, { file: 'src/app+v2[1].ts' });
+  assert.deepEqual(first, { x: 290, y: 36 });
+  assert.deepEqual(second, first);
+});
+
