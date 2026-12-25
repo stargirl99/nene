@@ -226,3 +226,34 @@ test('rollover writes both md and json archives and loadDiaryDay reads json', ()
   }
 });
 
+test('recordDiaryEvent skips disk writes for care events and cleans up .tmp on failed atomic rename', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-diary-care-'));
+  try {
+    const res = recordDiaryEvent(tmpDir, {
+      v: 1,
+      ts: Date.now(),
+      kind: 'care',
+      conv: '',
+      care: { action: 'pet_nene' },
+    });
+    assert.equal(res, null);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'diary', 'today.json')), false);
+
+    // Block today.json with a directory so fs.renameSync fails; verify no .tmp file is leaked.
+    const diaryDir = path.join(tmpDir, 'diary');
+    fs.mkdirSync(path.join(diaryDir, 'today.json'), { recursive: true });
+    recordDiaryEvent(tmpDir, {
+      v: 1,
+      ts: Date.now(),
+      kind: 'tool_pre',
+      conv: 'c1',
+      tool: 'edit_file',
+      args: { Path: 'a.ts' },
+    });
+    const leftoverTmp = fs.readdirSync(diaryDir).filter((f) => f.endsWith('.tmp'));
+    assert.deepEqual(leftoverTmp, [], 'failed atomic write must clean up its temporary file');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

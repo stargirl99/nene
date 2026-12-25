@@ -94,13 +94,28 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const FILE_MATCH_RE_CACHE = new Map<string, RegExp>();
+const FILE_MATCH_RE_CACHE_MAX = 64;
+
+function getFileBoundaryRegExp(lowFile: string): RegExp {
+  let re = FILE_MATCH_RE_CACHE.get(lowFile);
+  if (!re) {
+    re = new RegExp(`(^|[\\s(/\\\\:])${escapeRegExp(lowFile)}($|[\\s),:])`, 'i');
+    if (FILE_MATCH_RE_CACHE.size >= FILE_MATCH_RE_CACHE_MAX) {
+      const oldest = FILE_MATCH_RE_CACHE.keys().next().value;
+      if (oldest !== undefined) FILE_MATCH_RE_CACHE.delete(oldest);
+    }
+    FILE_MATCH_RE_CACHE.set(lowFile, re);
+  }
+  return re;
+}
+
 function tabMatchesFile(label: string, fileBase: string): boolean {
   if (!label || !fileBase) return false;
   const lowLabel = label.trim().toLowerCase();
   const lowFile = fileBase.trim().toLowerCase();
   if (lowLabel === lowFile) return true;
-  const boundaryRe = new RegExp(`(^|[\\s(/\\\\:])${escapeRegExp(lowFile)}($|[\\s),:])`, 'i');
-  return boundaryRe.test(lowLabel);
+  return getFileBoundaryRegExp(lowFile).test(lowLabel);
 }
 
 export function chooseAnchor(

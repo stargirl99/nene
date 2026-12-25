@@ -1,0 +1,259 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  sanitizeCommandForStream,
+  sanitizeGitEventForStream,
+  sanitizeReactionForStream,
+  sanitizeSnapshotForStream,
+  sanitizeTurnStepsForStream,
+  sanitizeWorkForStream,
+  sanitizeWorkUpdateForStream,
+} from '../overlay/stream-sanitize.mjs';
+
+test('sanitizeSnapshotForStream enforces allowlist and leaks zero private strings', () => {
+  const secrets = [
+    'C:\\Users\\alice\\secret-client-repo',
+    'secret-client-repo',
+    'transcript-9988.jsonl',
+    'conv-private-77',
+    'billing-prod.ts',
+    'customer_ssn_table',
+    'deploy-prod --token=xyz',
+    'failed running secret-cmd',
+    'parent-transcript-secret.jsonl',
+    'psql postgres://prod_admin',
+    'FATAL: password auth failed for prod_db',
+    'private meeting notes',
+    'const apiSecret = "top";',
+    'failed: deploy-prod',
+  ];
+
+  const adversarialSnap = {
+    now: 1700000000000,
+    names: { girl: 'Nene', pet: 'Muka' },
+    activeConv: 'conv-private-77',
+    workspacePath: 'C:\\Users\\alice\\secret-client-repo',
+    transcriptPath: 'C:\\Users\\alice\\.gemini\\transcript-9988.jsonl',
+    state: 'coding',
+    mood: 'focused',
+    lockedIn: true,
+    awaitingApproval: false,
+    detail: 'editing C:\\Users\\alice\\secret-client-repo\\billing-prod.ts',
+    reasoning: 'Inspecting customer_ssn_table schema',
+    tool: 'edit_file',
+    activeFile: {
+      file: 'billing-prod.ts',
+      fullPath: 'C:\\Users\\alice\\secret-client-repo\\billing-prod.ts',
+      line: 14,
+    },
+    isPreview: false,
+    idleSeconds: 2,
+    stats: {
+      affection: 82,
+      energy: 90,
+      xp: 120,
+      level: 4,
+      nextLevelXp: 250,
+      stars: 75,
+      ownedItems: ['scarf'],
+      secretPath: 'C:\\Users\\alice\\secret-client-repo',
+    },
+    snacks: [{ id: 'matcha', label: 'Matcha' }],
+    work: [
+      {
+        id: '100-edit_file-c1',
+        ts: 100,
+        conv: 'conv-private-77',
+        kind: 'edit',
+        file: 'src/billing-prod.ts',
+        fullPath: 'C:\\Users\\alice\\secret-client-repo\\billing-prod.ts',
+        diff: [{ op: '+', text: 'const apiSecret = "top";' }],
+        added: 3,
+        removed: 1,
+      },
+    ],
+    commands: [
+      {
+        id: '200-run_command-c1',
+        ts: 200,
+        conv: 'conv-private-77',
+        kind: 'command',
+        command: 'psql postgres://prod_admin',
+        status: 'error',
+        exitCode: 1,
+        output: 'FATAL: password auth failed for prod_db',
+        error: 'exit 1: FATAL: password auth failed for prod_db',
+        durationMs: 420,
+      },
+    ],
+    recentFiles: [
+      {
+        id: 'rf-1',
+        file: 'billing-prod.ts',
+        fullPath: 'C:\\Users\\alice\\secret-client-repo\\billing-prod.ts',
+      },
+    ],
+    turnDots: [{ error: false }, { error: true }],
+    turnStartedAt: 1700000000000,
+    babies: {
+      'child-1': {
+        label: 'verifier',
+        phase: 'away',
+        state: 'coding',
+        spawnedAt: 1699999999000,
+        parent: 'conv-private-77',
+        parentTranscript: 'C:\\Users\\alice\\.gemini\\parent-transcript-secret.jsonl',
+      },
+    },
+    reaction: {
+      kind: 'error',
+      ts: 1700000000000,
+      text: 'failed running secret-cmd',
+      streamText: 'hit a snag',
+      mukaOverride: { wrench: true, secret: 'customer_ssn_table' },
+    },
+    log: [
+      {
+        id: 'log-1',
+        ts: 100,
+        detail: 'ran deploy-prod --token=xyz',
+        fileTarget: { fullPath: 'C:\\Users\\alice\\secret-client-repo\\billing-prod.ts' },
+      },
+    ],
+    recap: {
+      kind: 'error',
+      ts: 300,
+      text: 'failed: deploy-prod',
+      streamText: 'failed a step',
+    },
+    focusMode: false,
+    sprint: { active: true, durationMs: 1500000, remainingMs: 900000 },
+    notes: 'private meeting notes',
+  };
+
+  const sanitized = sanitizeSnapshotForStream(adversarialSnap);
+  const serialized = JSON.stringify(sanitized);
+
+  for (const leak of secrets) {
+    assert.ok(!serialized.includes(leak), `stream snapshot leaked "${leak}"`);
+  }
+
+  assert.equal(sanitized.state, 'coding');
+  assert.equal(sanitized.detail, 'coding');
+  assert.equal(sanitized.reasoning, '');
+  assert.equal(sanitized.activeFile, null);
+  assert.deepEqual(sanitized.recentFiles, []);
+  assert.deepEqual(sanitized.log, []);
+  assert.equal('workspacePath' in sanitized, false);
+  assert.equal('transcriptPath' in sanitized, false);
+  assert.equal('notes' in sanitized, false);
+  assert.equal(sanitized.stats.level, 4);
+  assert.equal(sanitized.stats.stars, 75);
+  assert.equal('secretPath' in sanitized.stats, false);
+  assert.equal(sanitized.reaction.text, 'hit a snag');
+  assert.deepEqual(sanitized.reaction.mukaOverride, { wrench: true });
+  assert.equal(sanitized.recap.text, 'failed a step');
+  assert.equal(sanitized.babies['child-1'].phase, 'away');
+  assert.equal('parentTranscript' in sanitized.babies['child-1'], false);
+  assert.equal(sanitized.work[0].added, 3);
+  assert.equal(sanitized.work[0].removed, 1);
+  assert.equal('file' in sanitized.work[0], false);
+  assert.equal(sanitized.commands[0].exitCode, 1);
+  assert.equal(sanitized.commands[0].durationMs, 420);
+  assert.equal('command' in sanitized.commands[0], false);
+  assert.equal('output' in sanitized.commands[0], false);
+  assert.equal('error' in sanitized.commands[0], false);
+});
+
+test('sanitizeGitEventForStream strips commit messages, branches, and files', () => {
+  const gitEv = {
+    kind: 'checkout',
+    ts: 5000,
+    from: 'secret-client-branch',
+    to: 'feat/billing-leak',
+    msg: 'moving from secret-client-branch to feat/billing-leak',
+    files: ['src/secret.ts'],
+    added: 12,
+  };
+  const safe = sanitizeGitEventForStream(gitEv);
+  const serialized = JSON.stringify(safe);
+  assert.ok(!serialized.includes('secret-client-branch'));
+  assert.ok(!serialized.includes('billing-leak'));
+  assert.ok(!serialized.includes('src/secret.ts'));
+  assert.deepEqual(safe, { kind: 'checkout', ts: 5000, added: 12 });
+});
+
+test('sanitizeTurnStepsForStream strips fileTarget, reason, error, command, and output', () => {
+  const steps = [
+    {
+      ts: 1000,
+      state: 'coding',
+      tool: 'edit_file',
+      reason: 'fixing secret-auth.ts token parsing',
+      fileTarget: { file: 'secret-auth.ts', fullPath: 'C:\\repo\\secret-auth.ts', line: 9 },
+      work: {
+        id: '1',
+        ts: 1000,
+        kind: 'edit',
+        file: 'secret-auth.ts',
+        fullPath: 'C:\\repo\\secret-auth.ts',
+        added: 2,
+        removed: 1,
+      },
+    },
+    {
+      ts: 2000,
+      state: 'error',
+      tool: 'run_command',
+      reason: 'running curl -H secret',
+      error: 'ECONNREFUSED internal.corp.local',
+      work: {
+        id: '2',
+        ts: 2000,
+        kind: 'command',
+        command: 'curl https://internal.corp.local',
+        output: 'secret-token-output',
+        exitCode: 1,
+      },
+    },
+  ];
+
+  const safe = sanitizeTurnStepsForStream(steps);
+  const serialized = JSON.stringify(safe);
+  for (const forbidden of ['secret-auth.ts', 'internal.corp.local', 'curl', 'secret-token-output', 'fixing']) {
+    assert.ok(!serialized.includes(forbidden), `turn steps leaked "${forbidden}"`);
+  }
+  assert.equal(safe.length, 2);
+  assert.equal(safe[0].status, 'ok');
+  assert.equal(safe[0].tool, 'edit_file');
+  assert.equal(safe[1].status, 'error');
+  assert.equal(safe[1].work.exitCode, 1);
+});
+
+test('sanitizeWorkUpdateForStream and sanitizeCommandForStream strip output and command text', () => {
+  const upd = sanitizeWorkUpdateForStream({
+    id: 'cmd-1',
+    exitCode: 0,
+    output: 'leaked stdout line',
+    item: { id: 'cmd-1', kind: 'command', ts: 10, command: 'cat /etc/passwd', exitCode: 0 },
+  });
+  const serialized = JSON.stringify(upd);
+  assert.ok(!serialized.includes('leaked stdout'));
+  assert.ok(!serialized.includes('/etc/passwd'));
+  assert.equal(upd.output, '');
+  assert.equal(upd.exitCode, 0);
+
+  const cmd = sanitizeCommandForStream({
+    id: 'cmd-2',
+    ts: 20,
+    kind: 'command',
+    command: 'npm publish',
+    output: 'secret',
+    error: 'auth failed',
+    status: 'error',
+    exitCode: 1,
+  });
+  assert.deepEqual(cmd, { id: 'cmd-2', ts: 20, kind: 'command', status: 'error', exitCode: 1 });
+  assert.equal(sanitizeWorkForStream(null), null);
+  assert.equal(sanitizeReactionForStream(null), null);
+});

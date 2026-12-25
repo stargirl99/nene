@@ -679,3 +679,44 @@ test('lock-in preempts park and park resumes after', () => {
   assert.ok(resumed, 'expected park to resume after lock-in');
 });
 
+test('held mode clones muka.points and updates muka.facing during drags', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const rng = mulberry32(71);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 400);
+  const snap = makeSnap();
+
+  const ctx = (now) => ({
+    now,
+    snap,
+    body,
+    surfaces,
+    bounds: { w: 1280, h: 800 },
+    cursor: null,
+    cursorMovedMs: 9999,
+    hoverMs: 0,
+    anchor: null,
+    rng,
+  });
+
+  brain.tick(ctx(0), 1 / 60);
+  brain.setHeld({ x: 400, y: 300 });
+  body = brain.getBody();
+  const f1 = brain.tick(ctx(16), 1 / 60);
+  assert.equal(f1.pose, 'held');
+
+  // Mutating the returned frame must not corrupt internal mukaPoints on the next tick.
+  f1.muka.points[0].x = -99999;
+  const f2 = brain.tick(ctx(32), 1 / 60);
+  assert.ok(f2.muka.points[0].x > 0, `internal mukaPoints corrupted: ${f2.muka.points[0].x}`);
+
+  // Dragging across screen to the right flips mukaFacing to +1.
+  let lastFrame = f2;
+  for (let i = 1; i <= 40; i++) {
+    brain.setHeld({ x: 400 + i * 15, y: 300 });
+    body = brain.getBody();
+    lastFrame = brain.tick(ctx(32 + i * 16), 1 / 60);
+  }
+  assert.equal(lastFrame.muka.facing, 1);
+});
+

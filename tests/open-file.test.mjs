@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,8 @@ import {
   findEditorLaunchSpec,
   locateLineInText,
   openFileInEditor,
+  openFileInEditorAsync,
+  resolveEventFileAndWork,
   resolveFileTarget,
   resolveWorkItem,
 } from '../server/open-file.mjs';
@@ -261,4 +264,126 @@ test('recentFiles keeps touched files across intervening commands', () => {
   assert.equal(snap.recentFiles.length, 1);
   assert.equal(snap.recentFiles[0].file, 'src/a.ts');
   assert.equal(snap.activeFile?.file, 'src/a.ts');
+});
+
+test('findEditorLaunchSpec resolves Windows PATH .cmd shims and whereSync fallback', () => {
+  const pathDir = 'C:\\Tools\\bin';
+  const cmdShim = path.win32.join(pathDir, 'code.cmd');
+  const spec = findEditorLaunchSpec({
+    platform: 'win32',
+    env: { PATH: pathDir },
+    existsSync: (p) => p === cmdShim,
+  });
+  assert.equal(spec.command, cmdShim);
+  assert.equal(spec.isCmd, true);
+
+  const whereSpec = findEditorLaunchSpec({
+    platform: 'win32',
+    env: {},
+    existsSync: () => false,
+    whereSync: (name) => (name === 'antigravity-ide' ? 'C:\\Bin\\antigravity-ide.cmd' : ''),
+  });
+  assert.equal(whereSpec.command, 'C:\\Bin\\antigravity-ide.cmd');
+  assert.equal(whereSpec.isCmd, true);
+
+  const noneSpec = findEditorLaunchSpec({
+    platform: 'win32',
+    env: {},
+    existsSync: () => false,
+    whereSync: () => '',
+  });
+  assert.equal(noneSpec, null);
+});
+
+test('openFileInEditor wraps Windows .cmd shims safely and openFileInEditorAsync propagates spawn errors', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-open-cmd-'));
+  const file = path.join(tmpDir, 'demo.ts');
+  fs.writeFileSync(file, 'export const x = 1;\n', 'utf8');
+
+  try {
+    // Missing editor binary returns ok: false
+    const missing = openFileInEditor(
+      { filePath: file, line: 1 },
+      { platform: 'win32', env: {}, existsSync: () => false, whereSync: () => '' }
+    );
+    assert.equal(missing.ok, false);
+    assert.match(missing.error, /not found/i);
+
+    // .cmd shim invokes cmd.exe /d /s /c with windowsVerbatimArguments
+    let cmdSpawn = null;
+    const cmdShim = 'C:\\Tools\\code.cmd';
+    const okRes = openFileInEditor(
+      { filePath: file, line: 1 },
+      {
+        platform: 'win32',
+        env: { PATH: 'C:\\Tools', ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+        existsSync: (p) => p === cmdShim,
+        spawn: (cmd, args, opts) => {
+          cmdSpawn = { cmd, args, opts };
+          return { on() {}, unref() {} };
+        },
+      }
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(cmdSpawn.cmd, 'C:\\Windows\\System32\\cmd.exe');
+    assert.deepEqual(cmdSpawn.args.slice(0, 3), ['/d', '/s', '/c']);
+    assert.equal(cmdSpawn.opts.windowsVerbatimArguments, true);
+    assert.ok(cmdSpawn.args[3].includes(cmdShim));
+
+    // Async spawn error propagation
+    let loggedErr = null;
+    const errRes = await openFileInEditorAsync(
+      { filePath: file, line: 1 },
+      {
+        platform: 'win32',
+        env: { MUKA_EDITOR_BIN: 'missing-ide' },
+        existsSync: () => false,
+        onError: (err) => {
+          loggedErr = err;
+        },
+        spawn: () => {
+          const child = new EventEmitter();
+          child.unref = () => {};
+          queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn missing-ide ENOENT'), { code: 'ENOENT' })));
+          return child;
+        },
+      }
+    );
+    assert.equal(errRes.ok, false);
+    assert.match(errRes.error, /ENOENT/);
+    assert.ok(loggedErr);
+
+    // Async spawn success
+    const goodRes = await openFileInEditorAsync(
+      { filePath: file, line: 1 },
+      {
+        platform: 'win32',
+        env: { MUKA_EDITOR_BIN: 'good-ide' },
+        existsSync: () => false,
+        spawn: () => {
+          const child = new EventEmitter();
+          child.unref = () => {};
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      }
+    );
+    assert.equal(goodRes.ok, true);
+
+    // resolveEventFileAndWork respects ev.editLine without disk scan
+    const combined = resolveEventFileAndWork({
+      v: 1,
+      ts: 900,
+      kind: 'tool_pre',
+      conv: 'c1',
+      ws: tmpDir,
+      tool: 'edit_file',
+      editLine: 17,
+      args: { Path: 'nonexistent-for-test.ts', Target: 'a', Replacement: 'b' },
+    });
+    assert.equal(combined.fileTarget?.line, 17);
+    assert.equal(combined.work?.line, 17);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

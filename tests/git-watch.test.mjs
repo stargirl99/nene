@@ -74,3 +74,28 @@ test('watchGit emits appended reflog events and fails open on non-git dir', asyn
   }
 });
 
+test('watchGit detects remote push reflog updates under remotes/origin', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-git-remote-'));
+  try {
+    const headLog = path.join(tmp, '.git', 'logs', 'HEAD');
+    const originMain = path.join(tmp, '.git', 'logs', 'refs', 'remotes', 'origin', 'main');
+    fs.mkdirSync(path.dirname(headLog), { recursive: true });
+    fs.mkdirSync(path.dirname(originMain), { recursive: true });
+    fs.writeFileSync(headLog, `${H}commit (initial): init\n`, 'utf8');
+    fs.writeFileSync(originMain, `${H}fetch origin\n`, 'utf8');
+
+    const events = [];
+    const stop = watchGit(tmp, (e) => events.push(e));
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      fs.appendFileSync(originMain, `${H}update by push\n`, 'utf8');
+      await new Promise((r) => setTimeout(r, 350));
+    } finally {
+      stop();
+    }
+    assert.ok(events.some((e) => e.kind === 'push'), `expected push event, got ${JSON.stringify(events)}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

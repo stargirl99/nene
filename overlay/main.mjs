@@ -21,17 +21,17 @@ import {
 import { appendEvent } from '../server/events.mjs';
 import { watchEvents } from '../server/event-watcher.mjs';
 import { diaryStreakDays, pickMemoryLine } from '../server/memory.mjs';
-import { isSpawnToolEvent } from '../server/reducer.mjs';
-import { openFileInEditor, resolveFileTarget, resolveWorkItem } from '../server/open-file.mjs';
+import { isSpawnToolEvent, reduce } from '../server/reducer.mjs';
+import { openFileInEditorAsync } from '../server/open-file.mjs';
 import { deriveSnapshot, loadSnapshot, resolveDataDir } from '../server/state.mjs';
 import { parseTestSummary } from '../server/test-summary.mjs';
 import {
   extractLatestReasoningFromTranscript,
-  findChildReport,
   findSpawnedConversation,
   findToolOutput,
 } from '../server/transcript.mjs';
 import { readRecentEvents, turnSteps } from '../server/turn.mjs';
+import { extractFileTarget, toWorkItem } from '../server/work-items.mjs';
 import { dockBounds, pickDisplay } from './display.mjs';
 import { createDockWindow } from './dock-window.mjs';
 import { focusAntigravity } from './focus.mjs';
@@ -45,6 +45,15 @@ import {
   shouldQuitForMissingAg,
 } from './presence.mjs';
 import { buildRecap, createRecapTracker } from './recap.mjs';
+import {
+  sanitizeGitEventForStream,
+  sanitizeReactionForStream,
+  sanitizeRecapForStream,
+  sanitizeSnapshotForStream,
+  sanitizeTurnStepsForStream,
+  sanitizeWorkForStream,
+  sanitizeWorkUpdateForStream,
+} from './stream-sanitize.mjs';
 import { createStreamWindow, STREAM_HEIGHT, STREAM_WIDTH } from './stream-window.mjs';
 import { APP_USER_MODEL_ID, registerToastIdentity } from './toast-identity.mjs';
 import { approvalToastFor, toastFor } from './toasts.mjs';
@@ -93,11 +102,12 @@ let quitting = false;
 let prefs = loadPrefs(dataDir);
 let userHidden = false;
 let forceDock = false;
-let dockFocused = false;
 let isCalibrating = false;
 let menuOpen = false;
 let isDraggingInMain = false;
 let dragCursorTimer = null;
+let snapshotSyncTimer = null;
+const pendingLocalCare = [];
 let actorBox = null;
 // Click-through is owned here: the renderer states a preference, but while the cursor is inside
 // Nene's grab zone the window always accepts input. Two competing authorities flapped at 50Hz
@@ -133,27 +143,36 @@ const pendingCommands = new Map();
 const commandPollers = new Set();
 const spawnPollers = new Set();
 
+const OVERLAY_LOG_MAX_BYTES = 256 * 1024;
+
 function logOverlay(msg) {
   try {
     fs.mkdirSync(dataDir, { recursive: true });
-    fs.appendFileSync(
-      path.join(dataDir, 'overlay.log'),
-      `[${new Date().toISOString()}] ${msg}\n`,
-      'utf8'
-    );
+    const logPath = path.join(dataDir, 'overlay.log');
+    try {
+      if (fs.statSync(logPath).size >= OVERLAY_LOG_MAX_BYTES) {
+        fs.renameSync(logPath, path.join(dataDir, 'overlay.1.log'));
+      }
+    } catch {
+      // log does not exist yet or rename raced
+    }
+    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`, 'utf8');
   } catch {
     // ignore log failures
   }
 }
 
-// Grab-pipeline diagnostics; capped so a hover flap loop can't fill the disk.
-const DIAG_MAX_BYTES = 1024 * 1024;
-let diagBytes = 0;
-function diag(msg) {
-  if (diagBytes > DIAG_MAX_BYTES) return;
-  const line = `diag ${msg}`;
-  diagBytes += line.length + 28;
-  logOverlay(line);
+function scheduleSnapshotSync() {
+  if (snapshotSyncTimer) return;
+  snapshotSyncTimer = setTimeout(() => {
+    snapshotSyncTimer = null;
+    try {
+      loadSnapshot(dataDir);
+    } catch {
+      // snapshot persistence is best-effort
+    }
+  }, 250);
+  snapshotSyncTimer.unref();
 }
 
 function buildLiveSnapshot() {
@@ -180,59 +199,6 @@ function buildLiveSnapshot() {
   return snap;
 }
 
-function sanitizeWorkForStream(item) {
-  if (!item || typeof item !== 'object') return item;
-  const safeCmd =
-    typeof item.command === 'string'
-      ? item.command.replace(/\r?\n[\s\S]*/, '').trim().slice(0, 48)
-      : undefined;
-  return {
-    id: item.id,
-    kind: item.kind,
-    ts: item.ts,
-    file: item.file,
-    added: item.added,
-    removed: item.removed,
-    exitCode: item.exitCode,
-    command: safeCmd,
-  };
-}
-
-function sanitizeSnapshotForStream(snap) {
-  if (!snap || typeof snap !== 'object') return snap;
-  return {
-    ...snap,
-    detail: snap.awaitingApproval ? 'waiting for approval' : snap.state || 'idle',
-    reasoning: '',
-    activeFile: null,
-    recentFiles: [],
-    work: Array.isArray(snap.work) ? snap.work.map(sanitizeWorkForStream) : [],
-    log: Array.isArray(snap.log)
-      ? snap.log.map((entry) => {
-          if (!entry || typeof entry !== 'object' || !('fileTarget' in entry)) return entry;
-          const { fileTarget: _dropped, ...rest } = entry;
-          return rest;
-        })
-      : [],
-  };
-}
-
-function sanitizeReactionForStream(r) {
-  if (!r || typeof r !== 'object') return r;
-  const safeOverride =
-    r.mukaOverride && typeof r.mukaOverride === 'object'
-      ? {
-        ...(r.mukaOverride.wrench ? { wrench: true } : {}),
-        ...(r.mukaOverride.scoreboard === 'tests' ? { scoreboard: 'tests' } : {}),
-      }
-      : null;
-  return {
-    ...r,
-    text: typeof r.streamText === 'string' ? r.streamText : '',
-    mukaOverride: safeOverride && Object.keys(safeOverride).length ? safeOverride : null,
-  };
-}
-
 function broadcast(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
   if (dockWin && !dockWin.isDestroyed()) dockWin.webContents.send(channel, payload);
@@ -240,11 +206,17 @@ function broadcast(channel, payload) {
     const streamPayload =
       channel === 'muka:state'
         ? sanitizeSnapshotForStream(payload)
-        : channel === 'muka:work-update' && payload && typeof payload === 'object'
-          ? { id: payload.id, exitCode: payload.exitCode, output: '', item: sanitizeWorkForStream(payload.item) }
-          : channel === 'muka:reaction'
-            ? sanitizeReactionForStream(payload)
-            : payload;
+        : channel === 'muka:work'
+          ? sanitizeWorkForStream(payload)
+          : channel === 'muka:work-update'
+            ? sanitizeWorkUpdateForStream(payload)
+            : channel === 'muka:reaction'
+              ? sanitizeReactionForStream(payload)
+              : channel === 'muka:git-event'
+                ? sanitizeGitEventForStream(payload)
+                : channel === 'muka:recap'
+                  ? sanitizeRecapForStream(payload)
+                  : payload;
     streamWin.webContents.send(channel, streamPayload);
   }
 }
@@ -336,7 +308,7 @@ function checkApprovalToast(snap) {
 function checkLevelUnlocks(snap) {
   const lv = snap.stats?.level || 1;
   if (lv > lastKnownLevel) {
-    const unlockedItems = newlyUnlocked(lastKnownLevel, lv);
+    const unlockedItems = newlyUnlocked(lastKnownLevel, lv, snap.stats?.ownedItems);
     lastKnownLevel = lv;
     for (const item of unlockedItems) {
       broadcast('muka:unlock', item);
@@ -416,11 +388,67 @@ function pollSpawnedChild({ transcriptPath, sinceIso, parentConv, fallbackRole }
   spawnPollers.add(timer);
 }
 
+const BABY_REPORT_TAIL_BYTES = 256 * 1024;
+
+function readTranscriptTailRecords(transcriptPath) {
+  if (!transcriptPath || typeof transcriptPath !== 'string') return [];
+  try {
+    const stat = fs.statSync(transcriptPath);
+    if (!stat.isFile() || stat.size === 0) return [];
+    const readBytes = Math.min(stat.size, BABY_REPORT_TAIL_BYTES);
+    const fd = fs.openSync(transcriptPath, 'r');
+    const buf = Buffer.alloc(readBytes);
+    let bytesRead = 0;
+    try {
+      bytesRead = fs.readSync(fd, buf, 0, readBytes, stat.size - readBytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const lines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
+    const startIdx = readBytes < stat.size ? 1 : 0;
+    const out = [];
+    for (let i = startIdx; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      try {
+        const rec = JSON.parse(line);
+        if (rec && typeof rec.content === 'string') {
+          const recMs = typeof rec.created_at === 'string' ? Date.parse(rec.created_at) : NaN;
+          out.push({ recMs, rawCreatedAt: rec.created_at || '', content: rec.content });
+        }
+      } catch {
+        // ignore partial/corrupt line
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function hasChildReportInRecords(records, childId, sinceMs, sinceIso) {
+  const needle = `sender=${childId}`;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const rec = records[i];
+    if (sinceIso) {
+      if (!rec.rawCreatedAt) continue;
+      if (!Number.isNaN(sinceMs) && !Number.isNaN(rec.recMs)) {
+        if (rec.recMs < sinceMs) continue;
+      } else if (rec.rawCreatedAt < sinceIso) {
+        continue;
+      }
+    }
+    if (rec.content.includes(needle)) return true;
+  }
+  return false;
+}
+
 function pollAwayBabies() {
   const babies = currentState.babies;
   if (!babies || typeof babies !== 'object') return;
   const stageVisible = Boolean(win && !win.isDestroyed() && win.isVisible());
   const now = Date.now();
+  const tailCache = new Map();
 
   for (const [childId, b] of Object.entries(babies)) {
     if (!b) continue;
@@ -432,22 +460,39 @@ function pollAwayBabies() {
     if (b.phase !== 'away' && b.phase !== 'out' && b.phase !== 'hatch') continue;
     const tPath = b.parentTranscript || currentState.transcriptPath || '';
     if (!tPath) continue;
-    const sinceIso = new Date(Math.max(0, (b.spawnedAt || 0) - 5000)).toISOString();
-    if (findChildReport(tPath, childId, sinceIso)) {
+    let records = tailCache.get(tPath);
+    if (!records) {
+      records = readTranscriptTailRecords(tPath);
+      tailCache.set(tPath, records);
+    }
+    const rawSinceMs = Math.max(0, (b.spawnedAt || 0) - 5000);
+    const flooredSinceMs = Math.floor(rawSinceMs / 1000) * 1000;
+    const sinceIso = new Date(flooredSinceMs).toISOString();
+    if (hasChildReportInRecords(records, childId, flooredSinceMs, sinceIso)) {
       emitCareAndPush({ action: 'baby_returning', childId });
     }
   }
 }
 
-function pushState(force = false) {
-  const snap = buildLiveSnapshot();
-  checkApprovalToast(snap);
-  checkLevelUnlocks(snap);
-
+function pushState(force = false, prebuiltSnap = null) {
   const stageVis = Boolean(win && !win.isDestroyed() && win.isVisible());
   const dockVis = Boolean(dockWin && !dockWin.isDestroyed() && dockWin.isVisible());
   const streamVis = Boolean(streamWin && !streamWin.isDestroyed() && streamWin.isVisible());
-  if (!force && !stageVis && !dockVis && !streamVis) return;
+  const anyVisible = stageVis || dockVis || streamVis;
+
+  if (!force && !anyVisible) {
+    const lv = currentState.stats?.level || 1;
+    const maybeApproval = Boolean(uiaApproval || currentState.pendingRunCmdAt > 0);
+    if (lv === lastKnownLevel && !maybeApproval) return;
+    const bgSnap = prebuiltSnap || buildLiveSnapshot();
+    checkApprovalToast(bgSnap);
+    checkLevelUnlocks(bgSnap);
+    return;
+  }
+
+  const snap = prebuiltSnap || buildLiveSnapshot();
+  checkApprovalToast(snap);
+  checkLevelUnlocks(snap);
 
   const babiesSig = Object.entries(snap.babies || {})
     .map(([id, b]) => `${id}:${b.phase}:${b.state}`)
@@ -465,6 +510,9 @@ function pushState(force = false) {
     energy: snap.stats.energy,
     xp: snap.stats.xp,
     work: (snap.work || []).map((w) => `${w.id}:${w.exitCode ?? ''}`).join('|'),
+    commands: (snap.commands || [])
+      .map((c) => `${c.id}:${c.status || ''}:${c.exitCode ?? ''}:${c.output?.length || 0}`)
+      .join('|'),
     recentFiles: (snap.recentFiles || []).slice(0, 5).map((f) => f.id).join('|'),
     dots: (snap.turnDots || []).length,
     babies: babiesSig,
@@ -548,10 +596,25 @@ function maybeNotifyToast(ev) {
   }
 }
 
+function consumeLocalCare(ev) {
+  if (ev.kind !== 'care') return false;
+  const now = Date.now();
+  while (pendingLocalCare.length && now - pendingLocalCare[0].addedAt > 15_000) {
+    pendingLocalCare.shift();
+  }
+  const action = ev.care?.action || '';
+  const idx = pendingLocalCare.findIndex((c) => c.ts === ev.ts && c.action === action);
+  if (idx === -1) return false;
+  pendingLocalCare.splice(idx, 1);
+  return true;
+}
+
 function handleEvent(ev) {
   if (!ev || typeof ev !== 'object') return;
+  if (consumeLocalCare(ev)) return;
   recordDiaryEvent(dataDir, ev);
-  currentState = loadSnapshot(dataDir).state;
+  currentState = reduce(currentState, ev);
+  scheduleSnapshotSync();
   pushState(false);
 
   if (ev.kind === 'stop') {
@@ -599,7 +662,12 @@ function handleEvent(ev) {
         }
       }
     }
-    const item = resolveWorkItem(ev);
+    const rawItem = toWorkItem(ev);
+    const editLineHint = Number.isFinite(Number(ev.editLine)) && Number(ev.editLine) > 1 ? Math.floor(Number(ev.editLine)) : 0;
+    const item =
+      rawItem && rawItem.kind === 'edit' && editLineHint && rawItem.line <= 1
+        ? { ...rawItem, line: editLineHint }
+        : rawItem;
     if (item) {
       if (win && !win.isDestroyed()) win.webContents.send('muka:work', item);
       if (streamWin && !streamWin.isDestroyed()) {
@@ -616,7 +684,11 @@ function handleEvent(ev) {
         pendingCommands.set(convKey, queue.slice(-4));
       }
     } else {
-      const target = resolveFileTarget(ev);
+      const rawTarget = extractFileTarget(ev);
+      const target =
+        rawTarget && editLineHint && rawTarget.line <= 1
+          ? { ...rawTarget, line: editLineHint }
+          : rawTarget;
       if (target && target.fullPath && win && !win.isDestroyed()) {
         const readCard = {
           id: `${ev.ts}-read-${target.file}-${target.line || 1}`,
@@ -707,6 +779,7 @@ function positionDockForCursor(animate = false) {
       dockMoveTimer = null;
     }
   }, 30);
+  dockMoveTimer.unref();
 }
 
 function syncStageBounds(info) {
@@ -772,6 +845,7 @@ function finishShowStage() {
 }
 
 function finishShowDock() {
+  clearDragState();
   if (win && !win.isDestroyed()) {
     if (win.isVisible()) win.hide();
     win.webContents.send('muka:visibility', false);
@@ -788,6 +862,7 @@ function finishShowDock() {
 }
 
 function finishHideAll() {
+  clearDragState();
   if (win && !win.isDestroyed()) {
     if (win.isVisible()) win.hide();
     win.webContents.send('muka:visibility', false);
@@ -800,7 +875,6 @@ function finishHideAll() {
 function applyPresence(next) {
   if (next === currentPresence && !pendingTransition) return;
   const prev = currentPresence;
-  if (prev !== next) diag(`presence ${prev}->${next}`);
   currentPresence = next;
   clearPendingTransition();
 
@@ -1047,9 +1121,6 @@ function setWinIgnoreMouse(ignore, syncRenderer = false, reason = '') {
   }
   const want = isDraggingInMain ? false : Boolean(ignore) && !cursorInGrabZone;
   const changed = want !== winIgnoreMouse;
-  if (changed) {
-    diag(`ignore ${winIgnoreMouse ? 'on' : 'off'}->${want ? 'on' : 'off'} via ${reason || '?'}${isDraggingInMain ? ' (drag-lock)' : ''}${cursorInGrabZone ? ' (zone)' : ''}`);
-  }
   winIgnoreMouse = want;
   if (want) {
     win.setIgnoreMouseEvents(true, { forward: true });
@@ -1068,6 +1139,12 @@ function stopDragCursorPoll() {
   }
 }
 
+function clearDragState() {
+  isDraggingInMain = false;
+  cursorInGrabZone = false;
+  stopDragCursorPoll();
+}
+
 function pointInActorBox(x, y, extra = 0) {
   if (!actorBox) return false;
   return (
@@ -1078,10 +1155,9 @@ function pointInActorBox(x, y, extra = 0) {
   );
 }
 
-function setGrabZone(inZone, rx, ry) {
+function setGrabZone(inZone) {
   if (inZone === cursorInGrabZone) return;
   cursorInGrabZone = inZone;
-  diag(`zone ${inZone ? 'enter' : 'exit'} at ${rx},${ry} rendererWants=${rendererWantsIgnore ? 'ignore' : 'input'}`);
   setWinIgnoreMouse(rendererWantsIgnore, true, inZone ? 'zone-enter' : 'zone-exit');
 }
 
@@ -1100,7 +1176,7 @@ function sendStageCursor(force = false) {
     // Hysteresis: enter at the padded box, leave only past an extra margin so edge jitter can't flap.
     const inZone =
       inside && (cursorInGrabZone ? pointInActorBox(rx, ry, GRAB_ZONE_EXIT_EXTRA) : pointInActorBox(rx, ry));
-    setGrabZone(inZone, rx, ry);
+    setGrabZone(inZone);
     const key = inside ? `${rx},${ry}` : 'out';
     if (!force && key === lastPolledCursorKey) return;
     lastPolledCursorKey = key;
@@ -1113,9 +1189,8 @@ function sendStageCursor(force = false) {
 function resetCalibrationState() {
   isCalibrating = false;
   menuOpen = false;
-  isDraggingInMain = false;
   rendererWantsIgnore = true;
-  stopDragCursorPoll();
+  clearDragState();
   if (win && !win.isDestroyed()) {
     try {
       win.setFocusable(false);
@@ -1184,6 +1259,10 @@ function cleanup() {
     clearInterval(stageCursorTimer);
     stageCursorTimer = null;
   }
+  if (snapshotSyncTimer) {
+    clearTimeout(snapshotSyncTimer);
+    snapshotSyncTimer = null;
+  }
   stopDragCursorPoll();
   if (dockMoveTimer) {
     clearInterval(dockMoveTimer);
@@ -1238,13 +1317,6 @@ function createWindow() {
     initialBounds: dockBounds(workArea),
   });
 
-  dockWin.on('focus', () => {
-    dockFocused = true;
-  });
-  dockWin.on('blur', () => {
-    dockFocused = false;
-  });
-
   win.webContents.on('did-finish-load', () => {
     resetCalibrationState();
     const b = win.getBounds();
@@ -1267,7 +1339,7 @@ function createWindow() {
   });
 
   win.webContents.on('render-process-gone', (_e, details) => {
-    diag(`render-process-gone reason=${details?.reason || '?'} exit=${details?.exitCode ?? '?'}`);
+    logOverlay(`render-process-gone reason=${details?.reason || '?'} exit=${details?.exitCode ?? '?'}`);
     resetCalibrationState();
   });
   // Electron 45 passes a single event object; older builds passed positional args.
@@ -1278,7 +1350,7 @@ function createWindow() {
     if (!isProblem) return;
     const message = ev.message ?? args[2];
     const line = ev.lineNumber ?? args[3] ?? '';
-    diag(`console ${level}: ${String(message).slice(0, 400)} (line ${line})`);
+    logOverlay(`console ${level}: ${String(message).slice(0, 400)} (line ${line})`);
   });
   win.on('closed', () => {
     isCalibrating = false;
@@ -1382,6 +1454,7 @@ ipcMain.on('muka:set-dragging', (e, dragging) => {
     dragCursorTimer.unref();
   } else {
     stopDragCursorPoll();
+    setWinIgnoreMouse(rendererWantsIgnore, true, 'drag-end');
   }
 });
 
@@ -1390,11 +1463,6 @@ ipcMain.on('muka:ignore-mouse', (e, ignore) => {
   if (e.sender !== win.webContents) return;
   rendererWantsIgnore = Boolean(ignore);
   setWinIgnoreMouse(rendererWantsIgnore, false, 'renderer');
-});
-
-ipcMain.on('muka:diag', (e, msg) => {
-  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
-  diag(`r ${String(msg || '').slice(0, 320)} | main ignore=${winIgnoreMouse ? 'on' : 'off'} presence=${currentPresence}`);
 });
 
 ipcMain.on('muka:exit-done', () => {
@@ -1517,10 +1585,7 @@ ipcMain.on('muka:quit', () => {
 ipcMain.handle('muka:get-turn', (e) => {
   const steps = turnSteps(readRecentEvents(dataDir), currentState.activeConv);
   if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
-    return steps.map((step) => {
-      const { fileTarget: _ft, ...rest } = step;
-      return { ...rest, work: step.work ? sanitizeWorkForStream(step.work) : null };
-    });
+    return sanitizeTurnStepsForStream(steps);
   }
   return steps;
 });
@@ -1529,7 +1594,9 @@ ipcMain.handle('muka:open-file', (e, target) => {
   if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
     return { ok: false, error: 'disabled in stream mode' };
   }
-  return openFileInEditor(target);
+  return openFileInEditorAsync(target, {
+    onError: (err) => logOverlay(`open-file error: ${err?.message || err}`),
+  });
 });
 
 ipcMain.handle('muka:prefs-get', () => prefs);
@@ -1545,17 +1612,21 @@ ipcMain.handle('muka:prefs-set', (_e, patch) => {
 ipcMain.handle('muka:focus-ag', () => focusAntigravity());
 
 function emitCareAndPush(care) {
+  const ts = Date.now();
   const ev = {
     v: 1,
-    ts: Date.now(),
+    ts,
     kind: 'care',
     conv: '',
     care,
   };
+  pendingLocalCare.push({ ts, action: care?.action || '', addedAt: ts });
+  if (pendingLocalCare.length > 32) pendingLocalCare.shift();
   appendEvent(dataDir, ev);
-  currentState = loadSnapshot(dataDir).state;
+  currentState = reduce(currentState, ev);
+  scheduleSnapshotSync();
   const snap = buildLiveSnapshot();
-  pushState(true);
+  pushState(true, snap);
   return snap;
 }
 

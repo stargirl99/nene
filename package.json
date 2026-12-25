@@ -23,7 +23,7 @@
     "@fontsource/ibm-plex-mono": "^5.3.2",
     "@fontsource/ibm-plex-sans": "^5.3.1",
     "@fontsource/instrument-serif": "^5.3.1",
-    "@modelcontextprotocol/ext-apps": "latest",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
     "@types/three": "0.188.0",
     "electron": "^45.8.2",
     "esbuild": "^0.25.0"

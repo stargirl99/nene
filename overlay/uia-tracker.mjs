@@ -24,8 +24,10 @@ export function parseUiaScanLine(line) {
 }
 
 export class UiaTracker extends EventEmitter {
-  constructor() {
+  constructor(opts = {}) {
     super();
+    this._spawnFn = opts.spawn || spawn;
+    this._platform = opts.platform || process.platform;
     this.proc = null;
     this.buf = '';
     this.stopped = false;
@@ -35,11 +37,12 @@ export class UiaTracker extends EventEmitter {
   }
 
   start() {
-    if (process.platform !== 'win32' || this.proc) return;
+    if (this._platform !== 'win32' || this.proc) return;
     this.stopped = false;
+    this.buf = '';
 
     const scriptPath = path.join(__dirname, 'uia-tracker.ps1');
-    this.proc = spawn(
+    const proc = this._spawnFn(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
       {
@@ -47,18 +50,24 @@ export class UiaTracker extends EventEmitter {
         windowsHide: true,
       }
     );
+    this.proc = proc;
+
+    // Swallow async EPIPE errors if PowerShell exits mid-write.
+    proc.stdin?.on('error', () => {});
 
     if (!this.paused) {
       this._sendCmd('resume');
     }
 
-    this.proc.on('error', () => {
+    proc.on('error', () => {
+      if (this.proc !== proc) return;
       this.proc = null;
       this._scheduleRestart();
     });
 
-    this.proc.stdout.setEncoding('utf8');
-    this.proc.stdout.on('data', (chunk) => {
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      if (this.proc !== proc) return;
       this.buf += chunk;
       let idx;
       while ((idx = this.buf.indexOf('\n')) >= 0) {
@@ -72,7 +81,8 @@ export class UiaTracker extends EventEmitter {
       }
     });
 
-    this.proc.on('exit', () => {
+    proc.on('exit', () => {
+      if (this.proc !== proc) return;
       this.proc = null;
       this._scheduleRestart();
     });
