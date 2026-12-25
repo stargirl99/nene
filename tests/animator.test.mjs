@@ -350,3 +350,127 @@ test('setForcedHeadphones keeps headphones on even during idle stand/sit poses',
   rig.dispose();
 });
 
+test('hang stretches upperArm only (1.22x), keeps forearm unstretched, and keeps hands round', () => {
+  const rig = buildNene();
+  const animator = createAnimator(rig);
+  const snap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'hanging',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+  for (let i = 0; i < 20; i++) {
+    animator.apply(
+      {
+        pos: { x: 500, y: 32 },
+        facing: 1,
+        pose: 'hang',
+        poseT: i / 30,
+        expr: 'default',
+        prop: null,
+        rotation: 0,
+        bubbleAnchor: { x: 500, y: 32 },
+        muka: { points: [], mode: 'follow', facing: 1 },
+        behavior: 'climb-ceiling',
+      },
+      snap,
+      1 / 30
+    );
+  }
+  assert.ok(Math.abs(rig.joints.upperArmL.scale.y - 1.22) < 0.02, `expected upperArmL.scale.y ~1.22, got ${rig.joints.upperArmL.scale.y}`);
+  assert.equal(rig.joints.forearmL.scale.y, 1, 'forearmL must not compound-stretch');
+  assert.equal(rig.joints.forearmR.scale.y, 1, 'forearmR must not compound-stretch');
+  const netHandScaleY = rig.joints.upperArmL.scale.y * rig.joints.forearmL.scale.y * rig.joints.handL.scale.y;
+  assert.ok(Math.abs(netHandScaleY - 1) < 0.01, `net hand Y scale must remain round (~1), got ${netHandScaleY}`);
+  rig.dispose();
+});
+
+test('walk <-> run preserves cyclePhase and lean mirrors arm by facing', () => {
+  const rig = buildNene();
+  const animator = createAnimator(rig);
+  const snap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'moving',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+  const mk = (pose, facing = 1, x = 400) => ({
+    pos: { x, y: 700 },
+    facing,
+    pose,
+    poseT: 0.2,
+    expr: 'default',
+    prop: null,
+    rotation: 0,
+    bubbleAnchor: { x, y: 568 },
+    muka: { points: [], mode: 'follow', facing },
+    behavior: 'wander',
+  });
+
+  for (let i = 0; i < 15; i++) animator.apply(mk('walk', 1, 400 + i * 2), snap, 1 / 30);
+  const phaseBeforeRun = animator.getCyclePhase();
+  assert.ok(phaseBeforeRun > 1.0, `expected accumulated walk phase, got ${phaseBeforeRun}`);
+
+  animator.apply(mk('run', 1, 434), snap, 1 / 30);
+  const phaseAfterRun = animator.getCyclePhase();
+  assert.ok(phaseAfterRun > phaseBeforeRun, `expected walk->run to preserve cyclePhase (${phaseBeforeRun} -> ${phaseAfterRun})`);
+
+  // Lean mirroring: facing=1 raises right arm; facing=-1 mirrors to raise left arm
+  for (let i = 0; i < 15; i++) animator.apply(mk('lean', 1, 500), snap, 1 / 30);
+  const leanRightArmR = rig.joints.upperArmR.rotation.x;
+  const leanRightArmL = rig.joints.upperArmL.rotation.x;
+  assert.ok(leanRightArmR < leanRightArmL - 0.5, 'facing=1 lean should raise upperArmR');
+
+  for (let i = 0; i < 15; i++) animator.apply(mk('lean', -1, 500), snap, 1 / 30);
+  const leanLeftArmL = rig.joints.upperArmL.rotation.x;
+  const leanLeftArmR = rig.joints.upperArmR.rotation.x;
+  assert.ok(leanLeftArmL < leanLeftArmR - 0.5, 'facing=-1 lean should mirror to raise upperArmL');
+  rig.dispose();
+});
+
+test('headLook pitch tilts head.rotation.x and triggerSquish wakes isSettling()', () => {
+  const rig = buildNene();
+  const animator = createAnimator(rig);
+  const snap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'idle',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+  const frame = {
+    pos: { x: 400, y: 700 },
+    facing: 1,
+    pose: 'stand',
+    poseT: 0.2,
+    expr: 'default',
+    prop: null,
+    rotation: 0,
+    bubbleAnchor: { x: 400, y: 568 },
+    muka: { points: [], mode: 'follow', facing: 1 },
+    behavior: 'wander',
+  };
+
+  for (let i = 0; i < 20; i++) animator.apply(frame, snap, 1 / 30, { x: 400, y: 720 });
+  const pitchDown = rig.joints.head.rotation.x;
+  for (let i = 0; i < 20; i++) animator.apply(frame, snap, 1 / 30, { x: 400, y: 480 });
+  const pitchUp = rig.joints.head.rotation.x;
+  assert.ok(pitchDown > 0.05 && pitchUp < -0.05, `expected head pitch down (${pitchDown}) > 0 and up (${pitchUp}) < 0`);
+
+  animator.triggerSquish(0.18);
+  assert.equal(animator.isSettling(), true);
+  rig.dispose();
+});
+
+

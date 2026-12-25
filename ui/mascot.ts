@@ -1,3 +1,9 @@
+import {
+  resolveHoodiePalette,
+  resolveSleepSleeveColor,
+  resolveSleeveColor,
+} from '../ui-shared/wardrobe-palettes.mjs';
+
 export type MascotState =
   | 'idle'
   | 'thinking'
@@ -10,6 +16,16 @@ export type MascotState =
   | 'error'
   | 'celebrating'
   | 'sleeping';
+
+export interface MascotOutfit {
+  head?: string | null;
+  neck?: string | null;
+  muka?: string | null;
+  hoodie?: string | null;
+  coat?: boolean;
+  blanket?: boolean;
+  headphones?: boolean;
+}
 
 interface Particle {
   x: number;
@@ -221,6 +237,7 @@ export class MascotStage {
   private svg!: SVGSVGElement;
 
   private state: MascotState = 'idle';
+  private outfit: MascotOutfit | null = null;
   private reactionKind: 'pet' | 'muka' | 'snack' | null = null;
   private reactionUntil = 0;
 
@@ -235,12 +252,29 @@ export class MascotStage {
   private lastFrame = performance.now();
   private lastSpawn = 0;
   private rafId = 0;
+  private destroyed = false;
   private breathePhase = 0;
   private mukaWavePhase = 0;
   private mukaLegPhase = 0;
+  private lastBodyBobY = 0;
+  private lastHeadBobY = 0;
+  private lastHeadRotDeg = 0;
   private onResize = () => this.resizeCanvas();
+  private onVisibilityChange = () => {
+    if (this.destroyed) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
+    } else if (!this.rafId) {
+      this.lastFrame = performance.now();
+      this.rafId = requestAnimationFrame(this.loop);
+    }
+  };
 
   // Dynamic SVG refs
+  private neneClipWrap!: SVGGElement;
   private neneRoot!: SVGGElement;
   private headGroup!: SVGGElement;
   private hairBack!: SVGGElement;
@@ -255,6 +289,15 @@ export class MascotStage {
   private pupilsGroup!: SVGGElement;
   private mouthPath!: SVGPathElement;
   private blushGroup!: SVGGElement;
+  private torsoHoodieBase!: SVGPathElement;
+  private ahogeEl!: SVGPathElement;
+  private hairpinDefault!: SVGGElement;
+  private outfitScarf!: SVGGElement;
+  private outfitCoat!: SVGGElement;
+  private outfitBlanket!: SVGGElement;
+  private outfitCatEars!: SVGGElement;
+  private outfitBeanie!: SVGGElement;
+  private outfitStarPin!: SVGGElement;
   private propGroups: Record<string, SVGGElement> = {};
 
   private mukaGroup!: SVGGElement;
@@ -267,6 +310,7 @@ export class MascotStage {
   private mukaTipL!: SVGCircleElement;
   private mukaTipR!: SVGCircleElement;
   private mukaWrench!: SVGGElement;
+  private mukaBowtie!: SVGGElement;
   private mukaFaceDefault!: SVGGElement;
   private mukaFaceHappy!: SVGGElement;
   private mukaFaceDizzy!: SVGGElement;
@@ -295,8 +339,20 @@ export class MascotStage {
     this.buildSvg();
     this.resizeCanvas();
     window.addEventListener('resize', this.onResize);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    this.applyOutfitDom();
     this.applyStateVisuals();
-    this.loop(performance.now());
+    if (typeof document === 'undefined' || !document.hidden) {
+      this.loop(performance.now());
+    }
+  }
+
+  public setOutfit(outfit?: MascotOutfit | null) {
+    this.outfit = outfit ?? null;
+    this.applyOutfitDom();
+    this.applyStateVisuals();
   }
 
   public setState(next: MascotState) {
@@ -343,14 +399,17 @@ export class MascotStage {
     this.mountEl.innerHTML = `
       <svg viewBox="0 0 320 250" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <defs>
+          <clipPath id="nene-desk-clip">
+            <rect x="0" y="0" width="320" height="216"/>
+          </clipPath>
           <linearGradient id="hair-grad" x1="0" y1="0" x2="0.2" y2="1">
             <stop offset="0%" stop-color="#35394D"/>
             <stop offset="55%" stop-color="#252837"/>
             <stop offset="100%" stop-color="#1B1E2A"/>
           </linearGradient>
           <linearGradient id="hoodie-grad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#383C4D"/>
-            <stop offset="100%" stop-color="#262936"/>
+            <stop id="ms-hoodie-top" offset="0%" stop-color="#3A3E50"/>
+            <stop id="ms-hoodie-bot" offset="100%" stop-color="#262A38"/>
           </linearGradient>
           <linearGradient id="eye-iris" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#75492B"/>
@@ -384,26 +443,42 @@ export class MascotStage {
         <rect x="14" y="216" width="292" height="12" rx="6" fill="url(#desk-grad)" stroke="#484552" stroke-opacity="0.45" stroke-width="1.2"/>
         <ellipse cx="160" cy="219" rx="76" ry="5" fill="#0B0C11" opacity="0.45"/>
 
+        <g id="nene-clip-wrap">
         <g id="nene-root" class="puppet-hit" data-hit="nene">
           <g id="hair-back">
             <path d="M110 105 C101 132, 102 158, 113 172 C126 178, 194 178, 207 172 C218 158, 219 132, 210 105 C204 68, 116 68, 110 105 Z"
-                  fill="url(#hair-grad)" stroke="#141620" stroke-width="2.4" stroke-linejoin="round"/>
-            <!-- Soft wispy back tips -->
+                  fill="url(#hair-grad)" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
             <path d="M107 152 Q100 164 109 170" fill="url(#hair-grad)" stroke="#141620" stroke-width="2" stroke-linecap="round"/>
             <path d="M213 152 Q220 164 211 170" fill="url(#hair-grad)" stroke="#141620" stroke-width="2" stroke-linecap="round"/>
           </g>
 
           <g id="torso">
-            <path d="M122 158 C109 166, 102 188, 105 216 L215 216 C218 188, 211 166, 198 158 C184 152, 136 152, 122 158 Z"
-                  fill="url(#hoodie-grad)" stroke="#141620" stroke-width="2.4" stroke-linejoin="round"/>
-            <path d="M148 156 Q160 170 172 156 Z" fill="#EAE0D0" stroke="#141620" stroke-width="1.6"/>
-            <path d="M126 158 Q144 174 160 172 Q176 174 194 158 C190 151, 130 151, 126 158 Z"
-                  fill="#2F3343" stroke="#141620" stroke-width="2"/>
-            <path d="M150 172 L148 190" stroke="#DDD2C0" stroke-width="1.8" stroke-linecap="round"/>
+            <path id="ms-hoodie-base" d="M122 158 C109 166, 102 188, 105 216 L215 216 C218 188, 211 166, 198 158 C184 152, 136 152, 122 158 Z"
+                  fill="url(#hoodie-grad)" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
+            <g id="ms-outfit-coat" visibility="hidden">
+              <path d="M116 156 C102 166, 97 190, 100 216 L220 216 C223 190, 218 166, 204 156 C188 150, 132 150, 116 156 Z"
+                    fill="#4B3A3F" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
+              <path d="M102 212 Q160 218 218 212" fill="none" stroke="#EAE0D0" stroke-width="4.2" stroke-linecap="round"/>
+              <line x1="160" y1="160" x2="160" y2="213" stroke="#261D20" stroke-width="1.4"/>
+            </g>
+            <g id="ms-outfit-blanket" visibility="hidden">
+              <path d="M108 156 C96 170, 97 196, 108 210 Q160 219 212 210 C223 196, 224 170, 212 156 Q186 167 160 167 Q134 167 108 156 Z"
+                    fill="#3C445C" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
+              <path d="M110 204 Q160 213 210 204" fill="none" stroke="#D9A45B" stroke-width="2.4" stroke-linecap="round"/>
+            </g>
+            <path d="M148 156 Q160 170 172 156 Z" fill="#EAE0D0" stroke="#141620" stroke-width="1.4"/>
+            <path id="ms-hood-collar" d="M126 158 Q144 174 160 172 Q176 174 194 158 C190 151, 130 151, 126 158 Z"
+                  fill="#2F3343" stroke="#141620" stroke-width="1.6"/>
+            <g id="ms-outfit-scarf" visibility="hidden">
+              <path d="M124 154 Q160 172 196 154 C199 166, 189 176, 160 176 C131 176, 121 166, 124 154 Z"
+                    fill="#D9A45B" stroke="#141620" stroke-width="2.0" stroke-linejoin="round"/>
+              <path d="M174 169 L188 171 L184 198 L171 195 Z" fill="#C98E45" stroke="#141620" stroke-width="1.8" stroke-linejoin="round"/>
+            </g>
+            <path d="M150 172 L148 190" stroke="#DDD2C0" stroke-width="1.6" stroke-linecap="round"/>
             <circle cx="148" cy="191" r="2" fill="#D9A45B"/>
-            <path d="M170 172 L172 188" stroke="#DDD2C0" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M170 172 L172 188" stroke="#DDD2C0" stroke-width="1.6" stroke-linecap="round"/>
             <circle cx="172" cy="189" r="2" fill="#D9A45B"/>
-            <path d="M132 198 Q160 194 188 198" fill="none" stroke="#1B1D27" stroke-width="1.6" stroke-linecap="round" opacity="0.55"/>
+            <path d="M132 198 Q160 194 188 198" fill="none" stroke="#1B1D27" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/>
           </g>
 
           <g id="headphones-neck">
@@ -415,12 +490,11 @@ export class MascotStage {
           </g>
 
           <!-- Neck -->
-          <rect x="152" y="142" width="16" height="17" rx="6" fill="#F2D7C7" stroke="#141620" stroke-width="1.8"/>
-          <path d="M153 148 Q160 153 167 148" fill="none" stroke="#DCBAA8" stroke-width="2.2"/>
+          <rect x="152" y="142" width="16" height="17" rx="6" fill="#F2D7C7" stroke="#141620" stroke-width="1.6"/>
+          <path d="M153 148 Q160 153 167 148" fill="none" stroke="#DCBAA8" stroke-width="2.0"/>
 
           <!-- Articulated Head Group -->
           <g id="head-group">
-            <!-- Headphones worn on head (active coding/thinking/running states) -->
             <g id="headphones-on" visibility="hidden">
               <path d="M108 108 C108 58, 212 58, 212 108" fill="none" stroke="#3F4457" stroke-width="6.5" stroke-linecap="round"/>
               <path d="M111 106 C111 62, 209 62, 209 106" fill="none" stroke="#565C73" stroke-width="2" stroke-linecap="round"/>
@@ -430,18 +504,14 @@ export class MascotStage {
               <rect x="214" y="108" width="4" height="15" rx="2" fill="#C98E5B"/>
             </g>
 
-            <!-- Soft chibi ears -->
             <ellipse cx="114" cy="118" rx="6.5" ry="8" fill="#F7DFD1" stroke="#141620" stroke-width="2"/>
             <ellipse cx="206" cy="118" rx="6.5" ry="8" fill="#F7DFD1" stroke="#141620" stroke-width="2"/>
 
-            <!-- Face silhouette (soft rounded chibi cheek contour) -->
             <path d="M115 104 C115 74, 205 74, 205 104 C205 130, 194 148, 160 150 C126 148, 115 130, 115 104 Z"
                   fill="#FDECE1" stroke="#141620" stroke-width="2.3"/>
 
-            <!-- Subtle forehead shadow under bangs -->
             <path d="M122 98 Q160 105 198 98 L196 86 Q160 76 124 86 Z" fill="#F0D1C0" opacity="0.55"/>
 
-            <!-- Warm blush cheeks -->
             <g id="blush-group" opacity="0.65">
               <ellipse cx="131" cy="127" rx="9" ry="4.5" fill="#DF887C"/>
               <ellipse cx="189" cy="127" rx="9" ry="4.5" fill="#DF887C"/>
@@ -451,51 +521,39 @@ export class MascotStage {
               <line x1="191" y1="128" x2="193" y2="125" stroke="#C9695F" stroke-width="1" stroke-linecap="round" opacity="0.55"/>
             </g>
 
-            <!-- EYES: Default expressive anime eyes -->
             <g id="eyes-default">
-              <!-- Left eye white -->
               <ellipse cx="140" cy="115" rx="10.5" ry="11" fill="#FFFDF9"/>
-              <!-- Right eye white -->
               <ellipse cx="180" cy="115" rx="10.5" ry="11" fill="#FFFDF9"/>
-              <!-- Pupils / Iris group (moves subtly for reading/thinking!) -->
               <g id="pupils-group">
-                <!-- Left iris -->
                 <ellipse cx="140.5" cy="116" rx="8" ry="9" fill="url(#eye-iris)"/>
                 <ellipse cx="140.5" cy="115.5" rx="4.2" ry="5" fill="#231917"/>
                 <circle cx="137.2" cy="111.5" r="2.7" fill="#FFFFFF"/>
                 <circle cx="143.5" cy="119.8" r="1.4" fill="#FFF4DE"/>
-                <!-- Right iris -->
                 <ellipse cx="179.5" cy="116" rx="8" ry="9" fill="url(#eye-iris)"/>
                 <ellipse cx="179.5" cy="115.5" rx="4.2" ry="5" fill="#231917"/>
                 <circle cx="176.2" cy="111.5" r="2.7" fill="#FFFFFF"/>
                 <circle cx="182.5" cy="119.8" r="1.4" fill="#FFF4DE"/>
               </g>
-              <!-- Upper lash curves -->
-              <path d="M128 111 Q140 101 151 110" fill="none" stroke="#181620" stroke-width="3.1" stroke-linecap="round"/>
-              <path d="M169 110 Q180 101 192 111" fill="none" stroke="#181620" stroke-width="3.1" stroke-linecap="round"/>
-              <!-- Tiny subtle lower lid -->
-              <path d="M134 125 Q140 127 146 125" fill="none" stroke="#8C6E63" stroke-width="1.1" stroke-linecap="round" opacity="0.7"/>
-              <path d="M174 125 Q180 127 186 125" fill="none" stroke="#8C6E63" stroke-width="1.1" stroke-linecap="round" opacity="0.7"/>
-              <!-- Soft eyebrows -->
-              <path d="M132 100 Q140 97 148 99" fill="none" stroke="#2D2F40" stroke-width="1.9" stroke-linecap="round"/>
-              <path d="M172 99 Q180 97 188 100" fill="none" stroke="#2D2F40" stroke-width="1.9" stroke-linecap="round"/>
+              <path d="M128 111 Q140 101 151 110" fill="none" stroke="#181620" stroke-width="3.0" stroke-linecap="round"/>
+              <path d="M169 110 Q180 101 192 111" fill="none" stroke="#181620" stroke-width="3.0" stroke-linecap="round"/>
+              <path d="M134 125 Q140 127 146 125" fill="none" stroke="#8C6E63" stroke-width="1.0" stroke-linecap="round" opacity="0.72"/>
+              <path d="M174 125 Q180 127 186 125" fill="none" stroke="#8C6E63" stroke-width="1.0" stroke-linecap="round" opacity="0.72"/>
+              <path d="M132 100 Q140 97 148 99" fill="none" stroke="#2D2F40" stroke-width="1.8" stroke-linecap="round"/>
+              <path d="M172 99 Q180 97 188 100" fill="none" stroke="#2D2F40" stroke-width="1.8" stroke-linecap="round"/>
             </g>
 
-            <!-- EYES: Blink frame -->
             <g id="eyes-blink" visibility="hidden">
               <path d="M130 116 Q140 120 150 116" fill="none" stroke="#181620" stroke-width="2.6" stroke-linecap="round"/>
               <path d="M170 116 Q180 120 190 116" fill="none" stroke="#181620" stroke-width="2.6" stroke-linecap="round"/>
             </g>
 
-            <!-- EYES: Happy / Petted / Celebrating (^ ^) -->
             <g id="eyes-happy" visibility="hidden">
-              <path d="M130 117 Q140 106 150 117" fill="none" stroke="#181620" stroke-width="3" stroke-linecap="round"/>
-              <path d="M170 117 Q180 106 190 117" fill="none" stroke="#181620" stroke-width="3" stroke-linecap="round"/>
+              <path d="M130 117 Q140 106 150 117" fill="none" stroke="#181620" stroke-width="3.0" stroke-linecap="round"/>
+              <path d="M170 117 Q180 106 190 117" fill="none" stroke="#181620" stroke-width="3.0" stroke-linecap="round"/>
               <path d="M132 101 Q140 97 148 100" fill="none" stroke="#2D2F40" stroke-width="1.8" stroke-linecap="round"/>
               <path d="M172 100 Q180 97 188 101" fill="none" stroke="#2D2F40" stroke-width="1.8" stroke-linecap="round"/>
             </g>
 
-            <!-- EYES: Flustered / Error (> <) -->
             <g id="eyes-error" visibility="hidden">
               <path d="M131 110 L146 116 L131 122" fill="none" stroke="#181620" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
               <path d="M189 110 L174 116 L189 122" fill="none" stroke="#181620" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -503,7 +561,6 @@ export class MascotStage {
               <path d="M188 103 L173 99" fill="none" stroke="#2D2F40" stroke-width="2" stroke-linecap="round"/>
             </g>
 
-            <!-- EYES: Peaceful sleeping -->
             <g id="eyes-sleep" visibility="hidden">
               <path d="M130 116 Q140 123 150 116" fill="none" stroke="#181620" stroke-width="2.6" stroke-linecap="round"/>
               <path d="M170 116 Q180 123 190 116" fill="none" stroke="#181620" stroke-width="2.6" stroke-linecap="round"/>
@@ -511,92 +568,102 @@ export class MascotStage {
               <path d="M173 104 Q180 102 187 104" fill="none" stroke="#2D2F40" stroke-width="1.6" stroke-linecap="round" opacity="0.75"/>
             </g>
 
-            <!-- Tiny subtle anime nose dot & expressive mouth -->
             <circle cx="160" cy="124" r="0.9" fill="#BA8E7B"/>
             <path id="mouth-path" d="M154 134 Q160 139 166 134" fill="none" stroke="#5A3932" stroke-width="2" stroke-linecap="round"/>
 
-            <!-- Round thin-frame brass reading glasses (visible in reading/analyzing) -->
             <g id="glasses-group" visibility="hidden">
-              <circle cx="140" cy="116" r="14.5" fill="#E9DEC9" fill-opacity="0.08" stroke="#C89E60" stroke-width="1.6"/>
-              <circle cx="180" cy="116" r="14.5" fill="#E9DEC9" fill-opacity="0.08" stroke="#C89E60" stroke-width="1.6"/>
-              <path d="M154.5 115 Q160 112 165.5 115" fill="none" stroke="#C89E60" stroke-width="1.5"/>
+              <circle cx="140" cy="116" r="14.5" fill="#E9DEC9" fill-opacity="0.08" stroke="#C89E60" stroke-width="1.5"/>
+              <circle cx="180" cy="116" r="14.5" fill="#E9DEC9" fill-opacity="0.08" stroke="#C89E60" stroke-width="1.5"/>
+              <path d="M154.5 115 Q160 112 165.5 115" fill="none" stroke="#C89E60" stroke-width="1.4"/>
               <line x1="125.5" y1="115" x2="117" y2="113" stroke="#C89E60" stroke-width="1.4"/>
               <line x1="194.5" y1="115" x2="203" y2="113" stroke="#C89E60" stroke-width="1.4"/>
             </g>
 
-            <!-- Front Hair Crown, Side Locks & Wispy Bangs -->
             <g id="hair-front">
-              <!-- Top hair cap -->
               <path d="M107 110 C105 64, 134 52, 160 52 C186 52, 215 64, 213 110 C208 92, 198 81, 185 78 C178 96, 174 103, 170 105 C168 92, 165 82, 161 77 C157 93, 152 104, 146 106 C144 94, 141 85, 136 80 C128 91, 121 101, 114 108 Z"
                     fill="url(#hair-grad)" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
-              <!-- Side framing hair locks -->
               <path d="M114 96 C106 118, 108 142, 118 156 C122 141, 122 122, 122 104 Z"
                     fill="url(#hair-grad)" stroke="#141620" stroke-width="2"/>
               <path d="M206 96 C214 118, 212 142, 202 156 C198 141, 198 122, 198 104 Z"
                     fill="url(#hair-grad)" stroke="#141620" stroke-width="2"/>
-              <!-- Cute tiny ahoge (top hair sprout) -->
-              <path d="M159 53 C156 41, 167 36, 172 42 C166 43, 163 47, 162 53"
+              <path id="ms-ahoge" d="M159 53 C156 41, 167 36, 172 42 C166 43, 163 47, 162 53"
                     fill="url(#hair-grad)" stroke="#141620" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-              <!-- Soft anime hair sheen ribbon -->
               <path d="M126 76 Q142 70 154 74" fill="none" stroke="#59607D" stroke-width="2.6" stroke-linecap="round" opacity="0.65"/>
               <path d="M168 74 Q182 71 193 78" fill="none" stroke="#59607D" stroke-width="2.2" stroke-linecap="round" opacity="0.55"/>
-              <!-- Brass twin-bar hairpin -->
-              <g transform="rotate(-14 188 86)">
+              <g id="ms-hairpin-default" transform="rotate(-14 188 86)">
                 <rect x="181" y="84" width="14" height="3" rx="1.5" fill="#D9A45B" stroke="#181620" stroke-width="1"/>
                 <rect x="183" y="89" width="12" height="2.6" rx="1.3" fill="#C97A5C" stroke="#181620" stroke-width="1"/>
+              </g>
+              <g id="ms-outfit-star-pin" visibility="hidden" transform="translate(188 87)">
+                <polygon points="0,-9 2.7,-2.8 9.2,-2.8 4,1.3 5.9,7.6 0,4 -5.9,7.6 -4,1.3 -9.2,-2.8 -2.7,-2.8"
+                         fill="#E7B973" stroke="#141620" stroke-width="1.5" stroke-linejoin="round"/>
+              </g>
+              <g id="ms-outfit-cat-ears" visibility="hidden">
+                <path d="M118 72 L110 42 L136 58 Z" fill="#35394A" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
+                <path d="M120 66 L116 51 L130 60 Z" fill="#D9A45B"/>
+                <path d="M202 72 L210 42 L184 58 Z" fill="#35394A" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
+                <path d="M200 66 L204 51 L190 60 Z" fill="#D9A45B"/>
+              </g>
+              <g id="ms-outfit-beanie" visibility="hidden">
+                <path d="M107 88 C108 52, 134 44, 160 44 C186 44, 212 52, 213 88 Z"
+                      fill="#C47B5E" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
+                <rect x="104" y="80" width="112" height="14" rx="7" fill="#D9A45B" stroke="#141620" stroke-width="2.1"/>
               </g>
             </g>
           </g>
 
-          <!-- STATE PROPS & ARTICULATED ARMS -->
+          <!-- STATE PROPS & OUTLINED CONNECTED SLEEVES -->
 
           <!-- Prop: Idle (warm ceramic mug held in both cozy cuffs) -->
           <g id="prop-idle">
-            <path d="M112 178 C110 198, 126 208, 144 202" fill="none" stroke="#2D3140" stroke-width="18" stroke-linecap="round"/>
-            <path d="M112 178 C110 198, 126 208, 144 202" fill="none" stroke="#141620" stroke-width="21" stroke-linecap="round" opacity="0.22"/>
-            <path d="M208 178 C210 198, 194 208, 176 202" fill="none" stroke="#2D3140" stroke-width="18" stroke-linecap="round"/>
-            <!-- Terracotta cuffs -->
+            <path d="M114 178 C110 198, 126 208, 144 202" fill="none" stroke="#141620" stroke-width="21" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M114 178 C110 198, 126 208, 144 202" fill="none" stroke="#2D3140" stroke-width="16" stroke-linecap="round"/>
+            <path d="M206 178 C210 198, 194 208, 176 202" fill="none" stroke="#141620" stroke-width="21" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M206 178 C210 198, 194 208, 176 202" fill="none" stroke="#2D3140" stroke-width="16" stroke-linecap="round"/>
             <ellipse cx="143" cy="201" rx="9" ry="7" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
             <ellipse cx="177" cy="201" rx="9" ry="7" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
-            <!-- Ceramic mug -->
             <rect x="145" y="188" width="30" height="28" rx="6" fill="#EAE1D2" stroke="#141620" stroke-width="2.2"/>
             <path d="M175 194 C183 194, 183 209, 175 209" fill="none" stroke="#EAE1D2" stroke-width="3.5" stroke-linecap="round"/>
             <path d="M175 194 C183 194, 183 209, 175 209" fill="none" stroke="#141620" stroke-width="1.5" stroke-linecap="round"/>
             <circle cx="160" cy="202" r="4" fill="#C97A5C" opacity="0.8"/>
           </g>
 
-          <!-- Prop: Thinking (one hand gently resting on chin) -->
+          <!-- Prop: Thinking -->
           <g id="prop-thinking" visibility="hidden">
-            <path d="M114 176 C110 196, 124 210, 145 212" fill="none" stroke="#2F3344" stroke-width="16" stroke-linecap="round"/>
+            <path d="M114 176 C110 196, 124 210, 145 212" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M114 176 C110 196, 124 210, 145 212" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <ellipse cx="146" cy="212" rx="8" ry="6" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
-            <!-- Raised thinking arm -->
-            <path d="M204 178 C210 196, 190 194, 175 156" fill="none" stroke="#2F3344" stroke-width="16" stroke-linecap="round"/>
+            <path d="M204 178 C210 196, 190 194, 175 156" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M204 178 C210 196, 190 194, 175 156" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <ellipse cx="174" cy="156" rx="8" ry="7" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
             <circle cx="170" cy="148" r="5" fill="#FDECE1" stroke="#141620" stroke-width="1.8"/>
           </g>
 
-          <!-- Prop: Reading (open warm-lit notebook/tablet) -->
+          <!-- Prop: Reading -->
           <g id="prop-reading" visibility="hidden">
-            <!-- Open book/tablet -->
+            <path d="M114 176 C108 184, 110 193, 117 198" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M114 176 C108 184, 110 193, 117 198" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
+            <path d="M206 176 C212 184, 210 193, 203 198" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M206 176 C212 184, 210 193, 203 198" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <path d="M116 176 L158 182 L158 217 L114 212 Z" fill="#E9E0D0" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
             <path d="M204 176 L162 182 L162 217 L206 212 Z" fill="#DFD5C3" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
             <line x1="160" y1="182" x2="160" y2="217" stroke="#8C7E6D" stroke-width="2"/>
-            <!-- Tiny page lines -->
             <line x1="124" y1="188" x2="150" y2="191" stroke="#8E8477" stroke-width="1.6" stroke-linecap="round"/>
             <line x1="124" y1="196" x2="148" y2="199" stroke="#8E8477" stroke-width="1.6" stroke-linecap="round"/>
             <line x1="124" y1="204" x2="144" y2="206" stroke="#C97A5C" stroke-width="1.6" stroke-linecap="round"/>
             <line x1="170" y1="191" x2="196" y2="188" stroke="#8E8477" stroke-width="1.6" stroke-linecap="round"/>
             <line x1="170" y1="199" x2="194" y2="196" stroke="#8E8477" stroke-width="1.6" stroke-linecap="round"/>
-            <!-- Cozy sleeved hands holding sides -->
             <ellipse cx="117" cy="198" rx="9" ry="7" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
             <ellipse cx="203" cy="198" rx="9" ry="7" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
           </g>
 
-          <!-- Prop: Coding (compact mechanical keyboard + tapping hands) -->
+          <!-- Prop: Coding -->
           <g id="prop-coding" visibility="hidden">
-            <!-- Keyboard deck -->
+            <path d="M114 176 C112 188, 122 196, 136 198" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M114 176 C112 188, 122 196, 136 198" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
+            <path d="M206 176 C208 188, 198 196, 184 198" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M206 176 C208 188, 198 196, 184 198" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <path d="M104 202 L216 202 L222 217 L98 217 Z" fill="#232632" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
-            <!-- Keycap rows -->
             <g fill="#42475C">
               <rect x="110" y="205" width="11" height="4" rx="1"/>
               <rect x="124" y="205" width="11" height="4" rx="1"/>
@@ -609,7 +676,6 @@ export class MascotStage {
               <rect x="131" y="211" width="52" height="3.5" rx="1" fill="#D9A45B" opacity="0.78"/>
               <rect x="187" y="211" width="20" height="3.5" rx="1"/>
             </g>
-            <!-- Typing hands -->
             <g id="hand-type-l">
               <ellipse cx="136" cy="198" rx="10" ry="7" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
               <circle cx="141" cy="202" r="4.5" fill="#FDECE1" stroke="#141620" stroke-width="1.6"/>
@@ -620,8 +686,12 @@ export class MascotStage {
             </g>
           </g>
 
-          <!-- Prop: Running (warm amber mini terminal display) -->
+          <!-- Prop: Running -->
           <g id="prop-running" visibility="hidden">
+            <path d="M114 176 C106 186, 107 196, 114 203" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M114 176 C106 186, 107 196, 114 203" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
+            <path d="M206 176 C214 186, 213 196, 206 203" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M206 176 C214 186, 213 196, 206 203" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <rect x="116" y="176" width="88" height="41" rx="7" fill="#141720" stroke="#53596E" stroke-width="2"/>
             <rect x="120" y="180" width="80" height="33" rx="4" fill="#10121A"/>
             <path d="M128 190 L134 194 L128 198" fill="none" stroke="#E2AE68" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -632,41 +702,50 @@ export class MascotStage {
             <ellipse cx="206" cy="203" rx="8.5" ry="6.5" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
           </g>
 
-          <!-- Prop: Analyzing / Browsing / Delegating (brass magnifying glass) -->
+          <!-- Prop: Analyzing / Browsing / Delegating -->
           <g id="prop-analyzing" visibility="hidden">
-            <path d="M114 180 C112 198, 126 210, 144 212" fill="none" stroke="#2F3344" stroke-width="15" stroke-linecap="round"/>
+            <path d="M114 180 C112 198, 126 210, 144 212" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M114 180 C112 198, 126 210, 144 212" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <ellipse cx="145" cy="212" rx="8" ry="6" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
-            <!-- Magnifying glass held up on right -->
+            <path d="M205 174 C214 180, 212 184, 205 186" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M205 174 C214 180, 212 184, 205 186" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <line x1="196" y1="168" x2="213" y2="196" stroke="#7E5238" stroke-width="5.5" stroke-linecap="round"/>
             <circle cx="187" cy="153" r="17" fill="#E9DEC9" fill-opacity="0.16" stroke="#D9A45B" stroke-width="3.2"/>
             <path d="M179 145 Q184 140 192 143" fill="none" stroke="#FFF9EE" stroke-width="2" stroke-linecap="round" opacity="0.7"/>
             <ellipse cx="205" cy="186" rx="9" ry="7" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
           </g>
 
-          <!-- Prop: Error (both hands up flustered near cheeks) -->
+          <!-- Prop: Error -->
           <g id="prop-error" visibility="hidden">
+            <path d="M118 176 C108 174, 108 166, 115 160" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M118 176 C108 174, 108 166, 115 160" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
+            <path d="M202 176 C212 174, 212 166, 205 160" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M202 176 C212 174, 212 166, 205 160" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <ellipse cx="115" cy="160" rx="10" ry="8" fill="#C47B5E" stroke="#141620" stroke-width="2" transform="rotate(-24 115 160)"/>
             <circle cx="111" cy="151" r="6" fill="#FDECE1" stroke="#141620" stroke-width="1.8"/>
             <ellipse cx="205" cy="160" rx="10" ry="8" fill="#C47B5E" stroke="#141620" stroke-width="2" transform="rotate(24 205 160)"/>
             <circle cx="209" cy="151" r="6" fill="#FDECE1" stroke="#141620" stroke-width="1.8"/>
           </g>
 
-          <!-- Prop: Celebrating (both fists raised high!) -->
+          <!-- Prop: Celebrating -->
           <g id="prop-celebrating" visibility="hidden">
-            <path d="M122 174 C106 164, 96 146, 98 132" fill="none" stroke="#313546" stroke-width="16" stroke-linecap="round"/>
+            <path d="M122 174 C106 164, 96 146, 98 132" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M122 174 C106 164, 96 146, 98 132" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <ellipse cx="98" cy="133" rx="9.5" ry="7.5" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
             <circle cx="98" cy="124" r="6" fill="#FDECE1" stroke="#141620" stroke-width="1.8"/>
-            <path d="M198 174 C214 164, 224 146, 222 132" fill="none" stroke="#313546" stroke-width="16" stroke-linecap="round"/>
+            <path d="M198 174 C214 164, 224 146, 222 132" fill="none" stroke="#141620" stroke-width="20" stroke-linecap="round"/>
+            <path class="ms-sleeve" d="M198 174 C214 164, 224 146, 222 132" fill="none" stroke="#2D3140" stroke-width="15" stroke-linecap="round"/>
             <ellipse cx="222" cy="133" rx="9.5" ry="7.5" fill="#C47B5E" stroke="#141620" stroke-width="2"/>
             <circle cx="222" cy="124" r="6" fill="#FDECE1" stroke="#141620" stroke-width="1.8"/>
           </g>
 
-          <!-- Prop: Sleeping (cozy folded hoodie sleeves on desk) -->
+          <!-- Prop: Sleeping -->
           <g id="prop-sleeping" visibility="hidden">
-            <rect x="108" y="196" width="104" height="22" rx="11" fill="#323647" stroke="#141620" stroke-width="2.2"/>
+            <rect class="ms-sleep-sleeve" x="108" y="196" width="104" height="22" rx="11" fill="#323647" stroke="#141620" stroke-width="2.2"/>
             <rect x="116" y="200" width="22" height="14" rx="7" fill="#C47B5E" stroke="#141620" stroke-width="1.8"/>
             <rect x="182" y="200" width="22" height="14" rx="7" fill="#C47B5E" stroke="#141620" stroke-width="1.8"/>
           </g>
+        </g>
         </g>
 
         <g id="muka-group" class="puppet-hit" data-hit="muka">
@@ -678,7 +757,7 @@ export class MascotStage {
             <path id="muka-ant-r" fill="none" stroke="#DDA968" stroke-width="2.2" stroke-linecap="round"/>
             <circle id="muka-tip-r" r="2.1" fill="#E8B973"/>
             <circle cx="0" cy="0" r="10.5" fill="url(#muka-seg)" stroke="#16141A" stroke-width="2.1"/>
-            <!-- Muka expressions -->
+            <ellipse cx="-2.8" cy="-5.4" rx="2.8" ry="1.4" fill="#FFF4DE" opacity="0.5"/>
             <g id="muka-face-default">
               <circle cx="-3.8" cy="-0.5" r="2.1" fill="#18151C"/>
               <circle cx="-4.4" cy="-1.2" r="0.8" fill="#FFF7EB"/>
@@ -706,11 +785,15 @@ export class MascotStage {
               <ellipse cx="-6.2" cy="2.6" rx="1.9" ry="1.1" fill="#E08478" opacity="0.6"/>
               <ellipse cx="6.2" cy="2.6" rx="1.9" ry="1.1" fill="#E08478" opacity="0.6"/>
             </g>
-            <!-- Tiny brass wrench held by Muka during running state -->
+            <!-- True C-jaw wrench path (transparent notch works on both dark and light themes) -->
             <g id="muka-wrench" visibility="hidden" transform="translate(-14, 3) rotate(-30)">
               <rect x="-2" y="-1.5" width="11" height="3" rx="1.2" fill="#D9A45B" stroke="#16141A" stroke-width="1"/>
-              <circle cx="-3.5" cy="0" r="3.6" fill="#D9A45B" stroke="#16141A" stroke-width="1"/>
-              <rect x="-7.5" y="-1.3" width="4" height="2.6" fill="#181A24"/>
+              <path d="M-1.8 -3.1 A3.8 3.8 0 1 0 -1.8 3.1 L-4.5 1.4 L-4.5 -1.4 Z" fill="#D9A45B" stroke="#16141A" stroke-width="1" stroke-linejoin="round"/>
+            </g>
+            <g id="ms-muka-bowtie" visibility="hidden" transform="translate(0, 10.5)">
+              <polygon points="0,0 -7,-4 -7,4" fill="#C97A5C" stroke="#16141A" stroke-width="1.1"/>
+              <polygon points="0,0 7,-4 7,4" fill="#C97A5C" stroke="#16141A" stroke-width="1.1"/>
+              <circle cx="0" cy="0" r="2.1" fill="#D9A45B" stroke="#16141A" stroke-width="1"/>
             </g>
           </g>
         </g>
@@ -718,6 +801,7 @@ export class MascotStage {
     `;
 
     this.svg = this.mountEl.querySelector('svg') as SVGSVGElement;
+    this.neneClipWrap = this.svg.querySelector('#nene-clip-wrap') as SVGGElement;
     this.neneRoot = this.svg.querySelector('#nene-root') as SVGGElement;
     this.headGroup = this.svg.querySelector('#head-group') as SVGGElement;
     this.hairBack = this.svg.querySelector('#hair-back') as SVGGElement;
@@ -732,6 +816,15 @@ export class MascotStage {
     this.pupilsGroup = this.svg.querySelector('#pupils-group') as SVGGElement;
     this.mouthPath = this.svg.querySelector('#mouth-path') as SVGPathElement;
     this.blushGroup = this.svg.querySelector('#blush-group') as SVGGElement;
+    this.torsoHoodieBase = this.svg.querySelector('#ms-hoodie-base') as SVGPathElement;
+    this.ahogeEl = this.svg.querySelector('#ms-ahoge') as SVGPathElement;
+    this.hairpinDefault = this.svg.querySelector('#ms-hairpin-default') as SVGGElement;
+    this.outfitScarf = this.svg.querySelector('#ms-outfit-scarf') as SVGGElement;
+    this.outfitCoat = this.svg.querySelector('#ms-outfit-coat') as SVGGElement;
+    this.outfitBlanket = this.svg.querySelector('#ms-outfit-blanket') as SVGGElement;
+    this.outfitCatEars = this.svg.querySelector('#ms-outfit-cat-ears') as SVGGElement;
+    this.outfitBeanie = this.svg.querySelector('#ms-outfit-beanie') as SVGGElement;
+    this.outfitStarPin = this.svg.querySelector('#ms-outfit-star-pin') as SVGGElement;
 
     for (const key of ['idle', 'thinking', 'reading', 'coding', 'running', 'analyzing', 'error', 'celebrating', 'sleeping']) {
       this.propGroups[key] = this.svg.querySelector(`#prop-${key}`) as SVGGElement;
@@ -744,12 +837,12 @@ export class MascotStage {
     this.mukaTipL = this.svg.querySelector('#muka-tip-l') as SVGCircleElement;
     this.mukaTipR = this.svg.querySelector('#muka-tip-r') as SVGCircleElement;
     this.mukaWrench = this.svg.querySelector('#muka-wrench') as SVGGElement;
+    this.mukaBowtie = this.svg.querySelector('#ms-muka-bowtie') as SVGGElement;
     this.mukaFaceDefault = this.svg.querySelector('#muka-face-default') as SVGGElement;
     this.mukaFaceHappy = this.svg.querySelector('#muka-face-happy') as SVGGElement;
     this.mukaFaceDizzy = this.svg.querySelector('#muka-face-dizzy') as SVGGElement;
     this.mukaFaceSleep = this.svg.querySelector('#muka-face-sleep') as SVGGElement;
 
-    // Create Muka's 6 trailing body segments (rendered back-to-front: index 6 -> 1)
     const ns = 'http://www.w3.org/2000/svg';
     const bodyLayer = this.svg.querySelector('#muka-body-layer') as SVGGElement;
     const legsLayer = this.svg.querySelector('#muka-legs-layer') as SVGGElement;
@@ -785,7 +878,6 @@ export class MascotStage {
       this.mukaStripes.push(stripe);
     }
 
-    // Direct click handlers for petting Nene or tickling Muka
     this.neneRoot.addEventListener('click', (e) => {
       e.stopPropagation();
       this.onPetNene();
@@ -796,21 +888,61 @@ export class MascotStage {
     });
   }
 
+  private applyOutfitDom() {
+    if (!this.outfitScarf) return;
+    const o = this.outfit;
+    const coatOn = Boolean(o?.coat || o?.neck === 'winter-coat');
+    const beanieOn = o?.head === 'beanie';
+    const hasStarPin = o?.head === 'star-pin' || o?.head === 'star-clip';
+
+    this.outfitScarf.setAttribute('visibility', o?.neck === 'scarf' ? 'visible' : 'hidden');
+    this.outfitCoat.setAttribute('visibility', coatOn ? 'visible' : 'hidden');
+    this.torsoHoodieBase.setAttribute('visibility', coatOn ? 'hidden' : 'visible');
+    this.outfitBlanket.setAttribute('visibility', o?.blanket ? 'visible' : 'hidden');
+    this.outfitCatEars.setAttribute('visibility', o?.head === 'cat-ears' ? 'visible' : 'hidden');
+    this.outfitBeanie.setAttribute('visibility', beanieOn ? 'visible' : 'hidden');
+    this.ahogeEl.setAttribute('visibility', beanieOn ? 'hidden' : 'visible');
+    this.outfitStarPin.setAttribute('visibility', hasStarPin ? 'visible' : 'hidden');
+    this.hairpinDefault.setAttribute('visibility', hasStarPin ? 'hidden' : 'visible');
+
+    const pal = resolveHoodiePalette(o);
+    const sleeveColor = resolveSleeveColor(o);
+    const sleepSleeveColor = resolveSleepSleeveColor(o);
+
+    this.svg.querySelector('#ms-hoodie-top')?.setAttribute('stop-color', pal.top);
+    this.svg.querySelector('#ms-hoodie-bot')?.setAttribute('stop-color', pal.bot);
+    this.svg.querySelector('#ms-hood-collar')?.setAttribute('fill', pal.collar);
+
+    const sleeves = this.svg.querySelectorAll('.ms-sleeve');
+    for (const s of sleeves) s.setAttribute('stroke', sleeveColor);
+    const sleepSleeves = this.svg.querySelectorAll('.ms-sleep-sleeve');
+    for (const s of sleepSleeves) s.setAttribute('fill', sleepSleeveColor);
+
+    const hasBowtie = o?.muka === 'muka-bowtie' || o?.muka === 'bowtie';
+    this.mukaBowtie.setAttribute('visibility', hasBowtie ? 'visible' : 'hidden');
+  }
+
   private applyStateVisuals() {
     const now = performance.now();
     const isReacting = now < this.reactionUntil;
     const s = this.state;
 
-    // Headphones: on head during active work, around neck when resting
-    const wearsHeadphones = ['thinking', 'coding', 'running', 'analyzing', 'browsing', 'delegating'].includes(s);
+    // Clip Nene cleanly at desk line (y = 216) when sleeping so lower torso never pokes underneath
+    if (s === 'sleeping') {
+      this.neneClipWrap.setAttribute('clip-path', 'url(#nene-desk-clip)');
+    } else {
+      this.neneClipWrap.removeAttribute('clip-path');
+    }
+
+    const wearsHeadphones =
+      ['thinking', 'coding', 'running', 'analyzing', 'browsing', 'delegating'].includes(s) ||
+      Boolean(this.outfit?.headphones);
     this.headphonesOn.setAttribute('visibility', wearsHeadphones ? 'visible' : 'hidden');
     this.headphonesNeck.setAttribute('visibility', wearsHeadphones ? 'hidden' : 'visible');
 
-    // Glasses: worn while reading or analyzing
     const wearsGlasses = s === 'reading' || s === 'analyzing';
     this.glassesGroup.setAttribute('visibility', wearsGlasses ? 'visible' : 'hidden');
 
-    // Props
     const propKey =
       s === 'browsing' || s === 'delegating'
         ? 'analyzing'
@@ -821,7 +953,6 @@ export class MascotStage {
       el.setAttribute('visibility', k === propKey ? 'visible' : 'hidden');
     }
 
-    // Expressions
     const happyOverride = isReacting && (this.reactionKind === 'pet' || this.reactionKind === 'snack');
     const isBlinking = now < this.blinkUntil;
 
@@ -837,7 +968,6 @@ export class MascotStage {
     this.eyesError.setAttribute('visibility', eyeMode === 'error' ? 'visible' : 'hidden');
     this.eyesSleep.setAttribute('visibility', eyeMode === 'sleep' ? 'visible' : 'hidden');
 
-    // Mouth & Blush
     if (happyOverride || s === 'celebrating') {
       this.mouthPath.setAttribute('d', 'M153 133 Q160 142 167 133');
       this.blushGroup.setAttribute('opacity', '0.92');
@@ -858,7 +988,6 @@ export class MascotStage {
       this.blushGroup.setAttribute('opacity', '0.65');
     }
 
-    // Muka expression & wrench
     const pose = MUKA_POSES[s] || MUKA_POSES.idle;
     const mukaHappy = isReacting && (this.reactionKind === 'muka' || this.reactionKind === 'snack');
     const mExpr = mukaHappy ? 'cheer' : pose.expr;
@@ -1041,11 +1170,14 @@ export class MascotStage {
   }
 
   private loop = (now: number) => {
-    const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
+    if (this.destroyed || (typeof document !== 'undefined' && document.hidden)) {
+      this.rafId = 0;
+      return;
+    }
+    const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
     const t = now / 1000;
 
-    // Blink scheduler
     if (now >= this.nextBlinkAt) {
       this.blinkUntil = now + 135;
       this.nextBlinkAt = now + 2600 + Math.random() * 2800;
@@ -1055,14 +1187,12 @@ export class MascotStage {
       this.applyStateVisuals();
     }
 
-    // Expire reaction cleanly
     if (this.reactionUntil > 0 && now >= this.reactionUntil) {
       this.reactionUntil = 0;
       this.reactionKind = null;
       this.applyStateVisuals();
     }
 
-    // Spring physics for interactive squish & Muka tickle bounce
     const springK = 140;
     const damping = 12;
     this.squishVel += (-springK * this.squish - damping * this.squishVel) * dt;
@@ -1092,13 +1222,13 @@ export class MascotStage {
     const sx = 1 + this.squish;
     const sy = 1 - this.squish * 0.85;
     const sleepOffsetY = s === 'sleeping' ? 22 : 0;
+    this.lastBodyBobY = bobY + sleepOffsetY;
 
     this.neneRoot.setAttribute(
       'transform',
       `translate(160 ${216 + bobY + sleepOffsetY}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(-160 -216)`
     );
 
-    // Expressive head tilt & subtle glance
     let headRot = Math.sin(t * 1.1) * 1.6;
     let headY = 0;
     if (s === 'thinking') headRot = -7.5 + Math.sin(t * 1.4) * 1.8;
@@ -1113,18 +1243,19 @@ export class MascotStage {
       headY = 18 + Math.sin(t * 1.3) * 1.6;
     }
 
+    this.lastHeadBobY = headY;
+    this.lastHeadRotDeg = headRot;
+
     this.headGroup.setAttribute(
       'transform',
       `translate(160 ${146 + headY}) rotate(${headRot.toFixed(2)}) translate(-160 -146)`
     );
 
-    // Subtle back-hair sway
     this.hairBack.setAttribute(
       'transform',
       `translate(160 110) rotate(${(headRot * 0.45).toFixed(2)}) translate(-160 -110)`
     );
 
-    // Eye glance micro-motion
     let px = 0;
     let py = 0;
     if (s === 'thinking') {
@@ -1142,7 +1273,6 @@ export class MascotStage {
     }
     this.pupilsGroup.setAttribute('transform', `translate(${px.toFixed(2)} ${py.toFixed(2)})`);
 
-    // Typing hand rhythm during coding state
     if (s === 'coding') {
       const l = this.svg.querySelector('#hand-type-l');
       const r = this.svg.querySelector('#hand-type-r');
@@ -1160,9 +1290,21 @@ export class MascotStage {
     this.mukaWavePhase += dt * pose.waveFreq;
     this.mukaLegPhase += dt * pose.legSpeed;
 
+    // Parent Muka's thinking perch to headGroup bob and tilt so it rides cleanly on Nene's head
+    const rideHead = this.state === 'thinking';
+    const rad = (this.lastHeadRotDeg * Math.PI) / 180;
+    const cosR = Math.cos(rad);
+    const sinR = Math.sin(rad);
+
     const animPts: Array<[number, number]> = [];
     for (let i = 0; i < 7; i++) {
-      const [tx, ty] = pose.pts[i];
+      let [tx, ty] = pose.pts[i];
+      if (rideHead) {
+        const dx = tx - 160;
+        const dy = ty - 146;
+        tx = 160 + dx * cosR - dy * sinR;
+        ty = 146 + dx * sinR + dy * cosR + this.lastHeadBobY + this.lastBodyBobY;
+      }
       this.curPts[i][0] += (tx - this.curPts[i][0]) * lerp;
       this.curPts[i][1] += (ty - this.curPts[i][1]) * lerp;
 
@@ -1172,7 +1314,6 @@ export class MascotStage {
       animPts.push([this.curPts[i][0] + wx, this.curPts[i][1] + wy]);
     }
 
-    // Update trailing segments & sinusoidal tiny centipede legs
     for (let idx = 0; idx < 6; idx++) {
       const ptIdx = 6 - idx; // 6 -> 1 (back-to-front)
       const [x, y] = animPts[ptIdx];
@@ -1190,7 +1331,10 @@ export class MascotStage {
       const sy1 = y - Math.sin(angle) * 2.5 - perpY * 3.5;
       const sx2 = x + Math.cos(angle) * 2.5 - perpX * 3.5;
       const sy2 = y + Math.sin(angle) * 2.5 - perpY * 3.5;
-      stripe.setAttribute('d', `M${sx1.toFixed(1)} ${sy1.toFixed(1)} Q${(x - perpX * 5).toFixed(1)} ${(y - perpY * 5).toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)}`);
+      stripe.setAttribute(
+        'd',
+        `M${sx1.toFixed(1)} ${sy1.toFixed(1)} Q${(x - perpX * 5).toFixed(1)} ${(y - perpY * 5).toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)}`
+      );
 
       const legSwing = Math.sin(this.mukaLegPhase - ptIdx * 0.9) * 3.2;
       const legLen = this.state === 'error' || this.state === 'sleeping' ? 7.5 : 11.5;
@@ -1208,9 +1352,11 @@ export class MascotStage {
       legR.setAttribute('y2', (y - perpY * legLen - Math.sin(angle) * legSwing).toFixed(1));
     }
 
-    // Head placement + gently twitching antennae
     const [hx, hy] = animPts[0];
-    const headTilt = Math.sin(t * 2.4) * 5 + (this.mukaBounce > 0 ? Math.sin(t * 24) * 10 : 0);
+    const headTilt =
+      Math.sin(t * 2.4) * 5 +
+      (rideHead ? this.lastHeadRotDeg * 0.5 : 0) +
+      (this.mukaBounce > 0 ? Math.sin(t * 24) * 10 : 0);
     this.mukaHead.setAttribute('transform', `translate(${hx.toFixed(1)} ${hy.toFixed(1)}) rotate(${headTilt.toFixed(1)})`);
 
     const antWiggle = Math.sin(t * (pose.waveFreq * 1.4)) * 2.6;
@@ -1311,8 +1457,14 @@ export class MascotStage {
   }
 
   public destroy() {
-    cancelAnimationFrame(this.rafId);
+    this.destroyed = true;
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
     window.removeEventListener('resize', this.onResize);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
   }
 }
-

@@ -26,6 +26,11 @@ test('mukaStep curl mode stays compact within 14px radius', () => {
     const r = Math.hypot(p.x - cx, p.y - cy);
     assert.ok(r <= 14, `curled segment radius ${r} exceeded 14px`);
   }
+  // Archimedean coil: outer head sits farther from curl center than inner tail
+  const center = { x: nene.pos.x + nene.facing * 44, y: nene.pos.y - 8 };
+  const headR = Math.hypot(pts[0].x - center.x, (pts[0].y - center.y) / 0.76);
+  const tailR = Math.hypot(pts[6].x - center.x, (pts[6].y - center.y) / 0.76);
+  assert.ok(headR > tailR + 5, `expected Archimedean spiral (headR ${headR} > tailR ${tailR} + 5)`);
 });
 
 test('mukaModeForState maps states and behaviors accurately', () => {

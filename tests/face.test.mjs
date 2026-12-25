@@ -1,13 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { createFaceDecal, createMukaFaceDecal, faceCacheKey } from '../overlay/render/three/face.ts';
+import {
+  MUKA_FACE_SIZE,
+  NENE_FACE_SIZE,
+  createFaceDecal,
+  createMukaFaceDecal,
+  drawFace,
+  drawMukaFace,
+  faceCacheKey,
+} from '../overlay/render/three/face.ts';
 
-test('faceCacheKey formats expr and clamped integer look value', () => {
+function makeMockCtx() {
+  const noop = () => {};
+  const grad = { addColorStop: noop };
+  return {
+    clearRect: noop,
+    fillRect: noop,
+    save: noop,
+    restore: noop,
+    scale: noop,
+    translate: noop,
+    beginPath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    quadraticCurveTo: noop,
+    ellipse: noop,
+    arc: noop,
+    fill: noop,
+    stroke: noop,
+    clip: noop,
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    globalAlpha: 1,
+  };
+}
+
+test('face textures use 512x512 for Nene and 128x128 for Muka', () => {
+  assert.equal(NENE_FACE_SIZE, 512);
+  assert.equal(MUKA_FACE_SIZE, 128);
+});
+
+test('faceCacheKey formats expr, horizontal look, and optional vertical lookY', () => {
   assert.equal(faceCacheKey('happy', 1), 'happy:1');
   assert.equal(faceCacheKey('default', -2), 'default:-2');
   assert.equal(faceCacheKey('focused', 5), 'focused:2');
   assert.equal(faceCacheKey('default', -9), 'default:-2');
+  assert.equal(faceCacheKey('default', 1, 1), 'default:1:1');
+  assert.equal(faceCacheKey('default', 1, -5), 'default:1:-1');
+  assert.equal(faceCacheKey('blink-half', 0), 'blink-half:0');
 });
 
 test('createFaceDecal lazily caches textures across 1000 set calls cycling 3 expressions', () => {
@@ -52,7 +98,7 @@ test('createMukaFaceDecal caches expressions without churn', () => {
   decal.dispose();
 });
 
-test('yawn expression formats cache key and caches in createFaceDecal', () => {
+test('yawn and blink-half expressions draw cleanly and cache in createFaceDecal', () => {
   assert.equal(faceCacheKey('yawn', 0), 'yawn:0');
   let created = 0;
   const decal = createFaceDecal({
@@ -63,8 +109,17 @@ test('yawn expression formats cache key and caches in createFaceDecal', () => {
   });
   decal.set('yawn', 0);
   decal.set('yawn', 0);
-  assert.equal(created, 2); // default:0 + yawn:0
-  assert.equal(decal.cacheSize(), 2);
+  decal.set('blink-half', 0);
+  decal.set('default', 1, -1);
+  assert.equal(created, 4); // default:0 + yawn:0 + blink-half:0 + default:1:-1
+  assert.equal(decal.cacheSize(), 4);
   decal.dispose();
-});
 
+  const ctx = makeMockCtx();
+  for (const expr of ['default', 'focused', 'surprised', 'blink', 'blink-half', 'happy', 'error', 'sleep', 'yawn']) {
+    drawFace(ctx, expr, 1, -1);
+  }
+  for (const mExpr of ['default', 'happy', 'dizzy', 'sleep']) {
+    drawMukaFace(ctx, mExpr);
+  }
+});

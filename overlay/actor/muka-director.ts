@@ -175,7 +175,7 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
           if (hints?.cardId && hints.cardId === napCardId && hints.cardRect && hints.cardRect.y >= 40) {
             return {
               mode: 'curl',
-              target: { x: hints.cardRect.x + hints.cardRect.width / 2, y: hints.cardRect.y - 6 },
+              target: { x: hints.cardRect.x + hints.cardRect.width / 2, y: hints.cardRect.y - 11 },
               reason: 'nap-card',
             };
           }
@@ -195,7 +195,7 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
               napCardId = hints.cardId;
               return {
                 mode: 'curl',
-                target: { x: hints.cardRect.x + hints.cardRect.width / 2, y: hints.cardRect.y - 6 },
+                target: { x: hints.cardRect.x + hints.cardRect.width / 2, y: hints.cardRect.y - 11 },
                 reason: 'nap-card',
               };
             }
@@ -207,7 +207,7 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
           if (c.snap.lockedIn && hints?.cardRect) {
             return {
               mode: 'target',
-              target: { x: hints.cardRect.x + 24, y: hints.cardRect.y - 2 },
+              target: { x: hints.cardRect.x + 24, y: hints.cardRect.y - 11 },
               reason: 'inspect',
             };
           }
@@ -225,7 +225,7 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
             inspectUntil = now + 3500;
             return {
               mode: 'target',
-              target: { x: hints.cardRect.x + 24, y: hints.cardRect.y - 2 },
+              target: { x: hints.cardRect.x + 24, y: hints.cardRect.y - 11 },
               reason: 'inspect',
             };
           }

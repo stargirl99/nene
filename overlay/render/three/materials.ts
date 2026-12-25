@@ -24,19 +24,25 @@ export const PALETTE = {
   darkProp: '#232632',
 };
 
+export const RIM_COLORS = {
+  key: '#FFE0A8',
+  fill: '#89A3C7',
+};
+
 let sharedGradient: THREE.DataTexture | null = null;
 const toonCache = new Map<string, THREE.MeshToonMaterial>();
 const outlineMaterialCache = new Map<string, THREE.MeshBasicMaterial>();
 
 function getToonGradient(): THREE.DataTexture {
   if (sharedGradient) return sharedGradient;
-  // 3-step anime cel ramp: 0.52 shadow, 0.84 midtone, 1.0 highlight
+  // 4-band warm cel ramp: deep cool shadow, soft mid-shadow, crisp midtone, warm sunlit highlight
   const data = new Uint8Array([
-    133, 133, 133, 255,
-    214, 214, 214, 255,
-    255, 255, 255, 255,
+    122, 118, 134, 255,
+    176, 174, 184, 255,
+    224, 222, 224, 255,
+    255, 252, 246, 255,
   ]);
-  const tex = new THREE.DataTexture(data, 3, 1, THREE.RGBAFormat);
+  const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
   tex.minFilter = THREE.NearestFilter;
   tex.magFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
@@ -45,16 +51,46 @@ function getToonGradient(): THREE.DataTexture {
   return tex;
 }
 
-export function toon(color: string, extra?: Partial<THREE.MeshToonMaterialParameters>): THREE.MeshToonMaterial {
+function attachFresnelRim(mat: THREE.MeshToonMaterial, strength = 0.28): void {
+  const key = `muka-toon-fresnel-${strength.toFixed(2)}`;
+  mat.customProgramCacheKey = () => key;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimKeyColor = { value: new THREE.Color(RIM_COLORS.key) };
+    shader.uniforms.uRimFillColor = { value: new THREE.Color(RIM_COLORS.fill) };
+    shader.uniforms.uRimStrength = { value: strength };
+    shader.fragmentShader =
+      shader.fragmentShader
+        .replace(
+          'uniform float opacity;',
+          'uniform float opacity;\nuniform vec3 uRimKeyColor;\nuniform vec3 uRimFillColor;\nuniform float uRimStrength;'
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `vec3 rimN = normalize( normal );
+vec3 rimV = geometryViewDir;
+float rimFresnel = pow( 1.0 - max( dot( rimN, rimV ), 0.0 ), 3.0 );
+vec3 rimCol = mix( uRimFillColor, uRimKeyColor, smoothstep( -0.25, 0.75, rimN.y * 0.7 - rimN.x * 0.5 ) );
+outgoingLight += rimCol * rimFresnel * uRimStrength;
+#include <opaque_fragment>`
+        );
+  };
+}
+
+export function toon(
+  color: string,
+  extra?: Partial<THREE.MeshToonMaterialParameters> & { rimStrength?: number }
+): THREE.MeshToonMaterial {
   if (!extra) {
     const cached = toonCache.get(color);
     if (cached) return cached;
   }
+  const { rimStrength = 0.28, ...matParams } = extra ?? {};
   const mat = new THREE.MeshToonMaterial({
     color: new THREE.Color(color),
     gradientMap: getToonGradient(),
-    ...extra,
+    ...matParams,
   });
+  attachFresnelRim(mat, rimStrength);
   if (!extra) {
     toonCache.set(color, mat);
   }

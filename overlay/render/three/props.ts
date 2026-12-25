@@ -2,8 +2,17 @@ import * as THREE from 'three';
 import type { PropId } from '../../actor/types.ts';
 import { addOutline, PALETTE, toon } from './materials.ts';
 
+export type ActivePropKey = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier';
+
+export interface PropAnchors {
+  chest?: THREE.Object3D;
+  hips?: THREE.Object3D;
+  handR?: THREE.Object3D;
+}
+
 export interface PropsHandle {
   group: THREE.Group;
+  byId: Record<ActivePropKey, THREE.Group>;
   setProp(prop: PropId): void;
   dispose(): void;
 }
@@ -20,7 +29,6 @@ function makeTerminalTexture(): THREE.Texture {
     ctx.fillStyle = '#141720';
     ctx.fillRect(0, 0, 128, 64);
 
-    // Subtle window dots
     ctx.fillStyle = '#C97A5C';
     ctx.beginPath();
     ctx.arc(12, 10, 2.5, 0, Math.PI * 2);
@@ -34,7 +42,6 @@ function makeTerminalTexture(): THREE.Texture {
     ctx.arc(30, 10, 2.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Prompt glyph >_
     ctx.strokeStyle = '#E2AE68';
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
@@ -44,7 +51,6 @@ function makeTerminalTexture(): THREE.Texture {
     ctx.lineTo(14, 37);
     ctx.stroke();
 
-    // Colored command & output bars
     ctx.fillStyle = '#C97A5C';
     ctx.fillRect(32, 28, 44, 5);
     ctx.fillStyle = '#7EA88C';
@@ -58,7 +64,7 @@ function makeTerminalTexture(): THREE.Texture {
   return tex;
 }
 
-export function buildProps(): PropsHandle {
+export function buildProps(anchors?: PropAnchors): PropsHandle {
   const group = new THREE.Group();
   group.name = 'nene_props';
 
@@ -70,6 +76,7 @@ export function buildProps(): PropsHandle {
 
   // 1. Mug
   const mug = new THREE.Group();
+  mug.name = 'prop_mug';
   const mugBody = addOutline(
     new THREE.Mesh(track(new THREE.CylinderGeometry(8.5, 7.8, 17, 16)), toon(PALETTE.cream)),
     1.2
@@ -86,10 +93,10 @@ export function buildProps(): PropsHandle {
   mugHandle.rotation.z = -Math.PI / 2;
   mugHandle.position.set(8.2, 0, 0);
   mug.add(mugBody, mugCoffee, mugDot, mugHandle);
-  mug.position.set(0, 48, 28);
 
   // 2. Keyboard (70x6x22 + InstancedMesh of 24 keycaps + amber spacebar)
   const keyboard = new THREE.Group();
+  keyboard.name = 'prop_keyboard';
   const kbBase = addOutline(
     new THREE.Mesh(track(new THREE.BoxGeometry(70, 6, 22)), toon(PALETTE.darkProp)),
     1.2
@@ -111,30 +118,33 @@ export function buildProps(): PropsHandle {
   spacebar.position.set(0, 4.0, 8.2);
   keyboard.add(kbBase, keys, spacebar);
   keyboard.rotation.x = 0.28;
-  keyboard.position.set(0, 34, 30);
 
-  // 3. Book
+  // 3. Open book (pages angle back toward Nene; spine sits behind outer viewer-facing crease)
   const book = new THREE.Group();
+  book.name = 'prop_book';
   const leftPage = addOutline(
     new THREE.Mesh(track(new THREE.BoxGeometry(24, 22, 2.2)), toon(PALETTE.cream)),
     1.1
   );
-  leftPage.position.set(-11, 0, 2);
-  leftPage.rotation.y = 0.35;
+  leftPage.name = 'book_left_page';
+  leftPage.position.set(-11, 0, 1.5);
+  leftPage.rotation.y = -0.35;
   const rightPage = addOutline(
     new THREE.Mesh(track(new THREE.BoxGeometry(24, 22, 2.2)), toon('#DFD5C3')),
     1.1
   );
-  rightPage.position.set(11, 0, 2);
-  rightPage.rotation.y = -0.35;
+  rightPage.name = 'book_right_page';
+  rightPage.position.set(11, 0, 1.5);
+  rightPage.rotation.y = 0.35;
   const spine = new THREE.Mesh(track(new THREE.BoxGeometry(4, 23, 3.2)), toon(PALETTE.terracotta));
+  spine.name = 'book_spine';
   spine.position.set(0, 0, 5.5);
   book.add(leftPage, rightPage, spine);
   book.rotation.x = -0.35;
-  book.position.set(0, 43, 28);
 
   // 4. Terminal
   const terminal = new THREE.Group();
+  terminal.name = 'prop_terminal';
   const termFrame = addOutline(
     new THREE.Mesh(track(new THREE.BoxGeometry(60, 30, 4)), toon('#2E3345')),
     1.2
@@ -145,10 +155,10 @@ export function buildProps(): PropsHandle {
   termScreen.position.z = 2.2;
   terminal.add(termFrame, termScreen);
   terminal.rotation.x = -0.15;
-  terminal.position.set(0, 44, 30);
 
   // 5. Magnifier
   const magnifier = new THREE.Group();
+  magnifier.name = 'prop_magnifier';
   const magRing = addOutline(
     new THREE.Mesh(track(new THREE.TorusGeometry(11.5, 2.2, 10, 24)), toon(PALETTE.amber)),
     1.1
@@ -161,43 +171,59 @@ export function buildProps(): PropsHandle {
     new THREE.Mesh(track(new THREE.CylinderGeometry(2.4, 2.8, 18, 12)), toon('#7E5238')),
     1.0
   );
-  magHandle.position.set(8, -15, 0);
-  magHandle.rotation.z = 0.5;
+  magHandle.position.set(0, -17, 0);
   magnifier.add(magRing, magLens, magHandle);
-  magnifier.position.set(22, 58, 30);
 
-  // 6. Blanket shawl (bottom-to-top for outward LatheGeometry normals)
-  const blanket = new THREE.Group();
-  const shawlPts = [
-    new THREE.Vector2(31, -20),
-    new THREE.Vector2(34, -8),
-    new THREE.Vector2(29, 10),
-    new THREE.Vector2(18, 18),
-  ];
-  const shawlMat = track(toon('#4A4358', { side: THREE.DoubleSide }));
-  const shawl = addOutline(
-    new THREE.Mesh(track(new THREE.LatheGeometry(shawlPts, 20)), shawlMat),
-    1.3
-  );
-  blanket.add(shawl);
-  blanket.position.set(0, 44, 0);
-
-  const byId: Record<Exclude<PropId, null>, THREE.Group> = {
+  const byId: Record<ActivePropKey, THREE.Group> = {
     mug,
     keyboard,
     book,
     terminal,
     magnifier,
-    blanket,
   };
+
+  if (anchors?.chest) {
+    mug.position.set(0, -10, 28);
+    anchors.chest.add(mug);
+    book.position.set(0, -15, 28);
+    anchors.chest.add(book);
+    terminal.position.set(0, -14, 30);
+    anchors.chest.add(terminal);
+  } else {
+    mug.position.set(0, 48, 28);
+    book.position.set(0, 43, 28);
+    terminal.position.set(0, 44, 30);
+    group.add(mug, book, terminal);
+  }
+
+  if (anchors?.hips) {
+    keyboard.position.set(0, -2, 30);
+    anchors.hips.add(keyboard);
+  } else if (anchors?.chest) {
+    keyboard.position.set(0, -24, 30);
+    anchors.chest.add(keyboard);
+  } else {
+    keyboard.position.set(0, 34, 30);
+    group.add(keyboard);
+  }
+
+  if (anchors?.handR) {
+    magnifier.position.set(0, -16, 4);
+    magnifier.rotation.set(0.35, 0.2, -0.3);
+    anchors.handR.add(magnifier);
+  } else {
+    magnifier.position.set(22, 58, 30);
+    magnifier.rotation.z = -0.35;
+    group.add(magnifier);
+  }
 
   for (const g of Object.values(byId)) {
     g.visible = false;
-    group.add(g);
   }
 
   return {
     group,
+    byId,
     setProp(prop: PropId) {
       for (const [key, obj] of Object.entries(byId)) {
         obj.visible = key === prop;
