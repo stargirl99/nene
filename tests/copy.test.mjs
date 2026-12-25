@@ -13,6 +13,8 @@ const REQUIRED_KEYS = [
   'dockIdle',
   'previewBanner',
   'approvalHead',
+  'notesEmpty',
+  'recapCopied',
 ];
 
 test('COPY deck values are lowercase, concise, and free of trailing ellipses', () => {

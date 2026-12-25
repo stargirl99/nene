@@ -8,5 +8,7 @@ export const COPY = {
   dockIdle: 'keeping an eye on things.',
   previewBanner: 'previewing a pose · back to live',
   approvalHead: 'needs your ok',
+  notesEmpty: 'pin up to 3 quick reminders.',
+  recapCopied: 'copied standup recap.',
 };
 

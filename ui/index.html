@@ -14,6 +14,9 @@
         <span id="level-pill" class="level-num" title="companion level">lv 1</span>
       </div>
       <div class="topbar-right">
+        <button id="toggle-focus" class="icon-btn" type="button" aria-pressed="false" title="toggle focus mode" aria-label="toggle focus mode"></button>
+        <button id="toggle-sprint" class="icon-btn icon-btn-sprint" type="button" aria-expanded="false" title="focus sprint timer" aria-label="focus sprint timer"><span id="sprint-icon" class="btn-icon-slot" aria-hidden="true"></span><span id="sprint-badge" class="sprint-badge" hidden></span></button>
+        <button id="toggle-closet" class="icon-btn" type="button" aria-expanded="false" title="closet and shop" aria-label="closet and shop"></button>
         <button id="toggle-pin" class="icon-btn" type="button" aria-pressed="true" title="keep floating on top" aria-label="keep floating on top" hidden></button>
         <button id="toggle-compact" class="icon-btn" type="button" aria-pressed="false" title="toggle compact mini view" aria-label="toggle compact mini view"></button>
         <button id="toggle-preview" class="icon-btn" type="button" aria-expanded="false" title="preview poses" aria-label="preview poses"></button>
@@ -22,6 +25,34 @@
 
     <div id="preview-bar" class="preview-bar" hidden>
       <div id="preview-chips" class="preview-chips"></div>
+    </div>
+
+    <div id="sprint-bar" class="drawer-bar" hidden>
+      <div class="sprint-bar-inner">
+        <div class="sprint-presets" role="group" aria-label="sprint duration">
+          <button class="preset-chip" type="button" data-preset="15">15m</button>
+          <button class="preset-chip active" type="button" data-preset="25">25m</button>
+          <button class="preset-chip" type="button" data-preset="50">50m</button>
+        </div>
+        <span id="sprint-countdown" class="sprint-countdown">ready</span>
+        <div class="sprint-actions">
+          <button id="btn-sprint-toggle" class="drawer-action" type="button">start</button>
+          <button id="btn-sprint-break" class="drawer-action" type="button" hidden>5m break</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="closet-drawer" class="drawer-bar closet-drawer" hidden>
+      <div class="closet-head">
+        <div class="closet-cats" role="tablist" aria-label="closet categories">
+          <button class="closet-cat active" type="button" role="tab" aria-selected="true" data-cat="wear">wear</button>
+          <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="desk">desk</button>
+          <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="muka">muka</button>
+          <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="paper">paper</button>
+        </div>
+        <button id="toggle-narration" class="narration-pill" type="button" aria-pressed="false" title="switch between dev and cozy captions">dev</button>
+      </div>
+      <div id="closet-grid" class="closet-grid"></div>
     </div>
 
     <main class="main-grid">
@@ -73,6 +104,14 @@
               <span class="action-sep" aria-hidden="true">·</span>
               <button id="btn-pet-muka" class="text-action" type="button">tickle muka</button>
             </div>
+          </div>
+
+          <div id="notes-strip" class="notes-strip" aria-label="pinned micro-notes">
+            <div id="notes-list" class="notes-list"></div>
+            <form id="note-form" class="note-form">
+              <input id="note-input" class="note-input" type="text" maxlength="80" placeholder="pin a quick note..." aria-label="add a pinned note" />
+              <button id="note-add-btn" class="note-add-btn" type="submit" aria-label="pin note">+</button>
+            </form>
           </div>
         </div>
       </section>

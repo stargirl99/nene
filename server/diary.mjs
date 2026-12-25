@@ -5,10 +5,14 @@ import { shortFileName } from './work-items.mjs';
 const DIARY_DIR = 'diary';
 const TODAY_FILE = 'today.json';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ACTIVE_GAP_MS = 600_000;
 
 const EDIT_TOOL_RE = /edit|write|replace|patch|create_file|save/i;
 const CMD_TOOL_RE = /run_command|command|terminal|bash|exec|shell/i;
 const READ_TOOL_RE = /read_file|view_file|find_by_name|grep/i;
+const GIT_COMMIT_RE = /\bgit\s+commit\b/i;
+const TEST_CMD_RE =
+  /\b(?:npm\s+(?:run\s+)?test|pnpm\s+test|yarn\s+test|node\s+--test|npx\s+(?:vitest|jest|mocha|playwright)|pytest|cargo\s+test|go\s+test|vitest|jest|mocha)\b/i;
 
 export function defaultLocalDate(ts = Date.now()) {
   const d = new Date(ts);
@@ -26,11 +30,34 @@ export function createEmptyDiaryDay(date = defaultLocalDate()) {
     commands: 0,
     errors: 0,
     tasks: 0,
+    commits: 0,
+    sprints: 0,
+    testsPassed: 0,
+    testsFailed: 0,
+    activeMinutes: 0,
+    activeMs: 0,
     longestStreak: 0,
     currentStreak: 0,
     firstTs: 0,
     lastTs: 0,
   };
+}
+
+function classifyDiaryCommand(args, fallbackCmd = '') {
+  const raw =
+    (args && typeof args === 'object' ? args.CommandLine || args.command || '' : '') || fallbackCmd || '';
+  const cmd = String(raw);
+  if (!cmd) return '';
+  if (GIT_COMMIT_RE.test(cmd)) return 'commit';
+  if (TEST_CMD_RE.test(cmd)) return 'test';
+  return '';
+}
+
+function isSprintRewardEvent(ev) {
+  return (
+    ev?.kind === 'sprint' ||
+    (ev?.kind === 'care' && ev?.care?.action === 'reward' && ev?.care?.kind === 'sprint')
+  );
 }
 
 function extractFileArg(args) {
@@ -50,18 +77,43 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
   const base =
     day && day.date === evDate
       ? {
+          ...createEmptyDiaryDay(evDate),
           ...day,
           files: { ...(day.files || {}) },
           currentStreak: Number.isFinite(day.currentStreak) ? day.currentStreak : 0,
+          activeMs: Number.isFinite(day.activeMs)
+            ? Math.max(0, day.activeMs)
+            : Math.max(0, Number(day.activeMinutes || 0)) * 60_000,
         }
       : createEmptyDiaryDay(evDate);
 
-  if (ev.kind === 'care') {
+  if (ev.kind === 'care' && !isSprintRewardEvent(ev)) {
     return base;
+  }
+
+  if (base.lastTs > 0 && ts > base.lastTs) {
+    const gap = ts - base.lastTs;
+    if (gap <= ACTIVE_GAP_MS) {
+      base.activeMs += gap;
+      base.activeMinutes = Math.round(base.activeMs / 60_000);
+    }
   }
 
   base.firstTs = base.firstTs ? Math.min(base.firstTs, ts) : ts;
   base.lastTs = Math.max(base.lastTs || 0, ts);
+
+  if (isSprintRewardEvent(ev)) {
+    base.sprints += 1;
+    return base;
+  }
+
+  if (ev.kind === 'git') {
+    const gKind = String(ev.gitKind || ev.action || ev.event || '').toLowerCase();
+    if (gKind === 'commit') {
+      base.commits += 1;
+    }
+    return base;
+  }
 
   if (ev.kind === 'tool_pre') {
     const tool = String(ev.tool || '');
@@ -73,6 +125,7 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
       }
     } else if (CMD_TOOL_RE.test(tool)) {
       base.commands += 1;
+      base.pendingCmdKind = classifyDiaryCommand(ev.args, ev.command);
     } else if (READ_TOOL_RE.test(tool)) {
       const file = extractFileArg(ev.args);
       if (file) {
@@ -80,6 +133,17 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
       }
     }
   } else if (ev.kind === 'tool_post') {
+    const tool = String(ev.tool || '');
+    if (CMD_TOOL_RE.test(tool)) {
+      const cmdKind = classifyDiaryCommand(ev.args, ev.command) || base.pendingCmdKind || '';
+      base.pendingCmdKind = '';
+      if (cmdKind === 'commit' && !ev.error) {
+        base.commits += 1;
+      } else if (cmdKind === 'test') {
+        if (ev.error) base.testsFailed += 1;
+        else base.testsPassed += 1;
+      }
+    }
     if (ev.error) {
       base.errors += 1;
       base.currentStreak = 0;
@@ -207,6 +271,60 @@ export function renderDiary(day) {
   return `# ${date}\n\n${sentences.join(' ')}\n`;
 }
 
+export function renderStandupRecap(day) {
+  const date = day?.date || defaultLocalDate();
+  const edits = Number(day?.edits || 0);
+  const commands = Number(day?.commands || 0);
+  const tasks = Number(day?.tasks || 0);
+  const commits = Number(day?.commits || 0);
+  const sprints = Number(day?.sprints || 0);
+  const testsPassed = Number(day?.testsPassed || 0);
+  const testsFailed = Number(day?.testsFailed || 0);
+  const activeMinutes = Number(day?.activeMinutes || 0);
+  const top = topFiles(day, 5);
+
+  const hasActivity =
+    edits > 0 ||
+    commands > 0 ||
+    tasks > 0 ||
+    commits > 0 ||
+    sprints > 0 ||
+    testsPassed > 0 ||
+    testsFailed > 0 ||
+    activeMinutes > 0 ||
+    top.length > 0;
+
+  if (!hasActivity) {
+    return `standup recap (${date})\n- quiet day at the desk, no recorded activity yet.`;
+  }
+
+  const lines = [`standup recap (${date})`];
+  const summaryParts = [];
+  if (activeMinutes > 0) summaryParts.push(`${activeMinutes}m active`);
+  summaryParts.push(`${tasks} ${tasks === 1 ? 'task' : 'tasks'}`);
+  summaryParts.push(`${edits} ${edits === 1 ? 'edit' : 'edits'}`);
+  summaryParts.push(`${commands} ${commands === 1 ? 'command' : 'commands'}`);
+  lines.push(`- ${summaryParts.join(' · ')}`);
+
+  if (top.length > 0) {
+    lines.push(`- files: ${top.map(([name]) => name).join(', ')}`);
+  }
+
+  const extraParts = [];
+  if (commits > 0) extraParts.push(`${commits} ${commits === 1 ? 'commit' : 'commits'}`);
+  if (sprints > 0) extraParts.push(`${sprints} ${sprints === 1 ? 'sprint' : 'sprints'}`);
+  if (testsPassed > 0 || testsFailed > 0) {
+    extraParts.push(`tests ${testsPassed} passed / ${testsFailed} failed`);
+  }
+  if (extraParts.length > 0) {
+    lines.push(`- ${extraParts.join(' · ')}`);
+  }
+
+  return lines.join('\n');
+}
+
+export const formatDiaryRecap = renderStandupRecap;
+
 function writeFileAtomic(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -266,7 +384,7 @@ export function loadTodayDiary(dataDir, localDate = defaultLocalDate, now = Date
 }
 
 export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate) {
-  if (!dataDir || !ev || ev.kind === 'care') return null;
+  if (!dataDir || !ev || (ev.kind === 'care' && !isSprintRewardEvent(ev))) return null;
   const ts = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : Date.now();
   const evDate = localDate(ts);
   const diaryDir = path.join(dataDir, DIARY_DIR);
@@ -336,9 +454,67 @@ export function listDiaryDates(dataDir, localDate = defaultLocalDate, now = Date
   return Array.from(dates).sort((a, b) => b.localeCompare(a));
 }
 
+function shiftLocalDate(dateStr, deltaDays) {
+  const [y, m, d] = dateStr.split('-').map((n) => Number.parseInt(n, 10));
+  const shifted = new Date(y, m - 1, d + deltaDays);
+  return defaultLocalDate(shifted.getTime());
+}
+
+function diaryActivityScore(day) {
+  if (!day || typeof day !== 'object') return 0;
+  return (
+    Number(day.edits || 0) +
+    Number(day.commands || 0) +
+    Number(day.tasks || 0) +
+    Number(day.commits || 0) +
+    Number(day.sprints || 0)
+  );
+}
+
+export function listDiaryRange(dataDir, days = 7, localDate = defaultLocalDate, now = Date.now()) {
+  const count = Math.max(1, Math.min(31, Math.floor(Number(days) || 7)));
+  const today = localDate(now);
+  const items = [];
+  let maxActivity = 0;
+
+  for (let offset = count - 1; offset >= 0; offset--) {
+    const date = shiftLocalDate(today, -offset);
+    const loaded = dataDir ? loadDiaryDay(dataDir, date, localDate, now) : null;
+    const day = loaded || createEmptyDiaryDay(date);
+    const activity = diaryActivityScore(day);
+    if (activity > maxActivity) maxActivity = activity;
+    items.push({
+      date,
+      edits: Number(day.edits || 0),
+      commands: Number(day.commands || 0),
+      tasks: Number(day.tasks || 0),
+      errors: Number(day.errors || 0),
+      commits: Number(day.commits || 0),
+      sprints: Number(day.sprints || 0),
+      testsPassed: Number(day.testsPassed || 0),
+      testsFailed: Number(day.testsFailed || 0),
+      activeMinutes: Number(day.activeMinutes || 0),
+      activity,
+    });
+  }
+
+  let streak = 0;
+  let startIdx = items.length - 1;
+  if (startIdx > 0 && items[startIdx].activity === 0 && items[startIdx - 1].activity > 0) {
+    startIdx -= 1;
+  }
+  for (let i = startIdx; i >= 0; i--) {
+    if (items[i].activity > 0) streak += 1;
+    else break;
+  }
+
+  return { days: items, streak, maxActivity };
+}
+
 export function getDiaryEntry(dataDir, requestedDate, localDate = defaultLocalDate, now = Date.now()) {
   const today = localDate(now);
   const availableDates = listDiaryDates(dataDir, localDate, now);
+  const range = listDiaryRange(dataDir, 7, localDate, now);
   const target =
     typeof requestedDate === 'string' && DATE_RE.test(requestedDate.trim())
       ? requestedDate.trim()
@@ -350,19 +526,24 @@ export function getDiaryEntry(dataDir, requestedDate, localDate = defaultLocalDa
       return {
         date: target,
         markdown: renderDiary(todayData),
+        recap: renderStandupRecap(todayData),
         day: todayData,
         availableDates,
+        range,
       };
     }
 
+    const archivedDay = loadDiaryDay(dataDir, target, localDate, now);
     const archivePath = path.join(dataDir, DIARY_DIR, `${target}.md`);
     try {
       const markdown = fs.readFileSync(archivePath, 'utf8');
       return {
         date: target,
         markdown,
-        day: null,
+        recap: renderStandupRecap(archivedDay || createEmptyDiaryDay(target)),
+        day: archivedDay,
         availableDates,
+        range,
       };
     } catch {
       // fall through to quiet day entry
@@ -373,8 +554,10 @@ export function getDiaryEntry(dataDir, requestedDate, localDate = defaultLocalDa
   return {
     date: target,
     markdown: renderDiary(empty),
+    recap: renderStandupRecap(empty),
     day: empty,
     availableDates,
+    range,
   };
 }
 

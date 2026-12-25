@@ -185,3 +185,109 @@ test('createFloatServer /api/state hydrates commands from transcript and attache
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('createFloatServer exposes /api/prefs, /api/buy, /api/notes, diary range/recap, and command error enrichment', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-float-p4-'));
+  const ws = path.join(dataDir, 'proj');
+  const nowTs = new Date(2026, 11, 25, 14, 0, 0).getTime();
+
+  fs.writeFileSync(
+    path.join(dataDir, 'events.jsonl'),
+    [
+      JSON.stringify({ v: 1, ts: nowTs, kind: 'invoke', conv: 'c1', inv: 0, prompt: 'test', ws }),
+      JSON.stringify({ v: 1, ts: nowTs + 100, kind: 'tool_pre', conv: 'c1', tool: 'run_command', args: { CommandLine: 'npm test' }, ws }),
+      JSON.stringify({
+        v: 1,
+        ts: nowTs + 200,
+        kind: 'tool_post',
+        conv: 'c1',
+        tool: 'run_command',
+        error: `TypeError: boom\n    at run (${ws}\\src\\app.ts:18:4)`,
+        ws,
+      }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  // Seed enough stars to purchase a shopOnly paper theme
+  fs.writeFileSync(
+    path.join(dataDir, 'pet-state.json'),
+    JSON.stringify({ cursor: 0, state: { stats: { stars: 300, level: 1, ownedItems: [] } } }),
+    'utf8'
+  );
+
+  const server = createFloatServer({
+    dataDir,
+    htmlPath: path.join(dataDir, 'missing.html'),
+    applyWin32Window: () => {},
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const sameOrigin = {
+    Origin: `http://127.0.0.1:${port}`,
+    'Content-Type': 'application/json',
+  };
+
+  try {
+    // /api/state attaches safe prefs and errorLoc/errorDigest on failed command
+    const stateRes = await httpRequest(port, 'GET', '/api/state');
+    const snap = JSON.parse(stateRes.body);
+    assert.equal(snap.prefs?.narration, 'dev');
+    assert.equal(snap.prefs?.paperTheme, 'default');
+    assert.equal(snap.commands[0].errorDigest, 'type mismatch or undefined value');
+    assert.equal(snap.commands[0].errorLoc?.line, 18);
+
+    // /api/turn enriches failed turn step
+    const turnRes = await httpRequest(port, 'GET', '/api/turn');
+    const turn = JSON.parse(turnRes.body);
+    const errStep = turn.steps.find((st) => st.error);
+    assert.ok(errStep, 'expected failed turn step');
+    assert.equal(errStep.errorDigest, 'type mismatch or undefined value');
+    assert.equal(errStep.errorLoc?.line, 18);
+
+    // Locked theme cannot be equipped via /api/prefs before buying
+    const lockedPrefsRes = await httpRequest(port, 'POST', '/api/prefs', sameOrigin, JSON.stringify({ paperTheme: 'matcha' }));
+    assert.equal(JSON.parse(lockedPrefsRes.body).prefs.paperTheme, 'default');
+
+    // Buy theme-matcha via /api/buy (180 stars), then equip via /api/prefs
+    const buyRes = await httpRequest(port, 'POST', '/api/buy', sameOrigin, JSON.stringify({ itemId: 'theme-matcha' }));
+    const afterBuy = JSON.parse(buyRes.body);
+    assert.ok(afterBuy.stats.ownedItems.includes('theme-matcha'));
+
+    const prefsRes = await httpRequest(
+      port,
+      'POST',
+      '/api/prefs',
+      sameOrigin,
+      JSON.stringify({ paperTheme: 'matcha', focusMode: true, narration: 'cozy', sprintPreset: 50 })
+    );
+    const afterPrefs = JSON.parse(prefsRes.body);
+    assert.equal(afterPrefs.prefs.paperTheme, 'matcha');
+    assert.equal(afterPrefs.prefs.focusMode, true);
+    assert.equal(afterPrefs.prefs.narration, 'cozy');
+    assert.equal(afterPrefs.prefs.sprintPreset, 50);
+
+    const getPrefsRes = await httpRequest(port, 'GET', '/api/prefs');
+    assert.equal(JSON.parse(getPrefsRes.body).paperTheme, 'matcha');
+
+    // /api/notes add -> toggle -> remove
+    const addNoteRes = await httpRequest(port, 'POST', '/api/notes', sameOrigin, JSON.stringify({ action: 'add', text: 'ship phase 4' }));
+    const afterAdd = JSON.parse(addNoteRes.body);
+    assert.equal(afterAdd.notes.length, 1);
+    const noteId = afterAdd.notes[0].id;
+
+    const toggleRes = await httpRequest(port, 'POST', '/api/notes', sameOrigin, JSON.stringify({ action: 'toggle', id: noteId }));
+    assert.equal(JSON.parse(toggleRes.body).notes[0].done, true);
+
+    const removeRes = await httpRequest(port, 'POST', '/api/notes', sameOrigin, JSON.stringify({ action: 'remove', id: noteId }));
+    assert.equal(JSON.parse(removeRes.body).notes.length, 0);
+
+    // /api/diary exposes 7-day range and recap
+    const diaryRes = await httpRequest(port, 'GET', '/api/diary');
+    const diary = JSON.parse(diaryRes.body);
+    assert.equal(diary.range?.days?.length, 7);
+    assert.equal(typeof diary.recap, 'string');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

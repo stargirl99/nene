@@ -1,5 +1,7 @@
-import { getItem } from '../overlay/wardrobe.mjs';
+import { getItem, isItemUnlocked } from '../overlay/wardrobe.mjs';
+import { addNote, clearDoneNotes, removeNote, toggleNote } from './notes.mjs';
 import { redact } from './redact.mjs';
+import { applyStickersToStats, evaluateStickers } from './stickers.mjs';
 import { extractFileTarget, toWorkItem } from './work-items.mjs';
 
 export const MAX_LOG_ENTRIES = 28;
@@ -69,11 +71,14 @@ export const SNACKS = {
   },
 };
 
+export const TOOL_DAILY_CAP = 80;
+
 export const STAR_REWARDS = {
   TASK_BASE: 12,
   TASK_STREAK_STEP: 2,
   TASK_STREAK_CAP: 10,
-  TOOL: 2,
+  TOOL: 1,
+  TOOL_DAILY_CAP,
   ERROR_SURVIVED: 3,
   PET: 3,
   PET_DAILY_CAP: 30,
@@ -171,6 +176,28 @@ function grantStarsMutable(stats, amount) {
   const cur = Number.isFinite(stats.stars) ? Math.max(0, Math.floor(stats.stars)) : 50;
   stats.stars = cur + n;
   return n;
+}
+
+function localHourIfReal(ts) {
+  // Ignore synthetic low-epoch test timestamps so time-of-day stickers stay timezone-deterministic.
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 1_000_000_000_000) return undefined;
+  return new Date(ts).getHours();
+}
+
+function evaluateAndApplyStickers(next, ts, ctx = {}) {
+  const evalRes = evaluateStickers({ stats: next.stats, ctx });
+  if (!evalRes.newlyEarned.length) return;
+  next.stats = applyStickersToStats(next.stats, evalRes);
+  for (const sticker of evalRes.newlyEarned) {
+    pushLog(next, {
+      id: `sticker-${sticker.id}-${ts}`,
+      ts,
+      state: 'celebrating',
+      event: 'Sticker',
+      tool: '',
+      detail: `earned sticker: ${sticker.label} (+${sticker.bonus} stars)`,
+    });
+  }
 }
 
 function extractShortTarget(args) {
@@ -410,6 +437,78 @@ function reduceCare(next, ev) {
     return next;
   }
 
+  if (action === 'add_note') {
+    const res = addNote(next.notes, care.text, { now: ts, id: care.id });
+    if (!res.ok) {
+      if (res.error) {
+        next.reaction = { kind: 'pet', text: res.error, ts };
+      }
+      return next;
+    }
+    next.notes = res.notes;
+    next.lastActivityAt = ts;
+    next.reaction = { kind: 'pet', text: `pinned: ${res.note.text}`, ts };
+    pushLog(next, {
+      id: `note-add-${res.note.id}-${ts}`,
+      ts,
+      state: 'idle',
+      event: 'Note',
+      tool: '',
+      detail: `pinned note: ${res.note.text}`,
+    });
+    return next;
+  }
+
+  if (action === 'toggle_note') {
+    const res = toggleNote(next.notes, care.id, { now: ts, dailyStars: next.noteDailyStars });
+    if (!res.ok) return next;
+    next.notes = res.notes;
+    next.noteDailyStars = res.dailyStars;
+    next.lastActivityAt = ts;
+    if (res.becameDone) {
+      next.stats.notesCompleted = (next.stats.notesCompleted || 0) + 1;
+      if (res.starsAwarded > 0) {
+        grantStarsMutable(next.stats, res.starsAwarded);
+      }
+      next.reaction = {
+        kind: 'snack',
+        text:
+          res.starsAwarded > 0
+            ? `checked off "${res.note.text}" (+${res.starsAwarded} stars)`
+            : `checked off "${res.note.text}"`,
+        ts,
+      };
+      pushLog(next, {
+        id: `note-done-${res.note.id}-${ts}`,
+        ts,
+        state: 'celebrating',
+        event: 'Note',
+        tool: '',
+        detail:
+          res.starsAwarded > 0
+            ? `checked off note (+${res.starsAwarded} stars)`
+            : `checked off note: ${res.note.text}`,
+      });
+      evaluateAndApplyStickers(next, ts);
+    }
+    return next;
+  }
+
+  if (action === 'remove_note') {
+    const res = removeNote(next.notes, care.id);
+    if (res.ok) {
+      next.notes = res.notes;
+      next.lastActivityAt = ts;
+    }
+    return next;
+  }
+
+  if (action === 'clear_done_notes') {
+    next.notes = clearDoneNotes(next.notes);
+    next.lastActivityAt = ts;
+    return next;
+  }
+
   if (action === 'note') {
     const text = typeof care.text === 'string' ? redact(care.text.trim()).text.slice(0, 120) : '';
     if (text) {
@@ -429,6 +528,7 @@ function reduceCare(next, ev) {
     );
     const earned = grantStarsMutable(next.stats, STAR_REWARDS.CHECKIN_BASE + bonus);
     next.stats.lastCheckinDate = today;
+    next.stats.checkinStreak = Math.max(next.stats.checkinStreak || 0, streakDays);
     pushLog(next, {
       id: `checkin-${today}`,
       ts,
@@ -437,6 +537,7 @@ function reduceCare(next, ev) {
       tool: '',
       detail: `daily check-in (+${earned} stars)`,
     });
+    evaluateAndApplyStickers(next, ts);
     return next;
   }
 
@@ -448,6 +549,7 @@ function reduceCare(next, ev) {
     if (kind === 'sprint') {
       earned = grantStarsMutable(next.stats, STAR_REWARDS.SPRINT);
       grantXpMutable(next.stats, 25);
+      next.stats.sprintsCompleted = (next.stats.sprintsCompleted || 0) + 1;
       label = `focus sprint done (+${earned} stars)`;
     } else if (kind === 'stretch') {
       earned = grantStarsMutable(next.stats, STAR_REWARDS.STRETCH);
@@ -455,6 +557,7 @@ function reduceCare(next, ev) {
       label = `stretch break (+${earned} stars)`;
     } else if (kind === 'comeback') {
       earned = grantStarsMutable(next.stats, STAR_REWARDS.COMEBACK);
+      next.stats.comebacks = (next.stats.comebacks || 0) + 1;
       label = `green comeback (+${earned} stars)`;
     } else if (kind === 'play') {
       if (next.stats.playStarsDay !== today) {
@@ -480,6 +583,7 @@ function reduceCare(next, ev) {
         detail: label,
       });
     }
+    evaluateAndApplyStickers(next, ts, { comeback: kind === 'comeback' });
     return next;
   }
 
@@ -488,7 +592,7 @@ function reduceCare(next, ev) {
     const item = getItem(itemId);
     if (!item) return next;
     const owned = Array.isArray(next.stats.ownedItems) ? next.stats.ownedItems : [];
-    if (owned.includes(item.id) || (next.stats.level || 1) >= item.level) {
+    if (isItemUnlocked(item, next.stats.level || 1, owned)) {
       return next;
     }
     const balance = Number.isFinite(next.stats.stars) ? next.stats.stars : 0;
@@ -518,6 +622,7 @@ function reduceCare(next, ev) {
       tool: '',
       detail: `bought ${item.label.toLowerCase()} (-${price} stars)`,
     });
+    evaluateAndApplyStickers(next, ts);
     return next;
   }
 
@@ -566,6 +671,7 @@ function reduceCare(next, ev) {
       tool: '',
       detail: isMuka ? 'tickled muka (+mood, +xp)' : 'petted nene (+mood, +xp)',
     });
+    evaluateAndApplyStickers(next, ts);
     return next;
   }
 
@@ -585,6 +691,10 @@ function reduceCare(next, ev) {
       next.stats.stars = balance - cost;
     }
     next.stats.snacks = (next.stats.snacks || 0) + 1;
+    const tried = Array.isArray(next.stats.snacksTried) ? next.stats.snacksTried : [];
+    if (!tried.includes(snack.id)) {
+      next.stats.snacksTried = [...tried, snack.id];
+    }
     next.stats.energy = clamp((next.stats.energy || 70) + snack.energy, 0, 100);
     next.stats.affection = clamp((next.stats.affection || 70) + snack.affection, 0, 100);
     next.stats.lastDecayAt = ts;
@@ -611,6 +721,7 @@ function reduceCare(next, ev) {
       tool: '',
       detail: `tossed ${snack.label.toLowerCase()} (+${snack.energy} energy)`,
     });
+    evaluateAndApplyStickers(next, ts);
     return next;
   }
 
@@ -641,6 +752,7 @@ function reduceInPlace(next, ev) {
   next.lastSpawnAt = next.lastSpawnAt || {};
   next.work = next.work || {};
   next.commands = next.commands || {};
+  next.notes = Array.isArray(next.notes) ? next.notes : [];
   next.turnDots = Array.isArray(next.turnDots) ? next.turnDots : [];
 
   if (ev.kind === 'care') {
@@ -784,10 +896,26 @@ function reduceInPlace(next, ev) {
     nextReasoning = classified.reason || classified.detail;
     nextTool = toolName;
     next.stats.toolsObserved = (next.stats.toolsObserved || 0) + 1;
+    if (classified.state === 'reading') {
+      next.stats.reads = (next.stats.reads || 0) + 1;
+    }
+    if (isSpawnToolEvent(toolName, toolArgs)) {
+      next.stats.subagentsSpawned = (next.stats.subagentsSpawned || 0) + 1;
+    }
     next.stats.energy = clamp((next.stats.energy || 80) - 1, 15, 100);
     next.stats.lastDecayAt = ts;
     grantXpMutable(next.stats, 3);
-    grantStarsMutable(next.stats, STAR_REWARDS.TOOL);
+    const toolToday = localDayKey(ts);
+    if (next.stats.toolStarsDay !== toolToday) {
+      next.stats.toolStarsDay = toolToday;
+      next.stats.toolStarsToday = 0;
+    }
+    const toolRoom = Math.max(0, STAR_REWARDS.TOOL_DAILY_CAP - (next.stats.toolStarsToday || 0));
+    const toolStars = Math.min(STAR_REWARDS.TOOL, toolRoom);
+    if (toolStars > 0) {
+      grantStarsMutable(next.stats, toolStars);
+      next.stats.toolStarsToday = (next.stats.toolStarsToday || 0) + toolStars;
+    }
     if (ownsLive) {
       next.turnDots = [...next.turnDots, { error: false }].slice(-48);
       if (String(toolName).toLowerCase().includes('run_command')) {
@@ -884,6 +1012,7 @@ function reduceInPlace(next, ev) {
       nextDetail = `${toolName || 'tool'} hit an error`;
       nextReasoning = `uh-oh — ${toolName || 'the command'} failed (${safeErr.slice(0, 110)}). figuring out how to fix it.`;
       next.stats.errorsSurvived = (next.stats.errorsSurvived || 0) + 1;
+      next.stats.errorsRecovered = Math.max(next.stats.errorsRecovered || 0, next.stats.errorsSurvived);
       next.stats.streak = 0;
       next.stats.affection = clamp((next.stats.affection || 70) - 1, 20, 100);
       grantStarsMutable(next.stats, STAR_REWARDS.ERROR_SURVIVED);
@@ -923,6 +1052,7 @@ function reduceInPlace(next, ev) {
         ? `hit a snag before finishing: ${safeErr.slice(0, 120)}`
         : 'something errored out — ready to debug when you are.';
       next.stats.errorsSurvived = (next.stats.errorsSurvived || 0) + 1;
+      next.stats.errorsRecovered = Math.max(next.stats.errorsRecovered || 0, next.stats.errorsSurvived);
       next.stats.streak = 0;
     } else if (reason === 'USER_CANCELED') {
       nextState = 'idle';
@@ -943,6 +1073,14 @@ function reduceInPlace(next, ev) {
         Math.max(0, next.stats.streak - 1) * STAR_REWARDS.TASK_STREAK_STEP
       );
       grantStarsMutable(next.stats, STAR_REWARDS.TASK_BASE + streakBonus);
+      const cleanTurnTools = Array.isArray(next.turnDots) ? next.turnDots.length : 0;
+      const cleanTurnErrors = Array.isArray(next.turnDots) && next.turnDots.some((d) => d?.error);
+      evaluateAndApplyStickers(next, ts, {
+        taskCompleted: true,
+        localHour: localHourIfReal(ts),
+        cleanTurnTools,
+        cleanTurnErrors,
+      });
     }
     logEvent = 'Stop';
     shouldLog = true;
