@@ -2,7 +2,24 @@ import { cardTitle, collapseDiff } from '../server/work-items.mjs';
 import { COPY } from '../ui-shared/copy.mjs';
 import { STATE_GLYPH, UI_ICONS, type MascotStateId } from '../ui-shared/icons.ts';
 import { STATE_LABELS } from './bubble-copy.ts';
-import type { WorkItem } from './work-card-helpers.ts';
+import {
+  formatFileLabel,
+  type OpenFileRequest,
+  type WorkItem,
+} from './work-card-helpers.ts';
+
+interface RecentFileItem {
+  id: string;
+  ts: number;
+  kind: 'edit' | 'write' | 'read' | 'analyze';
+  file: string;
+  fullPath: string;
+  line: number;
+  endLine?: number;
+  matchLine?: string;
+  added?: number;
+  removed?: number;
+}
 
 interface TurnDot {
   error?: boolean;
@@ -22,6 +39,7 @@ interface DockSnapshot {
   reasoning?: string;
   stats: { level: number; affection: number; energy: number };
   work?: WorkItem[];
+  recentFiles?: RecentFileItem[];
   turnDots?: TurnDot[];
   babies?: Record<string, DockBaby>;
 }
@@ -34,6 +52,7 @@ interface DockPrefs {
 interface DockApi {
   pet: (target: 'nene' | 'muka') => Promise<DockSnapshot>;
   focusAntigravity: () => Promise<boolean>;
+  openFile?: (target: OpenFileRequest) => Promise<{ ok: boolean; line?: number; error?: string }>;
   getPrefs: () => Promise<DockPrefs>;
   setPrefs: (patch: Partial<DockPrefs>) => Promise<DockPrefs>;
   ackDockExit: () => void;
@@ -197,6 +216,25 @@ function renderExpandedDiff(items: WorkItem[]) {
   const titleSpan = document.createElement('span');
   titleSpan.className = 'dock-expand-title';
   titleSpan.textContent = cardTitle(item);
+  bar.appendChild(titleSpan);
+
+  if ((item.kind === 'edit' || item.kind === 'write') && item.fullPath) {
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'dock-expand-open';
+    openBtn.textContent = 'open ↗';
+    openBtn.title = `open ${item.fullPath}:${item.line || 1}`;
+    openBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void window.mukaOverlay?.openFile?.({
+        filePath: item.fullPath!,
+        line: item.line,
+        matchLine: item.matchLine,
+      });
+    });
+    bar.appendChild(openBtn);
+  }
+
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'dock-expand-close';
@@ -207,7 +245,7 @@ function renderExpandedDiff(items: WorkItem[]) {
     expandedWorkId = null;
     render();
   });
-  bar.append(titleSpan, closeBtn);
+  bar.appendChild(closeBtn);
   frag.appendChild(bar);
 
   const linesWrap = document.createElement('div');
@@ -267,20 +305,56 @@ function render() {
     reasonEl.textContent = snap.reasoning || snap.detail || COPY.dockIdle;
 
     const items = snap.lockedIn ? (snap.work || []).slice(0, 3) : [];
+    const recentFiles = Array.isArray(snap.recentFiles) ? snap.recentFiles.slice(0, 3) : [];
     const frag = document.createDocumentFragment();
-    for (const item of items) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'ticker-row' + (expandedWorkId === item.id ? ' active' : '');
-      btn.dataset.kind = item.kind;
-      btn.textContent = cardTitle(item);
-      btn.title = btn.textContent;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        expandedWorkId = expandedWorkId === item.id ? null : item.id;
-        render();
-      });
-      frag.appendChild(btn);
+    if (items.length > 0) {
+      for (const item of items) {
+        const canOpen = (item.kind === 'edit' || item.kind === 'write') && Boolean(item.fullPath);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ticker-row' + (expandedWorkId === item.id ? ' active' : '') + (canOpen ? ' is-openable' : '');
+        btn.dataset.kind = item.kind;
+        const baseTitle = cardTitle(item);
+        btn.textContent = canOpen ? `${baseTitle} ↗` : baseTitle;
+        btn.title = canOpen ? `open ${item.fullPath}:${item.line || 1}` : baseTitle;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (canOpen && item.fullPath) {
+            void window.mukaOverlay?.openFile?.({
+              filePath: item.fullPath,
+              line: item.line,
+              matchLine: item.matchLine,
+            });
+            return;
+          }
+          expandedWorkId = expandedWorkId === item.id ? null : item.id;
+          render();
+        });
+        frag.appendChild(btn);
+      }
+    } else if (recentFiles.length > 0) {
+      for (const rf of recentFiles) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ticker-row is-openable';
+        btn.dataset.kind = rf.kind === 'analyze' ? 'read' : rf.kind;
+        const lbl = formatFileLabel(rf.file, rf.line);
+        const delta =
+          rf.kind === 'edit' && (rf.added || rf.removed)
+            ? ` +${rf.added || 0} −${rf.removed || 0}`
+            : ` ${rf.kind}`;
+        btn.textContent = `${lbl}${delta} ↗`;
+        btn.title = `open ${rf.fullPath}:${rf.line || 1}`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void window.mukaOverlay?.openFile?.({
+            filePath: rf.fullPath,
+            line: rf.line,
+            matchLine: rf.matchLine,
+          });
+        });
+        frag.appendChild(btn);
+      }
     }
     tickerEl.replaceChildren(frag);
     renderExpandedDiff(items);

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDiaryEntry } from '../server/diary.mjs';
 import { appendEvent } from '../server/events.mjs';
+import { openFileInEditor } from '../server/open-file.mjs';
 import {
   deriveSnapshot,
   loadSnapshot,
@@ -175,6 +176,19 @@ const httpServer = http.createServer(async (req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/preview') {
     const body = await readJsonBody(req);
     sendJson(res, emitCare({ action: 'preview', state: typeof body.state === 'string' ? body.state : '' }));
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/open-file') {
+    const body = await readJsonBody(req);
+    sendJson(
+      res,
+      openFileInEditor({
+        filePath: typeof body.filePath === 'string' ? body.filePath : '',
+        line: typeof body.line === 'number' ? body.line : undefined,
+        matchLine: typeof body.matchLine === 'string' ? body.matchLine : undefined,
+      })
+    );
     return;
   }
 

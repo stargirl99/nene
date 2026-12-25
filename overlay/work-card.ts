@@ -14,6 +14,7 @@ import {
   formatHeaderMeta,
   trimCardIds,
   type DiffLine,
+  type OpenFileRequest,
   type WorkItem,
 } from './work-card-helpers.ts';
 
@@ -29,7 +30,7 @@ hljs.registerLanguage('markdown', markdown);
 hljs.registerLanguage('plaintext', plaintext);
 
 const MAX_CARDS = 3;
-const FADE_MS = 5500;
+const FADE_MS = 10000;
 const RUNNING_CMD_FADE_MS = 25000;
 
 interface CardEntry {
@@ -44,8 +45,17 @@ interface CardEntry {
 
 let stackEl: HTMLElement | null = null;
 let streamSafeMode = false;
+let openFileHandler: ((target: OpenFileRequest) => void) | null = null;
 const entries = new Map<string, CardEntry>();
 let order: string[] = [];
+
+function canOpenItem(item: WorkItem): boolean {
+  return (
+    !streamSafeMode &&
+    (item.kind === 'edit' || item.kind === 'write' || item.kind === 'read') &&
+    Boolean(item.fullPath)
+  );
+}
 
 export function setWorkStackStreamSafe(on: boolean) {
   streamSafeMode = Boolean(on);
@@ -154,16 +164,25 @@ function buildBody(item: WorkItem, expanded: boolean): HTMLElement {
   return body;
 }
 
-function buildHeader(item: WorkItem): HTMLElement {
+function buildHeader(item: WorkItem, expanded = false): HTMLElement {
   const meta = formatHeaderMeta(item);
   const head = document.createElement('div');
   head.className = 'wc-head';
 
+  const openable = canOpenItem(item);
   const label = document.createElement('span');
   label.className = 'wc-file';
   label.textContent = meta.label;
-  label.title = meta.label;
+  label.title = openable ? `open ${meta.label} in editor` : meta.label;
   head.appendChild(label);
+
+  if (openable) {
+    const cue = document.createElement('span');
+    cue.className = 'wc-open-cue';
+    cue.textContent = '↗';
+    cue.setAttribute('aria-hidden', 'true');
+    head.appendChild(cue);
+  }
 
   const right = document.createElement('span');
   right.className = 'wc-meta';
@@ -188,6 +207,15 @@ function buildHeader(item: WorkItem): HTMLElement {
     b.textContent = meta.badge;
     right.appendChild(b);
   }
+  if (openable && item.kind !== 'read') {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'wc-toggle';
+    toggle.textContent = expanded ? '▴' : '▾';
+    toggle.title = expanded ? 'collapse preview' : 'expand preview';
+    toggle.setAttribute('aria-label', toggle.title);
+    right.appendChild(toggle);
+  }
   head.appendChild(right);
   return head;
 }
@@ -197,11 +225,16 @@ export function renderWorkCard(item: WorkItem, expanded = false): HTMLElement {
   card.className = 'work-card interactive';
   card.dataset.id = item.id;
   card.dataset.kind = item.kind;
-  if (expanded && !streamSafeMode) card.classList.add('expanded');
-  if (streamSafeMode) {
-    card.append(buildHeader(item));
+  const openable = canOpenItem(item);
+  if (openable) {
+    card.classList.add('wc-openable');
+    card.title = 'click to open in editor';
+  }
+  if (expanded && !streamSafeMode && item.kind !== 'read') card.classList.add('expanded');
+  if (streamSafeMode || item.kind === 'read') {
+    card.append(buildHeader(item, false));
   } else {
-    card.append(buildHeader(item), buildBody(item, expanded));
+    card.append(buildHeader(item, expanded), buildBody(item, expanded));
   }
   return card;
 }
@@ -235,16 +268,22 @@ function scheduleFade(entry: CardEntry) {
 }
 
 function repopulateCard(entry: CardEntry) {
-  entry.el.classList.toggle('expanded', entry.expanded && !streamSafeMode);
-  if (streamSafeMode) {
-    entry.el.replaceChildren(buildHeader(entry.item));
+  const openable = canOpenItem(entry.item);
+  entry.el.classList.toggle('wc-openable', openable);
+  entry.el.classList.toggle('expanded', entry.expanded && !streamSafeMode && entry.item.kind !== 'read');
+  if (streamSafeMode || entry.item.kind === 'read') {
+    entry.el.replaceChildren(buildHeader(entry.item, false));
   } else {
-    entry.el.replaceChildren(buildHeader(entry.item), buildBody(entry.item, entry.expanded));
+    entry.el.replaceChildren(buildHeader(entry.item, entry.expanded), buildBody(entry.item, entry.expanded));
   }
 }
 
-export function mountWorkStack(container: HTMLElement) {
+export function mountWorkStack(
+  container: HTMLElement,
+  opts?: { onOpenFile?: (target: OpenFileRequest) => void }
+) {
   stackEl = container;
+  openFileHandler = opts?.onOpenFile ?? null;
 }
 
 export function pushWorkCard(item: WorkItem) {
@@ -285,6 +324,18 @@ export function pushWorkCard(item: WorkItem) {
 
   el.addEventListener('click', (e) => {
     e.stopPropagation();
+    const targetEl = e.target as HTMLElement | null;
+    const isToggle = Boolean(targetEl?.closest('.wc-toggle'));
+    if (!isToggle && canOpenItem(entry.item) && openFileHandler && entry.item.fullPath) {
+      openFileHandler({
+        filePath: entry.item.fullPath,
+        line: entry.item.line,
+        matchLine: entry.item.matchLine,
+      });
+      entry.el.classList.add('wc-opened');
+      window.setTimeout(() => entry.el.classList.remove('wc-opened'), 650);
+      return;
+    }
     entry.expanded = !entry.expanded;
     repopulateCard(entry);
     if (!entry.expanded) {

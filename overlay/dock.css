@@ -238,6 +238,7 @@ button:focus-visible {
 
 .ticker-row[data-kind="edit"] { box-shadow: inset 3px 0 0 var(--terra); }
 .ticker-row[data-kind="write"] { box-shadow: inset 3px 0 0 var(--sage); }
+.ticker-row[data-kind="read"] { box-shadow: inset 3px 0 0 var(--slate); }
 .ticker-row[data-kind="command"] { box-shadow: inset 3px 0 0 var(--amber); }
 
 .ticker-row:hover,
@@ -282,6 +283,26 @@ button:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  margin-right: auto;
+}
+
+.dock-expand-open {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--amber);
+  background: var(--paper);
+  color: var(--amber);
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.dock-expand-open:hover {
+  background: var(--desk);
+  color: var(--ink);
 }
 
 .dock-expand-close {

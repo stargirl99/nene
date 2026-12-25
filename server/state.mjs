@@ -3,9 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { readAutoExecutionMode, resolveAwaitingApproval } from './approval.mjs';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
+import { resolveFileTarget, resolveWorkItem } from './open-file.mjs';
 import {
   ACTIVE_TASK_STATES,
   MAX_LOG_ENTRIES,
+  MAX_RECENT_FILES,
   PET_STATES,
   SNACKS,
   clamp,
@@ -72,6 +74,7 @@ export function createDefaultState(now = Date.now()) {
     babies: {},
     lastSpawnAt: {},
     work: {},
+    recentFiles: [],
     turnDots: [],
     turnStartedAt: 0,
     pendingRunCmdAt: 0,
@@ -80,6 +83,7 @@ export function createDefaultState(now = Date.now()) {
     liveDetail: 'settled in with warm tea, waiting for a task',
     liveReasoning: '',
     liveTool: '',
+    liveFile: null,
     transcriptPath: '',
     lastUserInput: '',
     liveUpdatedAt: now,
@@ -130,6 +134,9 @@ function hydrateState(parsed) {
     babies: parsed.babies && typeof parsed.babies === 'object' ? structuredClone(parsed.babies) : {},
     lastSpawnAt: { ...(parsed.lastSpawnAt || {}) },
     work: parsed.work && typeof parsed.work === 'object' ? { ...parsed.work } : {},
+    recentFiles: Array.isArray(parsed.recentFiles)
+      ? parsed.recentFiles.filter((f) => f && typeof f === 'object' && f.fullPath).slice(0, MAX_RECENT_FILES)
+      : [],
     turnDots: Array.isArray(parsed.turnDots)
       ? parsed.turnDots
           .filter((d) => d && typeof d === 'object')
@@ -231,6 +238,74 @@ function saveSnapshotFile(dataDir, payload) {
   }
 }
 
+function backfillRecentFilesFromTail(curPath, state) {
+  if (Array.isArray(state.recentFiles) && state.recentFiles.length > 0) return false;
+  let raw = '';
+  try {
+    const st = fs.statSync(curPath);
+    if (!st.size) return false;
+    const len = Math.min(st.size, 256 * 1024);
+    const start = st.size - len;
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(curPath, 'r');
+    try {
+      fs.readSync(fd, buf, 0, len, start);
+    } finally {
+      fs.closeSync(fd);
+    }
+    raw = buf.toString('utf8');
+    if (start > 0) {
+      const nl = raw.indexOf('\n');
+      raw = nl >= 0 ? raw.slice(nl + 1) : '';
+    }
+  } catch {
+    return false;
+  }
+
+  const lines = raw.split(/\r?\n/).filter((l) => l.trim());
+  const collected = [];
+  const seen = new Set();
+  for (let i = lines.length - 1; i >= 0 && collected.length < MAX_RECENT_FILES; i--) {
+    let ev;
+    try {
+      ev = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (!ev || ev.kind !== 'tool_pre') continue;
+    if (state.activeConv && ev.conv && ev.conv !== state.activeConv) continue;
+    const target = resolveFileTarget(ev);
+    if (!target || !target.fullPath) continue;
+    const work = resolveWorkItem(ev);
+    const info = classifyTool(ev.tool || '', ev.args || {});
+    const kind =
+      work?.kind === 'edit' || work?.kind === 'write'
+        ? work.kind
+        : info.state === 'analyzing'
+          ? 'analyze'
+          : 'read';
+    const key = `${kind}:${target.fullPath}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    collected.push({
+      id: `${ev.ts || i}-${kind}-${target.file}`,
+      ts: typeof ev.ts === 'number' ? ev.ts : 0,
+      kind,
+      file: target.file,
+      fullPath: target.fullPath,
+      line: target.line || 1,
+      ...(target.endLine ? { endLine: target.endLine } : {}),
+      ...(target.matchLine ? { matchLine: target.matchLine } : {}),
+      ...(typeof work?.added === 'number' ? { added: work.added } : {}),
+      ...(typeof work?.removed === 'number' ? { removed: work.removed } : {}),
+    });
+  }
+
+  if (!collected.length) return false;
+  state.recentFiles = collected;
+  return true;
+}
+
 export function loadSnapshot(dataDir) {
   const filePath = getStateFilePath(dataDir);
   let state = createDefaultState();
@@ -286,7 +361,9 @@ export function loadSnapshot(dataDir) {
     newCursor = curRes.offset;
   }
 
-  if (rotated || newCursor > cursor) {
+  const backfilled = backfillRecentFilesFromTail(curPath, state);
+
+  if (rotated || newCursor > cursor || backfilled) {
     try {
       saveSnapshotFile(dataDir, {
         cursor: newCursor,
@@ -409,6 +486,10 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
     detail: effectiveDetail,
     reasoning: effectiveReasoning,
     tool: state.liveTool || '',
+    activeFile:
+      !isPreview && effectiveState !== 'sleeping' && state.liveFile && state.liveFile.fullPath
+        ? state.liveFile
+        : null,
     transcriptPath: state.transcriptPath || '',
     isPreview,
     reaction: activeReaction,
@@ -419,9 +500,10 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
     },
     snacks: Object.values(SNACKS),
     work: Array.isArray(state.work?.[state.activeConv || '']) ? state.work[state.activeConv || ''] : [],
+    recentFiles: Array.isArray(state.recentFiles) ? state.recentFiles : [],
     turnDots: Array.isArray(state.turnDots) ? state.turnDots : [],
     turnStartedAt: state.turnStartedAt || 0,
     babies: activeBabies,
-    log: (state.log || []).slice(0, 18),
+    log: (state.log || []).slice(0, MAX_LOG_ENTRIES),
   };
 }

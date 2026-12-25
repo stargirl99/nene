@@ -9,7 +9,7 @@ import { createBrain } from './actor/brain.ts';
 import { applySnackBuff, EMPTY_BUFFS, zoomActive, type BuffState } from './actor/buffs.ts';
 import { daypartOf, type Daypart } from './actor/daypart.ts';
 import { flingVelocity, type DragSample } from './actor/fling.ts';
-import { actorHitBox, isPointOnNene } from './actor/hit.ts';
+import { actorHitBox, isPointInBox, isPointOnNene } from './actor/hit.ts';
 import { INTRO_PEEK_LINES } from './actor/intro.ts';
 import {
   chooseAnchor,
@@ -77,7 +77,11 @@ import {
   setWorkStackStreamSafe,
   updateWorkCardOutput,
 } from './work-card.ts';
-import type { WorkItem } from './work-card-helpers.ts';
+import {
+  formatFileLabel,
+  type OpenFileRequest,
+  type WorkItem,
+} from './work-card-helpers.ts';
 
 interface OverlayPrefs {
   focusMode: boolean;
@@ -117,6 +121,7 @@ interface OverlayApi {
   setIgnoreMouse: (ignore: boolean) => void;
   setDragging?: (dragging: boolean) => void;
   setActorBox?: (box: Box | null) => void;
+  diag?: (msg: string) => void;
   pet: (target: 'nene' | 'muka') => Promise<PetSnapshot>;
   feed: (snack: string) => Promise<PetSnapshot>;
   buyItem?: (itemId: string) => Promise<PetSnapshot>;
@@ -124,6 +129,7 @@ interface OverlayApi {
   setPreview: (state: string) => Promise<PetSnapshot>;
   getPrefs: () => Promise<OverlayPrefs>;
   setPrefs: (patch: Partial<OverlayPrefs>) => Promise<OverlayPrefs>;
+  openFile?: (target: OpenFileRequest) => Promise<{ ok: boolean; line?: number; error?: string }>;
   sendIconDataUrl: (url: string) => void;
   ackExit: () => void;
   setFollowFocus: (onlyWhenFocused: boolean) => void;
@@ -731,7 +737,9 @@ let lastSpawn = 0;
 function setClickThrough(ignore: boolean, force = false) {
   if (isStreamMode) return;
   const want = pendingDrag || isDragging || mukaMouseDown ? false : ignore;
-  document.body.classList.toggle('capture-surface', !want);
+  // Main may keep input enabled (grab zone) even when we prefer click-through, so only main's
+  // sync is allowed to drop the capture surface.
+  if (!want) document.body.classList.add('capture-surface');
   if (!force && ignoringMouse === want) return;
   ignoringMouse = want;
   window.mukaOverlay?.setIgnoreMouse(want);
@@ -783,11 +791,32 @@ function syncActorBoxToMain(frame: ActorFrame) {
   window.mukaOverlay?.setActorBox?.(next);
 }
 
+// Must match main's zone: renderer box pad 14 + main exit margin 12, so any press main lets through grabs her.
+const GRAB_PAD = 26;
+const HOVER_PAD = 14;
+
 function resolveActorHit(pt: Vec): 'nene' | 'muka' | null {
   const raw = renderer.hitTest(pt);
   if (raw) return raw;
-  return isPointOnNene(pt, lastFrameData) ? 'nene' : null;
+  return isPointOnNene(pt, lastFrameData, HOVER_PAD) ? 'nene' : null;
 }
+
+function diag(msg: string) {
+  if (isStreamMode) return;
+  window.mukaOverlay?.diag?.(msg);
+}
+
+function describeTarget(t: EventTarget | null): string {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return 'none';
+  const id = el.id ? `#${el.id}` : '';
+  const cls = typeof el.className === 'string' && el.className ? `.${el.className.split(/\s+/).slice(0, 2).join('.')}` : '';
+  return `${el.tagName.toLowerCase()}${id}${cls}`;
+}
+
+let lastHoverHit: 'nene' | 'muka' | null = null;
+let sawDownSinceUp = false;
+let orphanUp = false;
 
 function syncHoverInteraction(pt: Vec | null) {
   if (calibration.isActive() || !ctxMenu.hidden) {
@@ -805,6 +834,12 @@ function syncHoverInteraction(pt: Vec | null) {
     return;
   }
   const hit = resolveActorHit(pt);
+  if (hit !== lastHoverHit) {
+    diag(
+      `hover ${lastHoverHit || 'none'}->${hit || 'none'} at ${Math.round(pt.x)},${Math.round(pt.y)} nene=${Math.round(lastFrameData.pos.x)},${Math.round(lastFrameData.pos.y)} pose=${lastFrameData.pose} ignoring=${ignoringMouse}`
+    );
+    lastHoverHit = hit;
+  }
   const target = document.elementFromPoint(pt.x, pt.y);
   const overInteractive = Boolean(hit || target?.closest('.interactive'));
   document.body.style.cursor = hit === 'nene' ? 'grab' : hit === 'muka' ? 'pointer' : '';
@@ -819,6 +854,7 @@ function updateActiveDrag(pt: Vec) {
     dragMoved = true;
     mukaMouseDown = false;
     document.body.classList.add('is-dragging');
+    diag(`drag-start at ${Math.round(pt.x)},${Math.round(pt.y)}`);
   }
   if (isDragging) {
     document.body.style.cursor = 'grabbing';
@@ -918,6 +954,8 @@ function updateBubble(now: number, frame: ActorFrame) {
     bubble.dataset.state = 'running';
     bubbleTag.textContent = bubbleHead(snap, stepCount);
     bubbleBody.textContent = 'antigravity needs your ok';
+    bubbleSub.dataset.openable = 'false';
+    bubbleSub.title = '';
     const pendingCmd = isStreamMode
       ? ''
       : snap.work?.find((w) => w.kind === 'command')?.command || snap.detail || '';
@@ -931,11 +969,15 @@ function updateBubble(now: number, frame: ActorFrame) {
     bubble.dataset.state = 'idle';
     bubbleTag.textContent = 'break nudge';
     bubbleBody.textContent = '90 minutes straight at the desk... stretch your shoulders for a minute?';
+    bubbleSub.dataset.openable = 'false';
+    bubbleSub.title = '';
     bubbleSub.hidden = true;
   } else if (hasReaction) {
     bubble.dataset.state = 'celebrating';
     bubbleTag.textContent = 'nene & muka';
     bubbleBody.textContent = reactionText;
+    bubbleSub.dataset.openable = 'false';
+    bubbleSub.title = '';
     bubbleSub.hidden = true;
   } else {
     bubble.dataset.state = snap.state;
@@ -943,15 +985,27 @@ function updateBubble(now: number, frame: ActorFrame) {
     if (isStreamMode) {
       // Stream-safe mode never prints raw prompts, command lines, or error output in bubbles.
       bubbleBody.textContent = STATE_LABELS[snap.state] || snap.state;
+      bubbleSub.dataset.openable = 'false';
+      bubbleSub.title = '';
       bubbleSub.hidden = true;
     } else {
       const primaryReason = snap.reasoning?.trim() || snap.detail;
       bubbleBody.textContent = primaryReason;
       maybeSpeak(primaryReason, 'nene', true);
-      if (snap.reasoning && snap.detail && snap.detail !== primaryReason) {
+      if (snap.activeFile?.fullPath) {
+        const lbl = formatFileLabel(snap.activeFile.file, snap.activeFile.line);
         bubbleSub.hidden = false;
+        bubbleSub.dataset.openable = 'true';
+        bubbleSub.textContent = `${lbl} ↗`;
+        bubbleSub.title = `open ${snap.activeFile.fullPath}:${snap.activeFile.line || 1}`;
+      } else if (snap.reasoning && snap.detail && snap.detail !== primaryReason) {
+        bubbleSub.hidden = false;
+        bubbleSub.dataset.openable = 'false';
+        bubbleSub.title = '';
         bubbleSub.textContent = snap.detail;
       } else {
+        bubbleSub.dataset.openable = 'false';
+        bubbleSub.title = '';
         bubbleSub.hidden = true;
       }
     }
@@ -1619,6 +1673,46 @@ function tick(now: number) {
 }
 
 // Pointer & click-through handling
+// Capture-phase probes run before any early return so the log shows every press that reaches the window.
+window.addEventListener(
+  'mousedown',
+  (e) => {
+    if (e.button === 0) sawDownSinceUp = true;
+    const pt = { x: e.clientX, y: e.clientY };
+    const raw = renderer.hitTest(pt);
+    diag(
+      `down btn=${e.button} at ${Math.round(pt.x)},${Math.round(pt.y)} target=${describeTarget(e.target)} raw=${raw || 'none'} box=${isPointOnNene(pt, lastFrameData)} nene=${Math.round(lastFrameData.pos.x)},${Math.round(lastFrameData.pos.y)} pose=${lastFrameData.pose} beh=${lastFrameData.behavior} renderer=${activeRendererKind} ignoring=${ignoringMouse} calib=${calibration.isActive()} menu=${!ctxMenu.hidden}`
+    );
+  },
+  true
+);
+window.addEventListener(
+  'mouseup',
+  (e) => {
+    // Windows can eat the press on this no-activate window after a hide/show cycle while still
+    // delivering the release; remember that so the bubble handler can treat it as a tap.
+    orphanUp = e.button === 0 && !sawDownSinceUp;
+    if (e.button === 0) sawDownSinceUp = false;
+    diag(
+      `up btn=${e.button} at ${Math.round(e.clientX)},${Math.round(e.clientY)} pending=${pendingDrag} dragging=${isDragging} moved=${dragMoved} muka=${mukaMouseDown} orphan=${orphanUp}`
+    );
+  },
+  true
+);
+window.addEventListener(
+  'pointerdown',
+  (e) => {
+    diag(`pdown type=${e.pointerType} btn=${e.button} at ${Math.round(e.clientX)},${Math.round(e.clientY)}`);
+  },
+  true
+);
+window.addEventListener('error', (e) => {
+  diag(`window-error ${String(e.message || '').slice(0, 200)} @${e.lineno}:${e.colno}`);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  diag(`unhandled-rejection ${String((e.reason && (e.reason.message || e.reason)) || '').slice(0, 200)}`);
+});
+
 window.addEventListener('mousemove', (e) => {
   if (calibration.isActive() || !ctxMenu.hidden) {
     document.body.style.cursor = '';
@@ -1629,6 +1723,16 @@ window.addEventListener('mousemove', (e) => {
   cursorMovedMs = 0;
   if (shakeDetector.push(cursor, performance.now())) {
     shakeLatchedUntil = performance.now() + 600;
+  }
+
+  // Late grab: the button is held over her but the press itself never reached us.
+  if (!pendingDrag && !isDragging && !mukaMouseDown && !sawDownSinceUp && (e.buttons & 1) !== 0) {
+    const rawHit = renderer.hitTest(cursor);
+    if (rawHit === 'nene' || isPointInBox(cursor, actorHitBox(lastFrameData, GRAB_PAD))) {
+      diag(`late-grab at ${Math.round(cursor.x)},${Math.round(cursor.y)} raw=${rawHit || 'none'}`);
+      sawDownSinceUp = true;
+      beginNeneGrab(cursor, rawHit === 'muka' ? null : rawHit);
+    }
   }
 
   if (pendingDrag || isDragging) {
@@ -1687,26 +1791,11 @@ document.addEventListener('mousedown', (e) => {
 
   const pt = { x: e.clientX, y: e.clientY };
   const rawHit = renderer.hitTest(pt);
-  const onNene = rawHit === 'nene' || isPointOnNene(pt, lastFrameData);
+  const onNene = rawHit === 'nene' || isPointInBox(pt, actorHitBox(lastFrameData, GRAB_PAD));
 
   if (onNene) {
     e.preventDefault();
-    closeMenu();
-    const body = brain.getBody();
-    pendingDrag = true;
-    isDragging = false;
-    dragMoved = false;
-    // If Muka overlaps Nene, a quick tap still pets Muka while dragging promotes cleanly to grabbing Nene.
-    mukaMouseDown = rawHit === 'muka';
-    dragStart = pt;
-    dragStartedAt = performance.now();
-    zeroButtonMoves = 0;
-    dragOffset = { x: body.pos.x - pt.x, y: body.pos.y - pt.y };
-    dragSamples = [{ t: performance.now(), x: body.pos.x, y: body.pos.y }];
-    document.body.classList.add('is-dragging');
-    document.body.style.cursor = 'grabbing';
-    window.mukaOverlay?.setDragging?.(true);
-    setClickThrough(false, true);
+    beginNeneGrab(pt, rawHit);
   } else if (rawHit === 'muka') {
     e.preventDefault();
     closeMenu();
@@ -1714,6 +1803,25 @@ document.addEventListener('mousedown', (e) => {
     setClickThrough(false, true);
   }
 });
+
+function beginNeneGrab(pt: Vec, rawHit: 'nene' | 'muka' | null) {
+  closeMenu();
+  const body = brain.getBody();
+  pendingDrag = true;
+  isDragging = false;
+  dragMoved = false;
+  // If Muka overlaps Nene, a quick tap still pets Muka while dragging promotes cleanly to grabbing Nene.
+  mukaMouseDown = rawHit === 'muka';
+  dragStart = pt;
+  dragStartedAt = performance.now();
+  zeroButtonMoves = 0;
+  dragOffset = { x: body.pos.x - pt.x, y: body.pos.y - pt.y };
+  dragSamples = [{ t: performance.now(), x: body.pos.x, y: body.pos.y }];
+  document.body.classList.add('is-dragging');
+  document.body.style.cursor = 'grabbing';
+  window.mukaOverlay?.setDragging?.(true);
+  setClickThrough(false, true);
+}
 
 window.addEventListener('mouseup', async (e) => {
   const pt = { x: e.clientX, y: e.clientY };
@@ -1746,7 +1854,15 @@ window.addEventListener('mouseup', async (e) => {
     return;
   }
 
-  if (!pendingDrag && !isDragging) return;
+  if (!pendingDrag && !isDragging) {
+    if (orphanUp && e.button === 0 && ctxMenu.hidden && !calibration.isActive() && isPointInBox(pt, actorHitBox(lastFrameData, GRAB_PAD))) {
+      orphanUp = false;
+      diag(`orphan-tap at ${Math.round(pt.x)},${Math.round(pt.y)} -> pet`);
+      await triggerPet('nene');
+      syncHoverInteraction(pt);
+    }
+    return;
+  }
   const didDrag = isDragging && dragMoved;
   pendingDrag = false;
   isDragging = false;
@@ -1768,6 +1884,9 @@ window.addEventListener('mouseup', async (e) => {
         onReplay: (step) => {
           const mapped = stateToReplayPose(step.state);
           setOneShot(mapped.pose, mapped.expr, 3000);
+        },
+        onOpenFile: (target) => {
+          void openFileTarget(target);
         },
         onClose: () => {
           setClickThrough(true);
@@ -1823,6 +1942,16 @@ if (isDebug) {
 bubble.addEventListener('click', (e) => {
   e.stopPropagation();
   bubble.classList.toggle('expanded');
+});
+
+bubbleSub.addEventListener('click', (e) => {
+  if (isStreamMode || bubbleSub.dataset.openable !== 'true' || !snap.activeFile?.fullPath) return;
+  e.stopPropagation();
+  void openFileTarget({
+    filePath: snap.activeFile.fullPath,
+    line: snap.activeFile.line,
+    matchLine: snap.activeFile.matchLine,
+  });
 });
 
 // Break nudge buttons inside bubble
@@ -2351,7 +2480,7 @@ function applySnapshot(next: PetSnapshot) {
   }
   if (prevLocked && !next.lockedIn) {
     lastStopAt = Date.now();
-    settleWorkCards(1800);
+    settleWorkCards(5500);
   } else if (!next.lockedIn && (next.state === 'idle' || next.state === 'sleeping')) {
     clearWorkCards(false);
   }
@@ -2417,11 +2546,21 @@ function updateViewport(w: number, h: number) {
   resizeCanvas();
 }
 
-mountWorkStack(workStack);
+async function openFileTarget(target: OpenFileRequest) {
+  if (isStreamMode || !target?.filePath) return;
+  await window.mukaOverlay?.openFile?.(target);
+}
+
+mountWorkStack(workStack, {
+  onOpenFile: (target) => {
+    void openFileTarget(target);
+  },
+});
 window.mukaOverlay?.onBounds((b) => updateViewport(b.width, b.height));
-window.mukaOverlay?.onIgnoreMouseSync?.((ignore) => {
-  ignoringMouse = Boolean(ignore);
-  document.body.classList.toggle('capture-surface', !ignoringMouse);
+window.mukaOverlay?.onIgnoreMouseSync?.((effectiveIgnore) => {
+  // Main reports its effective state; zone-forced input must not overwrite our own preference.
+  document.body.classList.toggle('capture-surface', !effectiveIgnore);
+  if (effectiveIgnore) ignoringMouse = true;
 });
 window.mukaOverlay?.onCursor?.((pt) => {
   if (pendingDrag || isDragging) {

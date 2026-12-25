@@ -152,10 +152,181 @@ export function cardTitle(item) {
   return item.file || '';
 }
 
+function isAbsolutePath(p) {
+  const s = String(p || '').trim();
+  return /^[a-zA-Z]:[\\/]/.test(s) || s.startsWith('\\\\') || s.startsWith('/');
+}
+
+export function resolveFullPath(rawPath, ws) {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return '';
+  if (isAbsolutePath(clean)) return clean;
+  const base = typeof ws === 'string' ? ws.trim() : '';
+  if (!base) return clean;
+  const sep = base.includes('\\') ? '\\' : '/';
+  const left = base.replace(/[\\/]+$/, '');
+  const right = clean.replace(/^[\\/]+/, '').replace(/[\\/]+/g, sep);
+  return `${left}${sep}${right}`;
+}
+
+export function firstDiffOffsets(before, after) {
+  const hunk = lineDiff(before, after);
+  let beforeIdx = 0;
+  let afterIdx = 0;
+  let foundChange = false;
+  let beforeOffset = 0;
+  let afterOffset = 0;
+  let matchLine = '';
+  let fallbackLine = '';
+
+  for (const d of hunk) {
+    if (!foundChange && (d.op === '+' || d.op === '-')) {
+      foundChange = true;
+      beforeOffset = beforeIdx;
+      afterOffset = afterIdx;
+    }
+    if (d.op === '+') {
+      const trimmed = d.text.trim();
+      if (trimmed) {
+        if (!fallbackLine) fallbackLine = trimmed;
+        if (!matchLine && trimmed.length >= 4) matchLine = trimmed;
+      }
+      afterIdx++;
+    } else if (d.op === '-') {
+      beforeIdx++;
+    } else if (d.op === ' ') {
+      beforeIdx++;
+      afterIdx++;
+    }
+  }
+
+  return {
+    beforeOffset,
+    afterOffset,
+    matchLine: (matchLine || fallbackLine).slice(0, 140),
+  };
+}
+
+function positiveInt(val) {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 0;
+}
+
+export function extractEditPairs(args) {
+  if (!args || typeof args !== 'object') return [];
+  if (Array.isArray(args.Edits) && args.Edits.length) {
+    return args.Edits.map((e) => [e?.Target ?? '', e?.Replacement ?? '']);
+  }
+  if (Array.isArray(args.ReplacementChunks) && args.ReplacementChunks.length) {
+    return args.ReplacementChunks.map((e) => [e?.TargetContent ?? '', e?.ReplacementContent ?? '']);
+  }
+  if (args.Target !== undefined || args.Replacement !== undefined) {
+    return [[args.Target ?? '', args.Replacement ?? '']];
+  }
+  if (args.TargetContent !== undefined || args.ReplacementContent !== undefined) {
+    return [[args.TargetContent ?? '', args.ReplacementContent ?? '']];
+  }
+  return [];
+}
+
+function resolveEditLocation(rawPath, args, pairs, hidden) {
+  const explicitLine =
+    positiveInt(args.StartLine) ||
+    positiveInt(args.startLine) ||
+    positiveInt(args.ReplacementChunks?.[0]?.StartLine);
+  const firstPair = pairs[0];
+  if (!firstPair) {
+    return { line: explicitLine || 1, matchLine: '' };
+  }
+  const [before, after] = firstPair;
+  const offsets = firstDiffOffsets(String(before ?? ''), String(after ?? ''));
+  let safeMatch = '';
+  if (!hidden && offsets.matchLine) {
+    const checked = redact(offsets.matchLine, rawPath);
+    if (!checked.hidden && checked.text === offsets.matchLine) {
+      safeMatch = offsets.matchLine;
+    }
+  }
+  return {
+    line: explicitLine || 1,
+    matchLine: safeMatch,
+  };
+}
+
+export function extractFileTarget(ev) {
+  if (!ev || ev.kind !== 'tool_pre') return null;
+  const tool = String(ev.tool || '').toLowerCase();
+  const args = ev.args && typeof ev.args === 'object' ? ev.args : {};
+  const ws = typeof ev.ws === 'string' ? ev.ws : '';
+
+  if (
+    tool.includes('edit_file') ||
+    tool.includes('replace_file') ||
+    tool.includes('multi_replace')
+  ) {
+    const rawPath = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
+    const fullPath = resolveFullPath(rawPath, ws);
+    if (!fullPath) return null;
+    const hidden = redact('', rawPath).hidden;
+    const pairs = extractEditPairs(args);
+    const loc = resolveEditLocation(rawPath, args, pairs, hidden);
+    return {
+      fullPath,
+      file: shortFileName(rawPath),
+      line: loc.line,
+      ...(loc.matchLine ? { matchLine: loc.matchLine } : {}),
+    };
+  }
+
+  if (tool.includes('write_file') || tool.includes('write_to_file')) {
+    const rawPath = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
+    const fullPath = resolveFullPath(rawPath, ws);
+    if (!fullPath) return null;
+    return {
+      fullPath,
+      file: shortFileName(rawPath),
+      line: 1,
+    };
+  }
+
+  if (
+    tool.includes('read_file') ||
+    tool.includes('view_file') ||
+    tool.includes('view_code')
+  ) {
+    const rawPath = args.Path || args.path || args.AbsolutePath || args.File || '';
+    const fullPath = resolveFullPath(rawPath, ws);
+    if (!fullPath) return null;
+    const line = positiveInt(args.StartLine) || positiveInt(args.startLine) || positiveInt(args.start_line) || 1;
+    const endLine = positiveInt(args.EndLine) || positiveInt(args.endLine) || positiveInt(args.end_line) || 0;
+    return {
+      fullPath,
+      file: shortFileName(rawPath),
+      line,
+      ...(endLine >= line ? { endLine } : {}),
+    };
+  }
+
+  if (tool.includes('grep') || tool.includes('analyze')) {
+    const rawPath = args.Path || args.path || args.SearchPath || args.AbsolutePath || '';
+    const fullPath = resolveFullPath(rawPath, ws);
+    if (!fullPath) return null;
+    if (!/\.[a-zA-Z0-9]{1,8}$/.test(fullPath)) return null;
+    return {
+      fullPath,
+      file: shortFileName(rawPath),
+      line: 1,
+    };
+  }
+
+  return null;
+}
+
 export function toWorkItem(ev) {
   if (!ev || ev.kind !== 'tool_pre') return null;
   const tool = String(ev.tool || '').toLowerCase();
   const args = ev.args && typeof ev.args === 'object' ? ev.args : {};
+  const ws = typeof ev.ws === 'string' ? ev.ws : '';
   const id = `${ev.ts}-${tool}-${ev.conv || 'x'}`;
 
   if (
@@ -163,22 +334,14 @@ export function toWorkItem(ev) {
     tool.includes('replace_file') ||
     tool.includes('multi_replace')
   ) {
-    const rawPath = args.Path || args.path || args.TargetFile || '';
+    const rawPath = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
+    const fullPath = resolveFullPath(rawPath, ws);
     const file = shortFileName(rawPath);
     const lang = detectLang(rawPath);
-
-    let pairs = [];
-    if (Array.isArray(args.Edits) && args.Edits.length) {
-      pairs = args.Edits.map((e) => [e?.Target ?? '', e?.Replacement ?? '']);
-    } else if (Array.isArray(args.ReplacementChunks) && args.ReplacementChunks.length) {
-      pairs = args.ReplacementChunks.map((e) => [e?.TargetContent ?? '', e?.ReplacementContent ?? '']);
-    } else if (args.Target !== undefined || args.Replacement !== undefined) {
-      pairs = [[args.Target ?? '', args.Replacement ?? '']];
-    } else if (args.TargetContent !== undefined || args.ReplacementContent !== undefined) {
-      pairs = [[args.TargetContent ?? '', args.ReplacementContent ?? '']];
-    }
+    const pairs = extractEditPairs(args);
 
     const fileCheck = redact('', rawPath);
+    const loc = resolveEditLocation(rawPath, args, pairs, fileCheck.hidden);
     if (fileCheck.hidden) {
       let added = 0;
       let removed = 0;
@@ -194,6 +357,8 @@ export function toWorkItem(ev) {
         conv: ev.conv || '',
         kind: 'edit',
         file,
+        ...(fullPath ? { fullPath } : {}),
+        line: loc.line,
         lang,
         diff: [{ op: ' ', text: fileCheck.text }],
         added,
@@ -224,6 +389,9 @@ export function toWorkItem(ev) {
       conv: ev.conv || '',
       kind: 'edit',
       file,
+      ...(fullPath ? { fullPath } : {}),
+      line: loc.line,
+      ...(loc.matchLine ? { matchLine: loc.matchLine } : {}),
       lang,
       diff,
       added,
@@ -232,7 +400,8 @@ export function toWorkItem(ev) {
   }
 
   if (tool.includes('write_file') || tool.includes('write_to_file')) {
-    const rawPath = args.Path || args.path || args.TargetFile || '';
+    const rawPath = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
+    const fullPath = resolveFullPath(rawPath, ws);
     const file = shortFileName(rawPath);
     const lang = detectLang(rawPath);
     const rawContent = normalizeNewlines(args.Content ?? args.CodeContent ?? '');
@@ -249,6 +418,8 @@ export function toWorkItem(ev) {
       conv: ev.conv || '',
       kind: 'write',
       file,
+      ...(fullPath ? { fullPath } : {}),
+      line: 1,
       lang,
       preview: redacted.text,
       truncated: redacted.hidden ? false : truncated,

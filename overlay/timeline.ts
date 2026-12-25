@@ -1,14 +1,23 @@
 import { cardTitle } from '../server/work-items.mjs';
 import { COPY } from '../ui-shared/copy.mjs';
+import {
+  formatFileLabel,
+  type FileTarget,
+  type OpenFileRequest,
+} from './work-card-helpers.ts';
 
 export interface TimelineStep {
   ts: number;
   state: string;
   tool: string;
   reason: string;
+  fileTarget?: FileTarget;
   work: {
     kind: string;
     file?: string;
+    fullPath?: string;
+    line?: number;
+    matchLine?: string;
     added?: number;
     removed?: number;
     diff?: Array<{ op: string; text: string }>;
@@ -22,6 +31,7 @@ export interface TimelineStep {
 export interface TimelineOptions {
   streamSafe?: boolean;
   onReplay?: (step: TimelineStep) => void;
+  onOpenFile?: (target: OpenFileRequest) => void;
   onClose?: () => void;
 }
 
@@ -83,7 +93,8 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
       return;
     }
 
-    currentSteps.forEach((step, idx) => {
+    const ordered = [...currentSteps].reverse();
+    ordered.forEach((step, idx) => {
       const row = document.createElement('div');
       row.className = 'timeline-step';
       if (idx === expandedIndex) row.classList.add('is-expanded');
@@ -126,6 +137,40 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
       });
 
       row.appendChild(btn);
+
+      const stepTarget: FileTarget | null = !options.streamSafe
+        ? step.fileTarget?.fullPath
+          ? step.fileTarget
+          : step.work?.fullPath
+            ? {
+                fullPath: step.work.fullPath,
+                file: step.work.file || 'file',
+                line: step.work.line || 1,
+                matchLine: step.work.matchLine,
+              }
+            : null
+        : null;
+
+      if (stepTarget && options.onOpenFile) {
+        const openRow = document.createElement('div');
+        openRow.className = 'timeline-open-row';
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'timeline-open-btn';
+        const lbl = formatFileLabel(stepTarget.file, stepTarget.line);
+        openBtn.textContent = `open ${lbl} ↗`;
+        openBtn.title = `open ${stepTarget.fullPath}:${stepTarget.line || 1}`;
+        openBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          options.onOpenFile?.({
+            filePath: stepTarget.fullPath,
+            line: stepTarget.line,
+            matchLine: stepTarget.matchLine,
+          });
+        });
+        openRow.appendChild(openBtn);
+        row.appendChild(openRow);
+      }
 
       if (idx === expandedIndex) {
         const detail = document.createElement('div');
@@ -220,7 +265,7 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
     open(steps, anchor, opts = {}) {
       options = opts;
       currentSteps = Array.isArray(steps) ? steps : [];
-      expandedIndex = currentSteps.length > 0 ? currentSteps.length - 1 : -1;
+      expandedIndex = currentSteps.length > 0 ? 0 : -1;
       openState = true;
       el.hidden = false;
       render();

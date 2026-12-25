@@ -4,7 +4,13 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { cardTitle, collapseDiff } from '../server/work-items.mjs';
-import { formatHeaderMeta, type WorkItem } from '../overlay/work-card-helpers.ts';
+import {
+  formatFileLabel,
+  formatHeaderMeta,
+  type FileTarget,
+  type OpenFileRequest,
+  type WorkItem,
+} from '../overlay/work-card-helpers.ts';
 import { COPY } from '../ui-shared/copy.mjs';
 import {
   SNACK_ICONS,
@@ -20,6 +26,7 @@ interface TurnStep {
   state: string;
   tool: string;
   reason: string;
+  fileTarget?: FileTarget;
   work: WorkItem | null;
   error?: string;
 }
@@ -37,6 +44,20 @@ interface LogEntry {
   event: string;
   tool: string;
   detail: string;
+  fileTarget?: FileTarget;
+}
+
+interface RecentFileEntry {
+  id: string;
+  ts: number;
+  kind: 'edit' | 'write' | 'read' | 'analyze';
+  file: string;
+  fullPath: string;
+  line: number;
+  endLine?: number;
+  matchLine?: string;
+  added?: number;
+  removed?: number;
 }
 
 interface PetSnapshot {
@@ -63,6 +84,7 @@ interface PetSnapshot {
     streak: number;
   };
   work?: WorkItem[];
+  recentFiles?: RecentFileEntry[];
   log: LogEntry[];
 }
 
@@ -179,6 +201,25 @@ function formatTime(ts: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+function bindOpenAction(elTarget: HTMLElement, req: OpenFileRequest) {
+  const trigger = () => {
+    void handleOpenFile(req, elTarget);
+  };
+  elTarget.setAttribute('role', 'button');
+  elTarget.tabIndex = 0;
+  elTarget.addEventListener('click', (e) => {
+    e.stopPropagation();
+    trigger();
+  });
+  elTarget.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      trigger();
+    }
+  });
+}
+
 function renderSnapshot(snap: PetSnapshot | undefined) {
   if (!snap || !snap.state) return;
 
@@ -228,18 +269,19 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   const tCount = snap.stats.tasksCompleted;
   el.statSummary.textContent = `${tCount} ${tCount === 1 ? 'task' : 'tasks'} · ${snap.stats.toolsObserved} tool calls · streak ${snap.stats.streak}`;
 
-  // Activity Log (only repaint DOM when entries change)
-  const sig = snap.log.map((item) => item.id).join('|');
+  // Activity Log (only repaint DOM when entries change, newest at top)
+  const sortedLog = [...snap.log].sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const sig = sortedLog.map((item) => `${item.id}:${item.fileTarget ? 1 : 0}`).join('|');
   if (sig !== lastLogSignature) {
     lastLogSignature = sig;
-    if (!snap.log.length) {
+    if (!sortedLog.length) {
       const empty = document.createElement('div');
       empty.className = 'log-empty';
       empty.textContent = COPY.logEmpty;
       el.activityLog.replaceChildren(empty);
     } else {
       const frag = document.createDocumentFragment();
-      for (const item of snap.log) {
+      for (const item of sortedLog) {
         const row = document.createElement('div');
         row.className = 'log-item';
 
@@ -255,25 +297,48 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
         const detailSpan = document.createElement('span');
         detailSpan.className = 'log-detail';
         detailSpan.textContent = item.detail;
-        detailSpan.title = item.detail;
+        detailSpan.title = item.fileTarget?.fullPath
+          ? `open ${item.fileTarget.fullPath}:${item.fileTarget.line || 1}`
+          : item.detail;
 
         row.append(tsSpan, glyphSpan, detailSpan);
+        if (item.fileTarget?.fullPath) {
+          row.classList.add('is-openable');
+          const cue = document.createElement('span');
+          cue.className = 'open-cue';
+          cue.textContent = '↗';
+          cue.setAttribute('aria-hidden', 'true');
+          row.appendChild(cue);
+          bindOpenAction(row, {
+            filePath: item.fileTarget.fullPath,
+            line: item.fileTarget.line,
+            matchLine: item.fileTarget.matchLine,
+          });
+        }
         frag.appendChild(row);
       }
       el.activityLog.replaceChildren(frag);
     }
   }
 
-  const workItems = Array.isArray(snap.work) ? snap.work : [];
-  const workSig = workItems.map((w) => `${w.id}:${w.exitCode ?? ''}`).join('|');
+  const workItems = Array.isArray(snap.work)
+    ? [...snap.work].sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    : [];
+  const recentFiles = Array.isArray(snap.recentFiles)
+    ? [...snap.recentFiles].sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    : [];
+  const workSig =
+    workItems.map((w) => `${w.id}:${w.exitCode ?? ''}:${w.fullPath ? 1 : 0}`).join('|') +
+    '||' +
+    recentFiles.map((f) => `${f.id}:${f.line}`).join('|');
   if (workSig !== lastWorkSignature) {
     lastWorkSignature = workSig;
-    renderWorkFeed(workItems);
+    renderWorkFeed(workItems, recentFiles);
   }
 }
 
-function renderWorkFeed(items: WorkItem[]) {
-  if (!items.length) {
+function renderWorkFeed(items: WorkItem[], recentFiles: RecentFileEntry[] = []) {
+  if (!items.length && !recentFiles.length) {
     const empty = document.createElement('div');
     empty.className = 'log-empty';
     empty.textContent = COPY.workEmpty;
@@ -281,18 +346,84 @@ function renderWorkFeed(items: WorkItem[]) {
     return;
   }
   const frag = document.createDocumentFragment();
+
+  if (recentFiles.length) {
+    const section = document.createElement('div');
+    section.className = 'recent-files-list';
+    for (const rf of recentFiles) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'recent-file-row';
+      btn.dataset.kind = rf.kind;
+      btn.title = `open ${rf.fullPath}:${rf.line || 1}`;
+
+      const badge = document.createElement('span');
+      badge.className = 'recent-file-kind';
+      badge.textContent = rf.kind === 'write' ? 'new' : rf.kind;
+
+      const name = document.createElement('span');
+      name.className = 'recent-file-name';
+      name.textContent = formatFileLabel(rf.file, rf.line);
+
+      const meta = document.createElement('span');
+      meta.className = 'recent-file-meta';
+      if (rf.kind === 'edit' && (rf.added || rf.removed)) {
+        const a = document.createElement('span');
+        a.className = 'pane-add';
+        a.textContent = `+${rf.added || 0}`;
+        const r = document.createElement('span');
+        r.className = 'pane-del';
+        r.textContent = `−${rf.removed || 0}`;
+        meta.append(a, r);
+      } else if (rf.endLine && rf.endLine > (rf.line || 1)) {
+        const rng = document.createElement('span');
+        rng.className = 'pane-badge';
+        rng.textContent = `L${rf.line || 1}–${rf.endLine}`;
+        meta.appendChild(rng);
+      }
+      const cue = document.createElement('span');
+      cue.className = 'open-cue';
+      cue.textContent = '↗';
+      cue.setAttribute('aria-hidden', 'true');
+      meta.appendChild(cue);
+
+      btn.append(badge, name, meta);
+      btn.addEventListener('click', () => {
+        void handleOpenFile(
+          {
+            filePath: rf.fullPath,
+            line: rf.line,
+            matchLine: rf.matchLine,
+          },
+          btn
+        );
+      });
+      section.appendChild(btn);
+    }
+    frag.appendChild(section);
+  }
+
   for (const item of items) {
     const meta = formatHeaderMeta(item);
     const card = document.createElement('div');
     card.className = 'pane-card';
     card.dataset.kind = item.kind;
+    const canOpen = (item.kind === 'edit' || item.kind === 'write') && Boolean(item.fullPath);
 
     const head = document.createElement('div');
     head.className = 'pane-card-head';
     const fileEl = document.createElement('span');
     fileEl.className = 'pane-card-file';
     fileEl.textContent = meta.label;
-    fileEl.title = meta.label;
+    fileEl.title = canOpen ? `open ${item.fullPath}:${item.line || 1}` : meta.label;
+    head.appendChild(fileEl);
+    if (canOpen) {
+      const cue = document.createElement('span');
+      cue.className = 'open-cue';
+      cue.textContent = '↗';
+      cue.setAttribute('aria-hidden', 'true');
+      head.appendChild(cue);
+    }
     const metaEl = document.createElement('span');
     metaEl.className = 'pane-card-meta';
     if (meta.added) {
@@ -313,7 +444,7 @@ function renderWorkFeed(items: WorkItem[]) {
       b.textContent = meta.badge;
       metaEl.appendChild(b);
     }
-    head.append(fileEl, metaEl);
+    head.appendChild(metaEl);
     card.appendChild(head);
 
     const body = document.createElement('div');
@@ -356,6 +487,15 @@ function renderWorkFeed(items: WorkItem[]) {
       }
     }
     card.appendChild(body);
+    if (canOpen && item.fullPath) {
+      card.classList.add('is-openable');
+      card.title = `open ${item.fullPath}:${item.line || 1}`;
+      bindOpenAction(card, {
+        filePath: item.fullPath,
+        line: item.line,
+        matchLine: item.matchLine,
+      });
+    }
     frag.appendChild(card);
   }
   el.workFeed.replaceChildren(frag);
@@ -400,6 +540,7 @@ async function callTool<T = PetSnapshot>(name: string, args: Record<string, unkn
       app_set_preview: '/api/preview',
       app_get_diary: '/api/diary',
       app_get_turn: '/api/turn',
+      app_open_file: '/api/open-file',
     };
     const url = endpointMap[name];
     if (!url) return undefined;
@@ -422,6 +563,19 @@ async function callTool<T = PetSnapshot>(name: string, args: Record<string, unkn
     }
   }
   return undefined;
+}
+
+async function handleOpenFile(req: OpenFileRequest, sourceEl?: HTMLElement) {
+  if (!req?.filePath || transportMode === 'none') return;
+  const res = await callTool<{ ok?: boolean }>('app_open_file', {
+    filePath: req.filePath,
+    ...(typeof req.line === 'number' && req.line >= 1 ? { line: req.line } : {}),
+    ...(req.matchLine ? { matchLine: req.matchLine } : {}),
+  });
+  if (sourceEl && res?.ok) {
+    sourceEl.classList.add('is-opened');
+    window.setTimeout(() => sourceEl.classList.remove('is-opened'), 650);
+  }
 }
 
 async function handlePet(target: 'nene' | 'muka') {
@@ -487,7 +641,7 @@ function renderTurnSteps(steps: TurnStep[]) {
     return;
   }
   const frag = document.createDocumentFragment();
-  for (const step of steps) {
+  for (const step of [...steps].reverse()) {
     const row = document.createElement('div');
     row.className = 'turn-step-card' + (step.state === 'error' || step.error ? ' is-error' : '');
 
@@ -514,7 +668,37 @@ function renderTurnSteps(steps: TurnStep[]) {
     reason.textContent = step.reason;
     row.appendChild(reason);
 
-    if (step.work) {
+    const fileTarget: FileTarget | null = step.fileTarget?.fullPath
+      ? step.fileTarget
+      : step.work?.fullPath
+        ? {
+            fullPath: step.work.fullPath,
+            file: step.work.file || 'file',
+            line: step.work.line || 1,
+            matchLine: step.work.matchLine,
+          }
+        : null;
+
+    if (fileTarget) {
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'turn-step-open';
+      const lbl = formatFileLabel(fileTarget.file, fileTarget.line);
+      openBtn.textContent = step.work ? `${cardTitle(step.work)} ↗` : `open ${lbl} ↗`;
+      openBtn.title = `open ${fileTarget.fullPath}:${fileTarget.line || 1}`;
+      openBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void handleOpenFile(
+          {
+            filePath: fileTarget.fullPath,
+            line: fileTarget.line,
+            matchLine: fileTarget.matchLine,
+          },
+          openBtn
+        );
+      });
+      row.appendChild(openBtn);
+    } else if (step.work) {
       const workMeta = document.createElement('div');
       workMeta.className = 'turn-step-work';
       workMeta.textContent = cardTitle(step.work);

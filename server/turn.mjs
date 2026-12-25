@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
+import { resolveFileTarget, resolveWorkItem } from './open-file.mjs';
 import { classifyTool } from './reducer.mjs';
 import { redact } from './redact.mjs';
-import { toWorkItem } from './work-items.mjs';
 
 export function turnSteps(events, conv) {
   if (!Array.isArray(events) || events.length === 0) return [];
@@ -54,13 +54,15 @@ export function turnSteps(events, conv) {
 
     if (ev.kind === 'tool_pre') {
       const info = classifyTool(ev.tool || '', ev.args || {});
-      const work = toWorkItem(ev);
+      const work = resolveWorkItem(ev);
+      const fileTarget = resolveFileTarget(ev);
       steps.push({
         ts,
         state: info.state,
         tool: ev.tool || '',
         reason: info.reason || info.detail || 'working on a step.',
         work,
+        ...(fileTarget ? { fileTarget } : {}),
       });
       continue;
     }

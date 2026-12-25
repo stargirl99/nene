@@ -96,6 +96,13 @@ export type PetSnapshot = {
   detail: string;
   reasoning: string;
   tool: string;
+  activeFile?: {
+    fullPath: string;
+    file: string;
+    line: number;
+    endLine?: number;
+    matchLine?: string;
+  } | null;
   reaction: { kind: 'pet' | 'muka' | 'snack'; text: string; ts: number } | null;
   stats: {
     affection: number;

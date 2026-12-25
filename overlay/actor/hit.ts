@@ -24,12 +24,15 @@ export function actorHitBox(frame: ActorFrame, pad = 0): Box {
   return { x: x - hw, y: top, width: hw * 2, height: bottom - top };
 }
 
+export function isPointInBox(pt: Vec, b: Box): boolean {
+  return pt.x >= b.x && pt.x <= b.x + b.width && pt.y >= b.y && pt.y <= b.y + b.height;
+}
+
 /**
  * Fallback silhouette check in CSS window coordinates matching Nene's visible 122x132 body.
  * Keeps grabbing reliable on hair/hoodie edges, between 3D idle-throttle frames, and when Muka overlaps her.
  */
-export function isPointOnNene(pt: Vec, frame: ActorFrame): boolean {
-  const b = actorHitBox(frame, 0);
-  return pt.x >= b.x && pt.x <= b.x + b.width && pt.y >= b.y && pt.y <= b.y + b.height;
+export function isPointOnNene(pt: Vec, frame: ActorFrame, pad = 0): boolean {
+  return isPointInBox(pt, actorHitBox(frame, pad));
 }
 

@@ -22,6 +22,7 @@ import { appendEvent } from '../server/events.mjs';
 import { watchEvents } from '../server/event-watcher.mjs';
 import { diaryStreakDays, pickMemoryLine } from '../server/memory.mjs';
 import { isSpawnToolEvent } from '../server/reducer.mjs';
+import { openFileInEditor, resolveFileTarget, resolveWorkItem } from '../server/open-file.mjs';
 import { deriveSnapshot, loadSnapshot, resolveDataDir } from '../server/state.mjs';
 import { parseTestSummary } from '../server/test-summary.mjs';
 import {
@@ -31,7 +32,6 @@ import {
   findToolOutput,
 } from '../server/transcript.mjs';
 import { readRecentEvents, turnSteps } from '../server/turn.mjs';
-import { toWorkItem } from '../server/work-items.mjs';
 import { dockBounds, pickDisplay } from './display.mjs';
 import { createDockWindow } from './dock-window.mjs';
 import { focusAntigravity } from './focus.mjs';
@@ -99,6 +99,12 @@ let menuOpen = false;
 let isDraggingInMain = false;
 let dragCursorTimer = null;
 let actorBox = null;
+// Click-through is owned here: the renderer states a preference, but while the cursor is inside
+// Nene's grab zone the window always accepts input. Two competing authorities flapped at 50Hz
+// and dropped presses through to Antigravity.
+let rendererWantsIgnore = true;
+let cursorInGrabZone = false;
+const GRAB_ZONE_EXIT_EXTRA = 12;
 let menuGraceUntil = 0;
 let winIgnoreMouse = true;
 let lastTrack = null;
@@ -138,6 +144,16 @@ function logOverlay(msg) {
   } catch {
     // ignore log failures
   }
+}
+
+// Grab-pipeline diagnostics; capped so a hover flap loop can't fill the disk.
+const DIAG_MAX_BYTES = 1024 * 1024;
+let diagBytes = 0;
+function diag(msg) {
+  if (diagBytes > DIAG_MAX_BYTES) return;
+  const line = `diag ${msg}`;
+  diagBytes += line.length + 28;
+  logOverlay(line);
 }
 
 function buildLiveSnapshot() {
@@ -188,7 +204,16 @@ function sanitizeSnapshotForStream(snap) {
     ...snap,
     detail: snap.awaitingApproval ? 'waiting for approval' : snap.state || 'idle',
     reasoning: '',
+    activeFile: null,
+    recentFiles: [],
     work: Array.isArray(snap.work) ? snap.work.map(sanitizeWorkForStream) : [],
+    log: Array.isArray(snap.log)
+      ? snap.log.map((entry) => {
+          if (!entry || typeof entry !== 'object' || !('fileTarget' in entry)) return entry;
+          const { fileTarget: _dropped, ...rest } = entry;
+          return rest;
+        })
+      : [],
   };
 }
 
@@ -433,12 +458,14 @@ function pushState(force = false) {
     awaitingApproval: snap.awaitingApproval,
     detail: snap.detail,
     reasoning: snap.reasoning,
+    activeFile: snap.activeFile ? `${snap.activeFile.fullPath}:${snap.activeFile.line || 1}` : '',
     reaction: snap.reaction?.ts || 0,
     level: snap.stats.level,
     affection: snap.stats.affection,
     energy: snap.stats.energy,
     xp: snap.stats.xp,
     work: (snap.work || []).map((w) => `${w.id}:${w.exitCode ?? ''}`).join('|'),
+    recentFiles: (snap.recentFiles || []).slice(0, 5).map((f) => f.id).join('|'),
     dots: (snap.turnDots || []).length,
     babies: babiesSig,
   });
@@ -572,7 +599,7 @@ function handleEvent(ev) {
         }
       }
     }
-    const item = toWorkItem(ev);
+    const item = resolveWorkItem(ev);
     if (item) {
       if (win && !win.isDestroyed()) win.webContents.send('muka:work', item);
       if (streamWin && !streamWin.isDestroyed()) {
@@ -587,6 +614,21 @@ function handleEvent(ev) {
           transcriptPath: ev.transcript || currentState.transcriptPath || '',
         });
         pendingCommands.set(convKey, queue.slice(-4));
+      }
+    } else {
+      const target = resolveFileTarget(ev);
+      if (target && target.fullPath && win && !win.isDestroyed()) {
+        const readCard = {
+          id: `${ev.ts}-read-${target.file}-${target.line || 1}`,
+          ts: ev.ts || Date.now(),
+          conv: convKey,
+          kind: 'read',
+          file: target.file,
+          fullPath: target.fullPath,
+          line: target.line || 1,
+          ...(target.endLine ? { endLine: target.endLine } : {}),
+        };
+        win.webContents.send('muka:work', readCard);
       }
     }
   } else if (ev.kind === 'tool_post') {
@@ -758,6 +800,7 @@ function finishHideAll() {
 function applyPresence(next) {
   if (next === currentPresence && !pendingTransition) return;
   const prev = currentPresence;
+  if (prev !== next) diag(`presence ${prev}->${next}`);
   currentPresence = next;
   clearPendingTransition();
 
@@ -995,16 +1038,25 @@ function registerHotkeys() {
   }
 }
 
-function setWinIgnoreMouse(ignore, syncRenderer = false) {
+function setWinIgnoreMouse(ignore, syncRenderer = false, reason = '') {
   if (!win || win.isDestroyed()) return;
-  const want = isDraggingInMain ? false : Boolean(ignore);
+  // Main-initiated locks (menu close, calibration end, reset) also reset the renderer's stored
+  // preference so a later zone exit can't leave the window stuck accepting clicks.
+  if (ignore && reason !== 'renderer' && !reason.startsWith('zone')) {
+    rendererWantsIgnore = true;
+  }
+  const want = isDraggingInMain ? false : Boolean(ignore) && !cursorInGrabZone;
+  const changed = want !== winIgnoreMouse;
+  if (changed) {
+    diag(`ignore ${winIgnoreMouse ? 'on' : 'off'}->${want ? 'on' : 'off'} via ${reason || '?'}${isDraggingInMain ? ' (drag-lock)' : ''}${cursorInGrabZone ? ' (zone)' : ''}`);
+  }
   winIgnoreMouse = want;
   if (want) {
     win.setIgnoreMouseEvents(true, { forward: true });
   } else {
     win.setIgnoreMouseEvents(false);
   }
-  if (syncRenderer) {
+  if (syncRenderer || changed) {
     win.webContents.send('muka:ignore-mouse-sync', want);
   }
 }
@@ -1016,18 +1068,28 @@ function stopDragCursorPoll() {
   }
 }
 
-function pointInActorBox(x, y) {
+function pointInActorBox(x, y, extra = 0) {
   if (!actorBox) return false;
   return (
-    x >= actorBox.x &&
-    x <= actorBox.x + actorBox.width &&
-    y >= actorBox.y &&
-    y <= actorBox.y + actorBox.height
+    x >= actorBox.x - extra &&
+    x <= actorBox.x + actorBox.width + extra &&
+    y >= actorBox.y - extra &&
+    y <= actorBox.y + actorBox.height + extra
   );
 }
 
+function setGrabZone(inZone, rx, ry) {
+  if (inZone === cursorInGrabZone) return;
+  cursorInGrabZone = inZone;
+  diag(`zone ${inZone ? 'enter' : 'exit'} at ${rx},${ry} rendererWants=${rendererWantsIgnore ? 'ignore' : 'input'}`);
+  setWinIgnoreMouse(rendererWantsIgnore, true, inZone ? 'zone-enter' : 'zone-exit');
+}
+
 function sendStageCursor(force = false) {
-  if (currentPresence !== 'stage' || !win || win.isDestroyed() || !win.isVisible()) return;
+  if (currentPresence !== 'stage' || !win || win.isDestroyed() || !win.isVisible()) {
+    cursorInGrabZone = false;
+    return;
+  }
   if (isCalibrating || menuOpen) return;
   try {
     const pt = screen.getCursorScreenPoint();
@@ -1035,10 +1097,10 @@ function sendStageCursor(force = false) {
     const rx = Math.round(pt.x - b.x);
     const ry = Math.round(pt.y - b.y);
     const inside = rx >= 0 && ry >= 0 && rx <= b.width && ry <= b.height;
-    // Unlock click-through synchronously before IPC round-trip so fast hover-to-click grabs never miss.
-    if (inside && winIgnoreMouse && pointInActorBox(rx, ry)) {
-      setWinIgnoreMouse(false, true);
-    }
+    // Hysteresis: enter at the padded box, leave only past an extra margin so edge jitter can't flap.
+    const inZone =
+      inside && (cursorInGrabZone ? pointInActorBox(rx, ry, GRAB_ZONE_EXIT_EXTRA) : pointInActorBox(rx, ry));
+    setGrabZone(inZone, rx, ry);
     const key = inside ? `${rx},${ry}` : 'out';
     if (!force && key === lastPolledCursorKey) return;
     lastPolledCursorKey = key;
@@ -1052,6 +1114,7 @@ function resetCalibrationState() {
   isCalibrating = false;
   menuOpen = false;
   isDraggingInMain = false;
+  rendererWantsIgnore = true;
   stopDragCursorPoll();
   if (win && !win.isDestroyed()) {
     try {
@@ -1203,8 +1266,19 @@ function createWindow() {
     }
   });
 
-  win.webContents.on('render-process-gone', () => {
+  win.webContents.on('render-process-gone', (_e, details) => {
+    diag(`render-process-gone reason=${details?.reason || '?'} exit=${details?.exitCode ?? '?'}`);
     resetCalibrationState();
+  });
+  // Electron 45 passes a single event object; older builds passed positional args.
+  win.webContents.on('console-message', (...args) => {
+    const ev = args[0] || {};
+    const level = typeof ev.level === 'string' ? ev.level : args[1];
+    const isProblem = level === 'error' || level === 'warning' || (typeof level === 'number' && level >= 2);
+    if (!isProblem) return;
+    const message = ev.message ?? args[2];
+    const line = ev.lineNumber ?? args[3] ?? '';
+    diag(`console ${level}: ${String(message).slice(0, 400)} (line ${line})`);
   });
   win.on('closed', () => {
     isCalibrating = false;
@@ -1302,7 +1376,7 @@ ipcMain.on('muka:set-dragging', (e, dragging) => {
   if (next === isDraggingInMain) return;
   isDraggingInMain = next;
   if (next) {
-    setWinIgnoreMouse(false, false);
+    setWinIgnoreMouse(false, false, 'drag-start');
     stopDragCursorPoll();
     dragCursorTimer = setInterval(() => sendStageCursor(false), 16);
     dragCursorTimer.unref();
@@ -1314,7 +1388,13 @@ ipcMain.on('muka:set-dragging', (e, dragging) => {
 ipcMain.on('muka:ignore-mouse', (e, ignore) => {
   if (!win || win.isDestroyed()) return;
   if (e.sender !== win.webContents) return;
-  setWinIgnoreMouse(Boolean(ignore), false);
+  rendererWantsIgnore = Boolean(ignore);
+  setWinIgnoreMouse(rendererWantsIgnore, false, 'renderer');
+});
+
+ipcMain.on('muka:diag', (e, msg) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  diag(`r ${String(msg || '').slice(0, 320)} | main ignore=${winIgnoreMouse ? 'on' : 'off'} presence=${currentPresence}`);
 });
 
 ipcMain.on('muka:exit-done', () => {
@@ -1434,8 +1514,22 @@ ipcMain.on('muka:quit', () => {
   quitOverlay();
 });
 
-ipcMain.handle('muka:get-turn', () => {
-  return turnSteps(readRecentEvents(dataDir), currentState.activeConv);
+ipcMain.handle('muka:get-turn', (e) => {
+  const steps = turnSteps(readRecentEvents(dataDir), currentState.activeConv);
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return steps.map((step) => {
+      const { fileTarget: _ft, ...rest } = step;
+      return { ...rest, work: step.work ? sanitizeWorkForStream(step.work) : null };
+    });
+  }
+  return steps;
+});
+
+ipcMain.handle('muka:open-file', (e, target) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return { ok: false, error: 'disabled in stream mode' };
+  }
+  return openFileInEditor(target);
 });
 
 ipcMain.handle('muka:prefs-get', () => prefs);

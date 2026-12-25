@@ -539,6 +539,10 @@ select:focus-visible {
   gap: 4px;
 }
 
+.feed-pane > * {
+  flex-shrink: 0;
+}
+
 .feed-pane[hidden] {
   display: none;
 }
@@ -559,12 +563,40 @@ select:focus-visible {
 
 .log-item {
   display: grid;
-  grid-template-columns: 58px 14px 1fr;
+  grid-template-columns: 58px 14px 1fr auto;
   align-items: baseline;
   gap: 8px;
   min-height: 28px;
-  padding: 4px 0;
+  flex-shrink: 0;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: var(--r-1);
   font-size: 12.5px;
+  transition: background-color 140ms var(--ease);
+}
+
+.log-item.is-openable {
+  cursor: pointer;
+}
+
+.log-item.is-openable:hover {
+  background: var(--paper-raised);
+}
+
+.log-item.is-openable:hover .open-cue {
+  color: var(--amber);
+}
+
+.log-item.is-opened {
+  background: color-mix(in srgb, var(--sage) 14%, var(--paper-raised));
+}
+
+.open-cue {
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: color 140ms var(--ease);
 }
 
 .log-ts {
@@ -595,13 +627,102 @@ select:focus-visible {
   white-space: nowrap;
 }
 
+/* Recent clickable files list inside changes tab */
+.recent-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+
+.recent-file-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  flex-shrink: 0;
+  padding: 5px 8px 5px 10px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--paper-raised);
+  box-shadow: inset 3px 0 0 var(--slate);
+  text-align: left;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+
+.recent-file-row[data-kind="edit"] { box-shadow: inset 3px 0 0 var(--terra); }
+.recent-file-row[data-kind="write"] { box-shadow: inset 3px 0 0 var(--sage); }
+.recent-file-row[data-kind="read"] { box-shadow: inset 3px 0 0 var(--slate); }
+.recent-file-row[data-kind="analyze"] { box-shadow: inset 3px 0 0 var(--amber); }
+
+.recent-file-row:hover {
+  border-color: var(--amber);
+  background: var(--desk);
+}
+
+.recent-file-row:hover .open-cue {
+  color: var(--amber);
+}
+
+.recent-file-row.is-opened {
+  border-color: var(--sage);
+}
+
+.recent-file-kind {
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  min-width: 34px;
+}
+
+.recent-file-name {
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.recent-file-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Changes cards inside side pane */
 .pane-card {
   border-radius: var(--r-2);
   background: var(--paper-raised);
+  border: 1px solid transparent;
   box-shadow: inset 3px 0 0 var(--amber);
   overflow: hidden;
+  flex-shrink: 0;
   margin-bottom: 6px;
+  transition: border-color 140ms var(--ease);
+}
+
+.pane-card.is-openable {
+  cursor: pointer;
+}
+
+.pane-card.is-openable:hover {
+  border-color: var(--amber);
+}
+
+.pane-card.is-openable:hover .open-cue {
+  color: var(--amber);
+}
+
+.pane-card.is-opened {
+  border-color: var(--sage);
 }
 
 .pane-card[data-kind="edit"] { box-shadow: inset 3px 0 0 var(--terra); }
@@ -612,7 +733,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 6px 10px 4px 12px;
   border-bottom: 1px solid var(--line);
 }
@@ -624,6 +745,10 @@ select:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pane-card-head .open-cue {
+  margin-right: auto;
 }
 
 .pane-card-meta {
@@ -672,6 +797,7 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  flex-shrink: 0;
   margin-bottom: 4px;
 }
 
@@ -713,6 +839,32 @@ select:focus-visible {
   font-family: var(--font-code);
   font-size: 10.5px;
   color: var(--amber);
+}
+
+.turn-step-open {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--desk);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  color: var(--amber);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.turn-step-open:hover {
+  border-color: var(--amber);
+  color: var(--ink);
+}
+
+.turn-step-open.is-opened {
+  border-color: var(--sage);
+  color: var(--sage);
 }
 
 .turn-step-error {

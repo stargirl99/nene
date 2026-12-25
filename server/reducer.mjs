@@ -1,9 +1,10 @@
 import { getItem } from '../overlay/wardrobe.mjs';
+import { resolveFileTarget, resolveWorkItem } from './open-file.mjs';
 import { redact } from './redact.mjs';
-import { toWorkItem } from './work-items.mjs';
 
 export const MAX_LOG_ENTRIES = 28;
 export const MAX_WORK_PER_CONV = 5;
+export const MAX_RECENT_FILES = 20;
 export const MAX_WORK_CONVS = 12;
 export const MAX_TRACKED_CONVS = 32;
 export const CONV_IDLE_SWITCH_MS = 20 * 1000;
@@ -344,6 +345,15 @@ export function classifyTool(toolName = '', args = {}) {
 
 function pushLog(next, entry) {
   next.log = [entry, ...(next.log || [])].slice(0, MAX_LOG_ENTRIES);
+}
+
+function pushRecentFile(next, entry) {
+  if (!entry || !entry.fullPath) return;
+  const prev = Array.isArray(next.recentFiles) ? next.recentFiles : [];
+  const filtered = prev.filter(
+    (item) => !(item && item.fullPath === entry.fullPath && item.kind === entry.kind)
+  );
+  next.recentFiles = [entry, ...filtered].slice(0, MAX_RECENT_FILES);
 }
 
 function reduceCare(next, ev) {
@@ -704,6 +714,8 @@ export function reduce(state, ev) {
   let nextDetail = next.liveDetail;
   let nextReasoning = next.liveReasoning || '';
   let nextTool = '';
+  let nextFile = next.liveFile || null;
+  let logFileTarget = null;
   let shouldLog = false;
   let logEvent = ev.kind;
 
@@ -711,6 +723,7 @@ export function reduce(state, ev) {
     nextState = 'idle';
     nextDetail = 'new conversation started — kettle is warm';
     nextReasoning = '';
+    nextFile = null;
     if (ownsLive) {
       next.turnDots = [];
       next.turnStartedAt = 0;
@@ -731,6 +744,7 @@ export function reduce(state, ev) {
       }
     }
     if (inv === 0) {
+      nextFile = null;
       nextDetail = 'locking in on your prompt...';
       const safePrompt = ev.prompt ? redact(ev.prompt).text.slice(0, 120) : '';
       nextReasoning = safePrompt
@@ -761,7 +775,32 @@ export function reduce(state, ev) {
         next.pendingRunCmdAt = ts;
       }
     }
-    const workItem = toWorkItem(ev);
+    const workItem = resolveWorkItem(ev);
+    const fileTarget = resolveFileTarget(ev);
+    if (fileTarget) {
+      nextFile = fileTarget;
+      logFileTarget = fileTarget;
+      if (ownsLive) {
+        const kind =
+          workItem?.kind === 'edit' || workItem?.kind === 'write'
+            ? workItem.kind
+            : nextState === 'analyzing'
+              ? 'analyze'
+              : 'read';
+        pushRecentFile(next, {
+          id: `${ts}-${kind}-${fileTarget.file}`,
+          ts,
+          kind,
+          file: fileTarget.file,
+          fullPath: fileTarget.fullPath,
+          line: fileTarget.line || 1,
+          ...(fileTarget.endLine ? { endLine: fileTarget.endLine } : {}),
+          ...(fileTarget.matchLine ? { matchLine: fileTarget.matchLine } : {}),
+          ...(typeof workItem?.added === 'number' ? { added: workItem.added } : {}),
+          ...(typeof workItem?.removed === 'number' ? { removed: workItem.removed } : {}),
+        });
+      }
+    }
     if (workItem) {
       const key = conv || '';
       const list = Array.isArray(next.work[key]) ? next.work[key] : [];
@@ -846,6 +885,7 @@ export function reduce(state, ev) {
     next.liveDetail = nextDetail;
     next.liveReasoning = nextReasoning;
     next.liveTool = nextTool;
+    next.liveFile = nextFile;
     next.liveUpdatedAt = ts;
 
     if (shouldLog) {
@@ -856,6 +896,7 @@ export function reduce(state, ev) {
         event: logEvent,
         tool: nextTool,
         detail: nextDetail,
+        ...(logFileTarget ? { fileTarget: logFileTarget } : {}),
       });
     }
   }

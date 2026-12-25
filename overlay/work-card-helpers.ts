@@ -3,12 +3,30 @@ export interface DiffLine {
   text: string;
 }
 
+export interface FileTarget {
+  fullPath: string;
+  file: string;
+  line: number;
+  endLine?: number;
+  matchLine?: string;
+}
+
+export interface OpenFileRequest {
+  filePath: string;
+  line?: number;
+  matchLine?: string;
+}
+
 export interface WorkItem {
   id: string;
   ts: number;
   conv: string;
-  kind: 'edit' | 'write' | 'command';
+  kind: 'edit' | 'write' | 'read' | 'command';
   file?: string;
+  fullPath?: string;
+  line?: number;
+  endLine?: number;
+  matchLine?: string;
   lang?: string;
   diff?: DiffLine[];
   added?: number;
@@ -21,6 +39,14 @@ export interface WorkItem {
   output?: string;
 }
 
+export function formatFileLabel(file?: string, line?: number): string {
+  const base = file || 'file';
+  if (typeof line === 'number' && Number.isFinite(line) && line > 1) {
+    return `${base}:${Math.floor(line)}`;
+  }
+  return base;
+}
+
 export interface HeaderMeta {
   label: string;
   added: string;
@@ -31,7 +57,7 @@ export interface HeaderMeta {
 export function formatHeaderMeta(item: WorkItem): HeaderMeta {
   if (item.kind === 'edit') {
     return {
-      label: item.file || 'file',
+      label: formatFileLabel(item.file, item.line),
       added: `+${item.added || 0}`,
       removed: `−${item.removed || 0}`,
       badge: item.hidden ? 'hidden' : '',
@@ -43,10 +69,22 @@ export function formatHeaderMeta(item: WorkItem): HeaderMeta {
       ? 'hidden'
       : `new · ${count} ${count === 1 ? 'line' : 'lines'}${item.truncated ? ' · truncated' : ''}`;
     return {
-      label: item.file || 'file',
+      label: formatFileLabel(item.file, item.line),
       added: '',
       removed: '',
       badge: base,
+    };
+  }
+  if (item.kind === 'read') {
+    const badge =
+      typeof item.endLine === 'number' && item.endLine > (item.line || 1)
+        ? `read L${item.line || 1}–${item.endLine}`
+        : 'read';
+    return {
+      label: formatFileLabel(item.file, item.line),
+      added: '',
+      removed: '',
+      badge,
     };
   }
   const firstLine = (item.command || '').replace(/\r\n/g, '\n').split('\n')[0].trim();

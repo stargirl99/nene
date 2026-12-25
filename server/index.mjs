@@ -6,6 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { getDiaryEntry } from './diary.mjs';
 import { appendEvent } from './events.mjs';
+import { openFileInEditor } from './open-file.mjs';
 import { ensureOverlay } from '../overlay/launcher.mjs';
 import {
   deriveSnapshot,
@@ -301,6 +302,31 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: `${steps.length} steps` }],
       structuredContent: { conv: state.activeConv || '', steps },
+    };
+  }
+);
+
+server.registerTool(
+  'app_open_file',
+  {
+    title: 'Open file in editor',
+    description: 'App-only handler to open a workspace file at a specific line in Antigravity IDE.',
+    inputSchema: {
+      filePath: z.string(),
+      line: z.number().int().positive().optional(),
+      matchLine: z.string().optional(),
+    },
+    _meta: APP_ONLY,
+  },
+  async (args) => {
+    const result = openFileInEditor({
+      filePath: args?.filePath,
+      line: args?.line,
+      matchLine: args?.matchLine,
+    });
+    return {
+      content: [{ type: 'text', text: result.ok ? `opened ${result.filePath}:${result.line}` : result.error || 'failed' }],
+      structuredContent: result,
     };
   }
 );
