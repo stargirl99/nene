@@ -20,20 +20,27 @@ const SAFE_STAT_KEYS = [
 ];
 
 const SAFE_PREF_KEYS = [
-  'renderer',
-  'streamMode',
-  'streamWindow',
-  'streamBg',
   'focusMode',
   'dockEnabled',
+  'voice',
+  'foley',
+  'volume',
+  'renderer',
+  'roam',
+  'bubble',
   'onlyInAntigravity',
-  'showBubble',
-  'roamEnabled',
-  'soundEnabled',
-  'voiceEnabled',
-  'theme',
+  'streamWindow',
+  'streamBg',
   'outfit',
-  'scale',
+  'breakNudges',
+  'autostart',
+  'sprintEndsAt',
+  'ambient',
+  'seasonal',
+  'narration',
+  'paperTheme',
+  'sprintPreset',
+  'sprintPhase',
 ];
 
 function sanitizeStatsForStream(stats) {
@@ -59,12 +66,15 @@ function sanitizePrefsForStream(prefs) {
     if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
       out[k] = v;
     } else if (k === 'outfit' && v && typeof v === 'object') {
-      out.outfit = {
+      const outfit = {
         head: typeof v.head === 'string' ? v.head : null,
         neck: typeof v.neck === 'string' ? v.neck : null,
         muka: typeof v.muka === 'string' ? v.muka : null,
         hoodie: typeof v.hoodie === 'string' ? v.hoodie : null,
       };
+      if ('desk' in v) outfit.desk = typeof v.desk === 'string' ? v.desk : null;
+      if ('mukaSkin' in v) outfit.mukaSkin = typeof v.mukaSkin === 'string' ? v.mukaSkin : null;
+      out.outfit = outfit;
     }
   }
   return out;

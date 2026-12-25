@@ -257,3 +257,36 @@ test('sanitizeWorkUpdateForStream and sanitizeCommandForStream strip output and 
   assert.equal(sanitizeWorkForStream(null), null);
   assert.equal(sanitizeReactionForStream(null), null);
 });
+
+test('sanitizeSnapshotForStream preserves real overlay/prefs.mjs keys and strips unknown pref fields', () => {
+  const sanitized = sanitizeSnapshotForStream({
+    state: 'idle',
+    prefs: {
+      focusMode: false,
+      dockEnabled: true,
+      voice: true,
+      foley: false,
+      volume: 0.4,
+      renderer: '3d',
+      roam: true,
+      bubble: true,
+      breakNudges: true,
+      autostart: false,
+      sprintEndsAt: 1700001000000,
+      outfit: { head: 'beanie', neck: null, muka: null, hoodie: 'hoodie-sage' },
+      layout: { chatInput: { x: 0.5, y: 0.9, w: 0.4, h: 0.1 } },
+      secretNote: 'do-not-leak',
+    },
+  });
+  assert.equal(sanitized.prefs.bubble, true);
+  assert.equal(sanitized.prefs.roam, true);
+  assert.equal(sanitized.prefs.voice, true);
+  assert.equal(sanitized.prefs.foley, false);
+  assert.equal(sanitized.prefs.volume, 0.4);
+  assert.equal(sanitized.prefs.breakNudges, true);
+  assert.equal(sanitized.prefs.autostart, false);
+  assert.equal(sanitized.prefs.sprintEndsAt, 1700001000000);
+  assert.equal(sanitized.prefs.outfit.head, 'beanie');
+  assert.equal('layout' in sanitized.prefs, false);
+  assert.equal('secretNote' in sanitized.prefs, false);
+});

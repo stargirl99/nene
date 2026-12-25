@@ -482,7 +482,7 @@ function pushState(force = false, prebuiltSnap = null) {
 
   if (!force && !anyVisible) {
     const lv = currentState.stats?.level || 1;
-    const maybeApproval = Boolean(uiaApproval || currentState.pendingRunCmdAt > 0);
+    const maybeApproval = Boolean(uiaApproval || currentState.pendingRunCmdAt > 0 || approvalNotified);
     if (lv === lastKnownLevel && !maybeApproval) return;
     const bgSnap = prebuiltSnap || buildLiveSnapshot();
     checkApprovalToast(bgSnap);
@@ -1142,7 +1142,15 @@ function stopDragCursorPoll() {
 function clearDragState() {
   isDraggingInMain = false;
   cursorInGrabZone = false;
+  rendererWantsIgnore = true;
   stopDragCursorPoll();
+  if (win && !win.isDestroyed()) {
+    try {
+      setWinIgnoreMouse(true, true, 'clear-drag');
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function pointInActorBox(x, y, extra = 0) {
@@ -1189,16 +1197,14 @@ function sendStageCursor(force = false) {
 function resetCalibrationState() {
   isCalibrating = false;
   menuOpen = false;
-  rendererWantsIgnore = true;
-  clearDragState();
   if (win && !win.isDestroyed()) {
     try {
       win.setFocusable(false);
-      setWinIgnoreMouse(true, true);
     } catch {
       // ignore
     }
   }
+  clearDragState();
 }
 
 function writePidFile() {
