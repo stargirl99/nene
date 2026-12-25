@@ -7,7 +7,7 @@ import {
 import { FLEE_HOVER_MS } from './actor/behaviors.ts';
 import { createBrain } from './actor/brain.ts';
 import { applySnackBuff, EMPTY_BUFFS, zoomActive, type BuffState } from './actor/buffs.ts';
-import { daypartOf, type Daypart } from './actor/daypart.ts';
+import { daypartOf, seasonOf, type Daypart } from './actor/daypart.ts';
 import { flingVelocity, type DragSample } from './actor/fling.ts';
 import { actorHitBox, isPointInBox, isPointOnNene } from './actor/hit.ts';
 import { INTRO_PEEK_LINES } from './actor/intro.ts';
@@ -18,7 +18,16 @@ import {
   resolveEffectiveLayout,
   type NamedRects,
 } from './actor/layout.ts';
-import { greetingFor, SPRINT_LINES } from './actor/lines.ts';
+import {
+  BREAK_LINES,
+  greetingFor,
+  narrateDetail,
+  seasonalLineFor,
+  SPRINT_LINES,
+  sprintStartLine,
+  type NarrationMode,
+} from './actor/lines.ts';
+import { createAmbient, isAmbientMode, shouldPlayAmbient, type AmbientHandle, type AmbientMode } from './ambient.ts';
 import { mulberry32 } from './actor/rng.ts';
 import { createShakeDetector } from './actor/shake.ts';
 import { windowSurfaces } from './actor/surfaces.ts';
@@ -55,6 +64,8 @@ import {
   buildMenuModel,
   MENU_TABS,
   nextFocusIndex,
+  paperThemeForItem,
+  type ClosetCategory,
   type MenuItem,
   type MenuTab,
 } from './menu-model.ts';
@@ -62,7 +73,16 @@ import { mountRecapPill, type Recap } from './recap-pill.ts';
 import { SvgRenderer } from './render/svg-renderer.ts';
 import { ThreeRenderer } from './render/three-renderer.ts';
 import type { Renderer, RendererOutfit } from './render/types.ts';
-import { formatSprintLeft, SPRINT_MS, sprintStatus } from './sprint.ts';
+import {
+  formatSprintChipLabel,
+  normalizeSprintPhase,
+  normalizeSprintPreset,
+  sprintPhaseStatus,
+  startBreakSprint,
+  startFocusSprint,
+  type SprintPhase,
+  type SprintPreset,
+} from './sprint.ts';
 import { mountSprintChip } from './sprint-chip.ts';
 import { createTimelinePanel, type TimelineStep } from './timeline.ts';
 import { createVoice, type VoiceHandle } from './voice.ts';
@@ -79,6 +99,7 @@ import {
 } from './work-card.ts';
 import {
   formatFileLabel,
+  type ErrorLocation,
   type OpenFileRequest,
   type WorkItem,
 } from './work-card-helpers.ts';
@@ -88,8 +109,12 @@ interface OverlayPrefs {
   dockEnabled: boolean;
   voice?: boolean;
   foley?: boolean;
+  ambient?: AmbientMode;
   volume?: number;
   breakNudges?: boolean;
+  seasonal?: boolean;
+  narration?: NarrationMode;
+  paperTheme?: string;
   streamWindow?: boolean;
   streamBg?: 'transparent' | 'chroma' | 'dark';
   autostart?: boolean;
@@ -98,6 +123,8 @@ interface OverlayPrefs {
   layout?: CalibratedLayout | null;
   lastMemoryDate?: string;
   sprintEndsAt?: number;
+  sprintPreset?: SprintPreset;
+  sprintPhase?: SprintPhase;
   roam: boolean;
   bubble: boolean;
   onlyInAntigravity: boolean;
@@ -140,7 +167,17 @@ interface OverlayApi {
   quit: () => void;
   onState: (cb: (snap: PetSnapshot) => void) => () => void;
   onWork: (cb: (item: WorkItem) => void) => () => void;
-  onWorkUpdate: (cb: (upd: { id: string; item?: WorkItem; exitCode: number; output: string }) => void) => () => void;
+  onWorkUpdate: (
+    cb: (upd: {
+      id: string;
+      item?: WorkItem;
+      exitCode: number;
+      output: string;
+      errorLocation?: ErrorLocation | null;
+      errorLoc?: ErrorLocation | null;
+      errorDigest?: string | null;
+    }) => void
+  ) => () => void;
   onBounds: (cb: (b: { width: number; height: number }) => void) => () => void;
   onVisibility: (cb: (visible: boolean) => void) => () => void;
   onPrefsChanged: (cb: (prefs: OverlayPrefs) => void) => () => void;
@@ -176,10 +213,37 @@ interface Particle {
   maxLife: number;
   size: number;
   color: string;
-  kind: 'steam' | 'glyph' | 'heart' | 'spark' | 'zzz' | 'sweat' | 'confetti' | 'ring' | 'plane' | 'leaf';
+  kind:
+    | 'steam'
+    | 'glyph'
+    | 'heart'
+    | 'spark'
+    | 'zzz'
+    | 'sweat'
+    | 'confetti'
+    | 'ring'
+    | 'plane'
+    | 'leaf'
+    | 'petal'
+    | 'firefly'
+    | 'maple'
+    | 'snow';
   text?: string;
   rot?: number;
   vrot?: number;
+}
+
+interface ActiveToy {
+  kind: 'yarn' | 'plane';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  vrot: number;
+  bats: number;
+  rewarded: boolean;
+  expiresAt: number;
 }
 
 const FIXED_DT = 1 / 120;
@@ -208,7 +272,15 @@ if (isStreamMode) {
 const timeline = createTimelinePanel(document.body);
 const recapPillEl = document.getElementById('recap-pill') as HTMLElement | null;
 const recapPill = mountRecapPill(recapPillEl ?? document.body);
-const sprintChip = mountSprintChip(document.body);
+const sprintChip = mountSprintChip(document.body, {
+  onClick: () => {
+    if (!sprintActive && Date.now() < sprintBreakOfferUntil) {
+      void startBreak();
+    } else if (sprintActive && sprintPhase === 'break') {
+      void endSprint();
+    }
+  },
+});
 
 const isDebug = Boolean(window.mukaOverlay?.isDebug);
 let boundsW = Math.max(300, window.innerWidth || 1280);
@@ -265,12 +337,17 @@ let focusMode = false;
 let dockEnabled = true;
 let voiceEnabled = true;
 let foleyEnabled = true;
+let ambientMode: AmbientMode = 'off';
 let voiceVolume = 0.25;
 let breakNudgesEnabled = true;
+let seasonalEnabled = true;
+let narrationMode: NarrationMode = 'dev';
+let paperTheme = 'default';
 let streamWindowEnabled = false;
 let streamBg: 'transparent' | 'chroma' | 'dark' = 'transparent';
 let autostartEnabled = true;
 let activeMenuTab: MenuTab = 'care';
+let activeClosetCat: ClosetCategory = 'nene';
 let menuFocusIdx = 0;
 let blanketActive = false;
 let lastBreakNudgeAt = 0;
@@ -279,8 +356,12 @@ let breakNudgeActive = false;
 let lastWellbeingCheckAt = 0;
 let activeEventTimes: number[] = [];
 
+const reducedMotion =
+  typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 let voice: VoiceHandle | null = null;
 let foley: FoleyHandle | null = null;
+let ambient: AmbientHandle | null = null;
 let audioCtx: AudioContext | null = null;
 const lastFoleyAt: Record<FoleyKind, number> = {
   thump: -Infinity,
@@ -331,12 +412,30 @@ let fxGates: FxGates = {
   lastBubbleAt: -Infinity,
 };
 let sprintEndsAt = 0;
+let sprintPreset: SprintPreset = 25;
+let sprintPhase: SprintPhase = 'focus';
 let sprintActive = false;
 let wasSprintActive = false;
 let sprintChipText: string | null = null;
 let sprintBannerUntil = 0;
+let sprintBreakOfferUntil = 0;
+let activeToy: ActiveToy | null = null;
+let lastSeasonalSpawnAt = 0;
 
 const babyActors = new Map<string, BabyActor>();
+
+function isFocusSprintActive(): boolean {
+  return sprintActive && sprintPhase === 'focus';
+}
+
+function applyPaperTheme(theme?: string) {
+  paperTheme = typeof theme === 'string' && theme.trim() ? theme.trim() : 'default';
+  if (paperTheme === 'default') {
+    delete document.documentElement.dataset.paper;
+  } else {
+    document.documentElement.dataset.paper = paperTheme;
+  }
+}
 
 function getDaypart(wallNow: number): Daypart {
   if (wallNow - lastDaypartAt >= 1000) {
@@ -352,9 +451,11 @@ function effectiveOutfit(): RendererOutfit {
     neck: currentOutfit?.neck ?? null,
     muka: currentOutfit?.muka ?? null,
     hoodie: currentOutfit?.hoodie ?? null,
+    desk: currentOutfit?.desk ?? null,
+    mukaSkin: currentOutfit?.mukaSkin ?? null,
     coat: Boolean(currentOutfit?.coat || currentOutfit?.neck === 'winter-coat'),
     blanket: blanketActive,
-    headphones: sprintActive,
+    headphones: isFocusSprintActive(),
   };
 }
 
@@ -367,7 +468,7 @@ function applyStreamBackground() {
 }
 
 function ensureAudioContext(): AudioContext | null {
-  if (isStreamMode || focusMode || sprintActive) return null;
+  if (isStreamMode || focusMode || isFocusSprintActive()) return null;
   try {
     if (!audioCtx) {
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -381,6 +482,29 @@ function ensureAudioContext(): AudioContext | null {
   } catch {
     return null;
   }
+}
+
+function syncAmbientAudio() {
+  const gate = {
+    mode: ambientMode,
+    focusMode,
+    streamMode: isStreamMode,
+    sprintActive,
+    sprintPhase,
+    muted: !isOverlayVisible || exiting,
+    volume: voiceVolume,
+  };
+  if (!shouldPlayAmbient(gate)) {
+    ambient?.sync(gate);
+    return;
+  }
+  const ctx = ensureAudioContext();
+  if (!ctx) {
+    ambient?.sync(gate);
+    return;
+  }
+  if (!ambient) ambient = createAmbient(ctx);
+  ambient.sync(gate);
 }
 
 function ensureVoice(): VoiceHandle | null {
@@ -407,7 +531,7 @@ function playFoley(kind: FoleyKind, strength = 1, now = performance.now()) {
       enabled: foleyEnabled,
       focusMode,
       streamMode: isStreamMode,
-      sprintActive,
+      sprintActive: isFocusSprintActive(),
       volume: voiceVolume,
       lastAt: lastFoleyAt[kind],
       now,
@@ -425,7 +549,7 @@ function playFoley(kind: FoleyKind, strength = 1, now = performance.now()) {
 
 function maybeSpeak(text: string, who: 'nene' | 'muka' = 'nene', isReasoning = false) {
   const clean = String(text || '').trim();
-  if (!clean || focusMode || sprintActive || !voiceEnabled || isStreamMode) return;
+  if (!clean || focusMode || isFocusSprintActive() || !voiceEnabled || isStreamMode) return;
   const now = performance.now();
   if (isReasoning) {
     if (clean === lastSpokenReason) return;
@@ -445,7 +569,7 @@ function makeFxCtx(now: number): FxCtx {
   return {
     now,
     focusMode,
-    sprintActive,
+    sprintActive: isFocusSprintActive(),
     streamMode: isStreamMode,
     bubblesOn: showBubble,
     gates: fxGates,
@@ -489,76 +613,195 @@ function executeFx(result: { plan: FxPlan; gates: FxGates }, now = performance.n
 }
 
 function checkSprintStatus(wallNow: number) {
-  if (sprintEndsAt <= 0 && !wasSprintActive) return;
+  if (sprintEndsAt <= 0 && !wasSprintActive) {
+    if (sprintBreakOfferUntil > 0 && wallNow >= sprintBreakOfferUntil) {
+      sprintBreakOfferUntil = 0;
+      sprintChipText = null;
+      sprintChip.update(null, lastFrameData.pos);
+    }
+    return;
+  }
   const prevActive = sprintActive;
-  const st = sprintStatus(sprintEndsAt, wallNow, wasSprintActive);
+  const st = sprintPhaseStatus(sprintEndsAt, wallNow, wasSprintActive, sprintPhase);
   sprintActive = st.active;
   wasSprintActive = st.active;
-  sprintChipText = st.active ? formatSprintLeft(st.remainingMs) : null;
+  sprintChipText = st.active ? formatSprintChipLabel(st.remainingMs, st.phase) : null;
 
   if (st.active !== prevActive) {
     renderer.setOutfit?.(effectiveOutfit());
     syncBrainForce();
+    syncAmbientAudio();
   }
 
   if (st.justFinished) {
     sprintEndsAt = 0;
-    sprintChipText = null;
-    sprintChip.update(null, lastFrameData.pos);
-    setOneShot('cheer', 'happy', 3200);
-    burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 90, 18);
-    if (!focusMode && !isStreamMode && showBubble) {
-      reactionKind = 'pet';
-      reactionText = SPRINT_LINES.done;
-      reactionUntil = performance.now() + 3600;
+    if (st.offerBreak) {
+      sprintBreakOfferUntil = wallNow + 45_000;
+      sprintChipText = '5m break';
+      setOneShot('cheer', 'happy', 3200);
+      burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 90, 18);
+      if (!focusMode && !isStreamMode && showBubble) {
+        reactionKind = 'pet';
+        reactionText = SPRINT_LINES.done;
+        reactionUntil = performance.now() + 3600;
+      }
+      lastBreakNudgeAt = wallNow;
+      breakNudgeActive = false;
+      if (!isStreamMode) {
+        window.mukaOverlay?.reward?.('sprint').then((updated) => {
+          if (updated) applySnapshot(updated);
+        });
+        window.mukaOverlay?.notify?.({
+          title: 'Sprint done',
+          body: `${sprintPreset} minutes (+40 stars). take a 5m break?`,
+        });
+        window.mukaOverlay?.setPrefs({ sprintEndsAt: 0, sprintPhase: 'focus' });
+      }
+    } else {
+      sprintPhase = 'focus';
+      sprintBreakOfferUntil = 0;
+      sprintChipText = null;
+      sprintChip.update(null, lastFrameData.pos);
+      setOneShot('stretch', 'happy', 2400);
+      if (!focusMode && !isStreamMode && showBubble) {
+        reactionKind = 'pet';
+        reactionText = BREAK_LINES.done;
+        reactionUntil = performance.now() + 3200;
+      }
+      if (!isStreamMode) {
+        window.mukaOverlay?.setPrefs({ sprintEndsAt: 0, sprintPhase: 'focus' });
+      }
     }
-    lastBreakNudgeAt = wallNow;
-    breakNudgeActive = false;
-    if (!isStreamMode) {
-      window.mukaOverlay?.reward?.('sprint').then((updated) => {
-        if (updated) applySnapshot(updated);
-      });
-      window.mukaOverlay?.notify?.({
-        title: 'Sprint done',
-        body: '25 minutes (+40 stars). stretch for a sec?',
-      });
-      window.mukaOverlay?.setPrefs({ sprintEndsAt: 0 });
-    }
+    syncAmbientAudio();
   }
 }
 
-async function startSprint() {
-  const wallNow = Date.now();
-  sprintEndsAt = wallNow + SPRINT_MS;
+async function startSprint(presetOverride?: SprintPreset) {
+  const started = startFocusSprint(Date.now(), presetOverride ?? sprintPreset);
+  sprintEndsAt = started.sprintEndsAt;
+  sprintPreset = started.sprintPreset;
+  sprintPhase = started.sprintPhase;
   sprintActive = true;
   wasSprintActive = true;
-  sprintChipText = formatSprintLeft(SPRINT_MS);
+  sprintBreakOfferUntil = 0;
+  sprintChipText = formatSprintChipLabel(sprintPreset * 60_000, 'focus');
   breakNudgeActive = false;
   recapPill.hide();
   voice?.cancel();
   foley?.cancel();
+  syncAmbientAudio();
   renderer.setOutfit?.(effectiveOutfit());
   syncBrainForce();
   if (!focusMode && !isStreamMode && showBubble) {
     const now = performance.now();
     reactionKind = 'pet';
-    reactionText = SPRINT_LINES.start;
+    reactionText = sprintStartLine(sprintPreset);
     reactionUntil = now + 2600;
     sprintBannerUntil = now + 2600;
   }
-  await window.mukaOverlay?.setPrefs({ sprintEndsAt });
+  await window.mukaOverlay?.setPrefs({ sprintEndsAt, sprintPreset, sprintPhase });
+}
+
+async function startBreak() {
+  const started = startBreakSprint(Date.now());
+  sprintEndsAt = started.sprintEndsAt;
+  sprintPhase = started.sprintPhase;
+  sprintActive = true;
+  wasSprintActive = true;
+  sprintBreakOfferUntil = 0;
+  sprintChipText = formatSprintChipLabel(300_000, 'break');
+  breakNudgeActive = false;
+  setOneShot('stretch', 'happy', 2600);
+  renderer.setOutfit?.(effectiveOutfit());
+  syncBrainForce();
+  syncAmbientAudio();
+  if (!focusMode && !isStreamMode && showBubble) {
+    const now = performance.now();
+    reactionKind = 'pet';
+    reactionText = BREAK_LINES.start;
+    reactionUntil = now + 2600;
+  }
+  await window.mukaOverlay?.setPrefs({ sprintEndsAt, sprintPhase });
 }
 
 async function endSprint() {
   sprintEndsAt = 0;
+  sprintPhase = 'focus';
   sprintActive = false;
   wasSprintActive = false;
+  sprintBreakOfferUntil = 0;
   sprintChipText = null;
   sprintBannerUntil = 0;
   sprintChip.update(null, lastFrameData.pos);
   renderer.setOutfit?.(effectiveOutfit());
   syncBrainForce();
-  await window.mukaOverlay?.setPrefs({ sprintEndsAt: 0 });
+  syncAmbientAudio();
+  await window.mukaOverlay?.setPrefs({ sprintEndsAt: 0, sprintPhase: 'focus' });
+}
+
+function tossToy() {
+  if (snap.lockedIn || exiting) return;
+  const pos = lastFrameData.pos;
+  const dir = pos.x > boundsW * 0.6 ? -1 : pos.x < boundsW * 0.4 ? 1 : lastFrameData.facing;
+  const isYarn = rng() < 0.65;
+  activeToy = {
+    kind: isYarn ? 'yarn' : 'plane',
+    x: Math.max(24, Math.min(boundsW - 24, pos.x + dir * 24)),
+    y: Math.max(40, pos.y - 76),
+    vx: dir * (isYarn ? 185 + rng() * 90 : 220 + rng() * 80),
+    vy: isYarn ? -210 - rng() * 70 : -60 - rng() * 40,
+    rot: 0,
+    vrot: dir * 7,
+    bats: 0,
+    rewarded: false,
+    expiresAt: performance.now() + 10_000,
+  };
+  burst('spark', activeToy.x, activeToy.y, 5);
+  playFoley('thump', 0.35);
+}
+
+function stepActiveToy(dt: number, now: number) {
+  if (!activeToy) return;
+  if (snap.lockedIn || now >= activeToy.expiresAt) {
+    activeToy = null;
+    return;
+  }
+  const fy = floorY() - 8;
+  if (activeToy.kind === 'yarn') {
+    activeToy.vy += 680 * dt;
+    activeToy.x += activeToy.vx * dt;
+    activeToy.y += activeToy.vy * dt;
+    activeToy.vx *= Math.pow(0.92, dt * 60);
+    activeToy.rot += (activeToy.vx * 0.045) * dt;
+    if (activeToy.y >= fy) {
+      activeToy.y = fy;
+      if (Math.abs(activeToy.vy) > 45) {
+        activeToy.vy = -activeToy.vy * 0.68;
+      } else {
+        activeToy.vy = 0;
+      }
+      activeToy.vx *= 0.88;
+    }
+  } else {
+    // Gliding paper airplane swoop
+    activeToy.vy += 150 * dt;
+    activeToy.x += activeToy.vx * dt;
+    activeToy.y += activeToy.vy * dt + Math.sin(now * 0.008) * 18 * dt;
+    activeToy.vx *= Math.pow(0.985, dt * 60);
+    activeToy.rot = Math.atan2(activeToy.vy, activeToy.vx);
+    if (activeToy.y >= fy) {
+      activeToy.y = fy;
+      activeToy.vy = 0;
+      activeToy.vx *= 0.84;
+    }
+  }
+  if (activeToy.x < 18) {
+    activeToy.x = 18;
+    activeToy.vx = Math.abs(activeToy.vx) * 0.78;
+  } else if (activeToy.x > boundsW - 18) {
+    activeToy.x = boundsW - 18;
+    activeToy.vx = -Math.abs(activeToy.vx) * 0.78;
+  }
 }
 
 function setOneShot(pose: PoseId | null, expr: ExprId | null, durationMs = 3000) {
@@ -766,8 +1009,9 @@ function resizeCanvas() {
 function syncBrainForce() {
   const activeBehavior = lastFrameData ? lastFrameData.behavior : '';
   const shouldAllowFlee = hoverMs > FLEE_HOVER_MS || activeBehavior === 'flee-cursor';
-  const holdIdle = !roamEnabled && !snap.lockedIn && snap.state === 'idle' && !shouldAllowFlee && !sprintActive;
-  const nextForce = debugForcedId ?? (holdIdle ? 'sip' : null);
+  const holdBreak = sprintActive && sprintPhase === 'break' && !snap.lockedIn;
+  const holdIdle = !roamEnabled && !snap.lockedIn && snap.state === 'idle' && !shouldAllowFlee && !isFocusSprintActive();
+  const nextForce = debugForcedId ?? (holdBreak || holdIdle ? 'sip' : null);
   if (nextForce !== appliedForceId) {
     appliedForceId = nextForce;
     brain.forceBehavior(nextForce);
@@ -955,12 +1199,13 @@ function updateBubble(now: number, frame: ActorFrame) {
   }
 
   const awaitingApproval = Boolean(snap.awaitingApproval);
+  const focusSprint = isFocusSprintActive();
   const showSprintStart =
-    sprintActive && now < sprintBannerUntil && reactionText === SPRINT_LINES.start && showBubble && !isStreamMode;
-  const hasReaction = sprintActive ? showSprintStart : now < reactionUntil && Boolean(reactionText);
+    focusSprint && now < sprintBannerUntil && reactionText === sprintStartLine(sprintPreset) && showBubble && !isStreamMode;
+  const hasReaction = focusSprint ? showSprintStart : now < reactionUntil && Boolean(reactionText);
   const showNudge =
-    !sprintActive && !awaitingApproval && !hasReaction && breakNudgeActive && breakNudgesEnabled && !isStreamMode;
-  const showForTask = sprintActive
+    !focusSprint && !awaitingApproval && !hasReaction && breakNudgeActive && breakNudgesEnabled && !isStreamMode;
+  const showForTask = focusSprint
     ? awaitingApproval || (showBubble && snap.state === 'error')
     : awaitingApproval ||
       (showBubble && (snap.lockedIn || snap.state === 'celebrating' || snap.state === 'error'));
@@ -1019,8 +1264,12 @@ function updateBubble(now: number, frame: ActorFrame) {
       bubbleSub.hidden = true;
     } else {
       const primaryReason = snap.reasoning?.trim() || snap.detail;
-      bubbleBody.textContent = primaryReason;
-      maybeSpeak(primaryReason, 'nene', true);
+      const shownReason =
+        narrationMode === 'cozy'
+          ? narrateDetail('cozy', snap.state, primaryReason, snap.tool)
+          : primaryReason;
+      bubbleBody.textContent = shownReason;
+      maybeSpeak(shownReason, 'nene', true);
       if (snap.activeFile?.fullPath) {
         const lbl = formatFileLabel(snap.activeFile.file, snap.activeFile.line);
         bubbleSub.hidden = false;
@@ -1081,7 +1330,78 @@ function positionWorkStack(frame: ActorFrame, bubbleTop?: number, bubbleHeight =
   workStack.style.transform = `translate3d(${cachedWorkStackLeft}px, ${cachedWorkStackTop}px, 0)`;
 }
 
+function spawnSeasonalParticle(now: number) {
+  if (!seasonalEnabled || focusMode || sprintActive || isStreamMode || reducedMotion || snap.lockedIn) {
+    return;
+  }
+  if (now - lastSeasonalSpawnAt < 1700) return;
+  let seasonalCount = 0;
+  for (const p of particles) {
+    if (p.kind === 'petal' || p.kind === 'firefly' || p.kind === 'maple' || p.kind === 'snow') {
+      seasonalCount++;
+    }
+  }
+  if (seasonalCount >= 12) return;
+  lastSeasonalSpawnAt = now;
+
+  const season = seasonOf(new Date());
+  if (season === 'spring') {
+    particles.push({
+      x: Math.random() * boundsW,
+      y: -8,
+      vx: -10 - Math.random() * 14,
+      vy: 18 + Math.random() * 14,
+      life: 0,
+      maxLife: 5.5 + Math.random() * 2.5,
+      size: 4 + Math.random() * 2,
+      color: '#E9B7C2',
+      kind: 'petal',
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 2.4,
+    });
+  } else if (season === 'summer') {
+    particles.push({
+      x: 40 + Math.random() * Math.max(100, boundsW - 80),
+      y: boundsH - 40 - Math.random() * Math.min(240, boundsH * 0.45),
+      vx: (Math.random() - 0.5) * 14,
+      vy: -6 - Math.random() * 8,
+      life: 0,
+      maxLife: 4.0 + Math.random() * 2.0,
+      size: 2.5 + Math.random() * 1.4,
+      color: '#E6D07C',
+      kind: 'firefly',
+    });
+  } else if (season === 'autumn') {
+    particles.push({
+      x: Math.random() * boundsW,
+      y: -10,
+      vx: -14 - Math.random() * 16,
+      vy: 20 + Math.random() * 14,
+      life: 0,
+      maxLife: 5.2 + Math.random() * 2.4,
+      size: 5 + Math.random() * 2,
+      color: Math.random() > 0.45 ? '#C97A5C' : '#D9A45B',
+      kind: 'maple',
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 2.8,
+    });
+  } else {
+    particles.push({
+      x: Math.random() * boundsW,
+      y: -6,
+      vx: (Math.random() - 0.5) * 10,
+      vy: 16 + Math.random() * 12,
+      life: 0,
+      maxLife: 6.0 + Math.random() * 2.5,
+      size: 2.2 + Math.random() * 1.8,
+      color: '#EAE3D4',
+      kind: 'snow',
+    });
+  }
+}
+
 function spawnAmbientParticles(now: number, frame: ActorFrame) {
+  spawnSeasonalParticle(now);
   const interval =
     snap.state === 'coding'
       ? 260
@@ -1345,6 +1665,75 @@ function renderParticles(dt: number) {
       fctx.closePath();
       fctx.fill();
       fctx.stroke();
+    } else if (p.kind === 'petal') {
+      fctx.translate(p.x + Math.sin(pr * 7) * 5, p.y);
+      fctx.rotate(p.rot || 0);
+      fctx.fillStyle = p.color;
+      fctx.beginPath();
+      fctx.ellipse(0, 0, p.size, p.size * 0.55, 0, 0, Math.PI * 2);
+      fctx.fill();
+    } else if (p.kind === 'firefly') {
+      const pulse = 0.45 + 0.55 * Math.sin(pr * Math.PI * 5);
+      fctx.globalAlpha = Math.max(0, Math.min(1, alpha * pulse));
+      fctx.fillStyle = p.color;
+      fctx.beginPath();
+      fctx.arc(p.x + Math.sin(pr * 6) * 4, p.y, p.size, 0, Math.PI * 2);
+      fctx.fill();
+    } else if (p.kind === 'maple') {
+      fctx.translate(p.x + Math.sin(pr * 6) * 6, p.y);
+      fctx.rotate(p.rot || 0);
+      fctx.fillStyle = p.color;
+      const s = p.size;
+      fctx.beginPath();
+      fctx.moveTo(0, -s);
+      fctx.lineTo(s * 0.65, -s * 0.2);
+      fctx.lineTo(s * 0.35, s * 0.7);
+      fctx.lineTo(0, s * 0.35);
+      fctx.lineTo(-s * 0.35, s * 0.7);
+      fctx.lineTo(-s * 0.65, -s * 0.2);
+      fctx.closePath();
+      fctx.fill();
+    } else if (p.kind === 'snow') {
+      fctx.fillStyle = p.color;
+      fctx.beginPath();
+      fctx.arc(p.x + Math.sin(pr * 5) * 3, p.y, p.size, 0, Math.PI * 2);
+      fctx.fill();
+    }
+    fctx.restore();
+  }
+
+  // Render active tossed desk toy (yarn ball or paper airplane)
+  if (activeToy) {
+    fctx.save();
+    fctx.translate(activeToy.x, activeToy.y);
+    fctx.rotate(activeToy.rot);
+    if (activeToy.kind === 'yarn') {
+      fctx.fillStyle = '#C97A5C';
+      fctx.strokeStyle = '#141620';
+      fctx.lineWidth = 1.6;
+      fctx.beginPath();
+      fctx.arc(0, 0, 8, 0, Math.PI * 2);
+      fctx.fill();
+      fctx.stroke();
+      fctx.strokeStyle = '#E9DEC9';
+      fctx.lineWidth = 1.1;
+      fctx.beginPath();
+      fctx.arc(0, 0, 5.2, -0.5, 1.4);
+      fctx.moveTo(-5, -3);
+      fctx.quadraticCurveTo(0, 1, 5, 4);
+      fctx.stroke();
+    } else {
+      fctx.fillStyle = '#EFE9DF';
+      fctx.strokeStyle = '#141620';
+      fctx.lineWidth = 1.3;
+      fctx.beginPath();
+      fctx.moveTo(12, 0);
+      fctx.lineTo(-9, -6);
+      fctx.lineTo(-5, 0);
+      fctx.lineTo(-9, 6);
+      fctx.closePath();
+      fctx.fill();
+      fctx.stroke();
     }
     fctx.restore();
   }
@@ -1423,8 +1812,13 @@ function handleIntroPhaseTransition(frame: ActorFrame, now: number) {
     renderer.triggerSquish?.(0.24);
     burst('spark', frame.pos.x, frame.pos.y - 10, 10);
   } else if (phase === 'greet') {
-    if (!snap.lockedIn && !focusMode && !sprintActive) {
-      const line = memoryLine ?? greetingFor(getDaypart(Date.now()), rng);
+    if (!snap.lockedIn && !focusMode && !isFocusSprintActive()) {
+      const wallNow = Date.now();
+      const line =
+        memoryLine ??
+        (seasonalEnabled && rng() < 0.28
+          ? seasonalLineFor(seasonOf(new Date(wallNow)), rng)
+          : greetingFor(getDaypart(wallNow), rng));
       memoryLine = null;
       if (showBubble) {
         reactionKind = 'intro';
@@ -1543,6 +1937,7 @@ function tick(now: number) {
   }
   const typingHint = !snap.lockedIn && chatDwellMs >= 1200 && now - lastChatDwellAt < 20_000;
 
+  stepActiveToy(dt, now);
   if (leafAt && now >= leafExpiresAt) {
     leafAt = null;
   }
@@ -1561,6 +1956,7 @@ function tick(now: number) {
     cardId,
     shake: now < shakeLatchedUntil,
     leafAt,
+    toyAt: activeToy && !snap.lockedIn ? { x: activeToy.x, y: activeToy.y } : null,
   };
 
   while (accumulator >= FIXED_DT) {
@@ -1581,7 +1977,7 @@ function tick(now: number) {
         muka: mukaHints,
         buffs,
         typingHint,
-        parked: sprintActive,
+        parked: isFocusSprintActive(),
         rng,
       },
       FIXED_DT
@@ -1593,6 +1989,24 @@ function tick(now: number) {
   for (const ev of brain.drainEvents()) {
     if (ev.kind === 'muka-munched') {
       leafAt = null;
+    } else if (ev.kind === 'muka-toy-bat') {
+      if (activeToy) {
+        const head = lastFrameData.muka.points[0] || lastFrameData.pos;
+        const kickDir = activeToy.x >= head.x ? 1 : -1;
+        activeToy.vx = kickDir * (145 + rng() * 90);
+        activeToy.vy = -195 - rng() * 65;
+        activeToy.bats += 1;
+        burst('spark', activeToy.x, activeToy.y, 7);
+        maybeSpeak('boop', 'muka', false);
+        playFoley('thump', 0.3, now);
+        if (!activeToy.rewarded && !isStreamMode) {
+          activeToy.rewarded = true;
+          window.mukaOverlay?.reward?.('play').then((updated) => {
+            if (updated) applySnapshot(updated);
+          });
+        }
+      }
+      continue;
     }
     executeFx(planActorEventFx(ev, makeFxCtx(now)), now);
   }
@@ -1687,7 +2101,13 @@ function tick(now: number) {
   renderer.setBabies?.(visBabies, babyOverflow);
   renderer.draw(drawFrame, snap, dt);
   syncActorBoxToMain(drawFrame);
-  sprintChip.update(sprintActive && !exiting ? sprintChipText : null, drawFrame.pos);
+  const chipVisible = !exiting && (sprintActive || wallNow < sprintBreakOfferUntil);
+  const chipPhase = sprintActive
+    ? sprintPhase
+    : wallNow < sprintBreakOfferUntil
+      ? 'offer-break'
+      : 'focus';
+  sprintChip.update(chipVisible ? sprintChipText : null, drawFrame.pos, chipPhase);
   if (cursor && !pendingDrag && !isDragging && !mukaMouseDown && !calibration.isActive() && ctxMenu.hidden && !timeline.isOpen()) {
     syncHoverInteraction(cursor);
   }
@@ -1998,12 +2418,16 @@ function getMenuModel() {
     stars: typeof snap.stats?.stars === 'number' ? snap.stats.stars : 0,
     ownedItems: Array.isArray(snap.stats?.ownedItems) ? snap.stats.ownedItems : [],
     outfit: currentOutfit,
+    paperTheme,
     renderer: activeRendererKind,
     webglUnavailable,
     voice: voiceEnabled,
     foley: foleyEnabled,
+    ambient: ambientMode,
     roam: roamEnabled,
     bubble: showBubble,
+    seasonal: seasonalEnabled,
+    narration: narrationMode,
     nudges: breakNudgesEnabled,
     focus: focusMode,
     dock: dockEnabled,
@@ -2011,7 +2435,45 @@ function getMenuModel() {
     streamBg,
     autostart: autostartEnabled,
     sprintActive,
+    sprintPreset,
+    sprintPhase,
+    sprintBreakOffer: !sprintActive && Date.now() < sprintBreakOfferUntil,
   });
+}
+
+function toggleClosetItemLocal(item: Extract<MenuItem, { kind: 'swatch' }>, ownedNow: string[]): boolean {
+  if (item.slot === 'theme') {
+    const targetPaper = paperThemeForItem(item.id);
+    const nextPaper = paperTheme === targetPaper ? 'default' : targetPaper;
+    applyPaperTheme(nextPaper);
+    void window.mukaOverlay?.setPrefs({ paperTheme: nextPaper });
+    return true;
+  }
+  if (item.slot === 'desk' || item.slot === 'mukaSkin') {
+    const base: RendererOutfit = {
+      head: currentOutfit?.head ?? null,
+      neck: currentOutfit?.neck ?? null,
+      muka: currentOutfit?.muka ?? null,
+      hoodie: currentOutfit?.hoodie ?? null,
+      desk: currentOutfit?.desk ?? null,
+      mukaSkin: currentOutfit?.mukaSkin ?? null,
+    };
+    base[item.slot] = base[item.slot] === item.id ? null : item.id;
+    currentOutfit = base;
+    renderer.setOutfit?.(effectiveOutfit());
+    void window.mukaOverlay?.setPrefs({ outfit: base });
+    return true;
+  }
+  const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1, ownedNow);
+  const merged: RendererOutfit = {
+    ...nextOutfit,
+    desk: currentOutfit?.desk ?? null,
+    mukaSkin: currentOutfit?.mukaSkin ?? null,
+  };
+  currentOutfit = merged;
+  renderer.setOutfit?.(effectiveOutfit());
+  void window.mukaOverlay?.setPrefs({ outfit: merged });
+  return true;
 }
 
 async function activateMenuItem(item: MenuItem, segValue?: string) {
@@ -2022,10 +2484,15 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
     } else if (item.id === 'pet-muka') {
       closeMenu();
       await triggerPet('muka');
+    } else if (item.id === 'toss-toy') {
+      closeMenu();
+      tossToy();
     } else if (item.id === 'sprint') {
       closeMenu();
       if (sprintActive) {
         await endSprint();
+      } else if (Date.now() < sprintBreakOfferUntil) {
+        await startBreak();
       } else {
         await startSprint();
       }
@@ -2056,10 +2523,11 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       if (updated) applySnapshot(updated);
       const ownedNow = Array.isArray(snap.stats?.ownedItems) ? snap.stats.ownedItems : [];
       if (ownedNow.includes(item.id)) {
-        const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1, ownedNow);
-        currentOutfit = nextOutfit;
-        renderer.setOutfit?.(effectiveOutfit());
-        await window.mukaOverlay?.setPrefs({ outfit: nextOutfit });
+        try {
+          toggleClosetItemLocal(item, ownedNow);
+        } catch {
+          // ignore if wardrobe rejects
+        }
         burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 86, 12);
         burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 72, 8);
       }
@@ -2068,10 +2536,7 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
     }
     try {
       const ownedNow = Array.isArray(snap.stats?.ownedItems) ? snap.stats.ownedItems : [];
-      const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1, ownedNow);
-      currentOutfit = nextOutfit;
-      renderer.setOutfit?.(effectiveOutfit());
-      await window.mukaOverlay?.setPrefs({ outfit: nextOutfit });
+      toggleClosetItemLocal(item, ownedNow);
       renderMenu(true);
     } catch {
       // locked
@@ -2096,6 +2561,9 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
     } else if (item.id === 'bubble') {
       showBubble = !showBubble;
       await window.mukaOverlay?.setPrefs({ bubble: showBubble });
+    } else if (item.id === 'seasonal') {
+      seasonalEnabled = !seasonalEnabled;
+      await window.mukaOverlay?.setPrefs({ seasonal: seasonalEnabled });
     } else if (item.id === 'nudges') {
       breakNudgesEnabled = !breakNudgesEnabled;
       if (!breakNudgesEnabled) breakNudgeActive = false;
@@ -2108,6 +2576,7 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
         breakNudgeActive = false;
         recapPill.hide();
       }
+      syncAmbientAudio();
       await window.mukaOverlay?.setPrefs({ focusMode });
     } else if (item.id === 'dock') {
       dockEnabled = !dockEnabled;
@@ -2130,6 +2599,16 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       if (rendererPref === '3d') webglUnavailable = false;
       switchRenderer(rendererPref);
       await window.mukaOverlay?.setPrefs({ renderer: activeRendererKind });
+    } else if (item.id === 'ambient') {
+      ambientMode = isAmbientMode(nextVal) ? nextVal : 'off';
+      syncAmbientAudio();
+      await window.mukaOverlay?.setPrefs({ ambient: ambientMode });
+    } else if (item.id === 'narration') {
+      narrationMode = nextVal === 'cozy' ? 'cozy' : 'dev';
+      await window.mukaOverlay?.setPrefs({ narration: narrationMode });
+    } else if (item.id === 'sprint-preset') {
+      sprintPreset = normalizeSprintPreset(Number(nextVal));
+      await window.mukaOverlay?.setPrefs({ sprintPreset });
     } else if (item.id === 'stream') {
       if (nextVal === 'off') {
         streamWindowEnabled = false;
@@ -2210,6 +2689,7 @@ function renderMenu(preserveFocus = false) {
   if (activeMenuTab === 'care') {
     const actionsRow = document.createElement('div');
     actionsRow.className = 'ctx-actions-row';
+    const segWrap = document.createElement('div');
     const grid = document.createElement('div');
     grid.className = 'ctx-swatch-grid';
 
@@ -2222,18 +2702,78 @@ function renderMenu(preserveFocus = false) {
         btn.addEventListener('click', () => activateMenuItem(item));
         actionsRow.appendChild(btn);
         focusEls[idx] = btn;
+      } else if (item.kind === 'segmented') {
+        const row = document.createElement('div');
+        row.className = 'ctx-seg-row';
+        row.tabIndex = 0;
+        const lbl = document.createElement('span');
+        lbl.className = 'ctx-seg-label';
+        lbl.textContent = item.label;
+        const grp = document.createElement('div');
+        grp.className = 'ctx-seg-group';
+        for (const opt of item.options) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'ctx-seg-chip' + (opt.value === item.value ? ' active' : '');
+          chip.textContent = opt.label;
+          chip.addEventListener('click', (e) => {
+            e.stopPropagation();
+            activateMenuItem(item, opt.value);
+          });
+          grp.appendChild(chip);
+        }
+        row.append(lbl, grp);
+        segWrap.appendChild(row);
+        focusEls[idx] = row;
       } else if (item.kind === 'swatch') {
         const btn = buildSwatchButton(item, () => activateMenuItem(item));
         grid.appendChild(btn);
         focusEls[idx] = btn;
       }
     });
-    body.append(actionsRow, grid);
+    body.append(actionsRow);
+    if (segWrap.childElementCount > 0) body.append(segWrap);
+    body.append(grid);
   } else if (activeMenuTab === 'closet') {
+    const categoriesPresent = new Set<ClosetCategory>();
+    for (const item of items) {
+      if (item.kind === 'swatch' && item.category) {
+        categoriesPresent.add(item.category);
+      }
+    }
+    const showSubtabs =
+      categoriesPresent.has('desk') ||
+      categoriesPresent.has('paper') ||
+      items.length > 10;
+    if (showSubtabs) {
+      const order: ClosetCategory[] = ['nene', 'desk', 'muka', 'paper'];
+      const available = order.filter((c) => categoriesPresent.has(c));
+      if (!available.includes(activeClosetCat)) {
+        activeClosetCat = available[0] || 'nene';
+      }
+      const subBar = document.createElement('div');
+      subBar.className = 'ctx-subtabs';
+      for (const cat of available) {
+        const sBtn = document.createElement('button');
+        sBtn.type = 'button';
+        sBtn.className = 'ctx-subtab' + (cat === activeClosetCat ? ' active' : '');
+        sBtn.dataset.closetCat = cat;
+        sBtn.textContent = cat;
+        sBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          activeClosetCat = cat;
+          renderMenu(true);
+        });
+        subBar.appendChild(sBtn);
+      }
+      body.appendChild(subBar);
+    }
+
     const grid = document.createElement('div');
     grid.className = 'ctx-swatch-grid';
     items.forEach((item, idx) => {
       if (item.kind === 'swatch') {
+        if (showSubtabs && item.category && item.category !== activeClosetCat) return;
         const btn = buildSwatchButton(item, () => activateMenuItem(item));
         grid.appendChild(btn);
         focusEls[idx] = btn;
@@ -2780,6 +3320,10 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
   dockEnabled = Boolean(p.dockEnabled);
   voiceEnabled = p.voice !== false;
   foleyEnabled = p.foley !== false;
+  ambientMode = isAmbientMode(p.ambient) ? p.ambient : 'off';
+  seasonalEnabled = p.seasonal !== false;
+  narrationMode = p.narration === 'cozy' ? 'cozy' : 'dev';
+  applyPaperTheme(p.paperTheme);
   voiceVolume = typeof p.volume === 'number' ? p.volume : 0.25;
   voice?.setVolume(voiceVolume);
   foley?.setVolume(voiceVolume);
@@ -2794,22 +3338,30 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
     streamBg = p.streamBg;
     applyStreamBackground();
   }
+  sprintPreset = normalizeSprintPreset(p.sprintPreset);
+  sprintPhase = normalizeSprintPhase(p.sprintPhase);
   const nextSprintEndsAt =
     typeof p.sprintEndsAt === 'number' && Number.isFinite(p.sprintEndsAt) && p.sprintEndsAt > 0
       ? p.sprintEndsAt
       : 0;
   sprintEndsAt = nextSprintEndsAt;
-  const st = sprintStatus(sprintEndsAt, Date.now(), initial ? false : wasSprintActive);
+  const st = sprintPhaseStatus(sprintEndsAt, Date.now(), initial ? false : wasSprintActive, sprintPhase);
   sprintActive = st.active;
   wasSprintActive = st.active;
-  sprintChipText = st.active ? formatSprintLeft(st.remainingMs) : null;
-  if (sprintActive) {
+  if (!st.active) {
+    sprintPhase = 'focus';
+    sprintChipText = Date.now() < sprintBreakOfferUntil ? '5m break' : null;
+  } else {
+    sprintChipText = formatSprintChipLabel(st.remainingMs, st.phase);
+  }
+  if (isFocusSprintActive()) {
     voice?.cancel();
     foley?.cancel();
     breakNudgeActive = false;
-  } else {
+  } else if (!sprintChipText) {
     sprintChip.update(null, lastFrameData.pos);
   }
+  syncAmbientAudio();
   currentOutfit = p.outfit ?? null;
   renderer.setOutfit?.(effectiveOutfit());
   if (p.layout !== undefined) {
@@ -2837,6 +3389,7 @@ window.mukaOverlay?.onExit(() => {
   cancelExitTimer();
   voice?.cancel();
   foley?.cancel();
+  ambient?.stop();
   exiting = true;
   renderer.setOpacity?.(0);
   exitFadeTimer = window.setTimeout(() => {
@@ -2882,6 +3435,7 @@ window.mukaOverlay?.onRasterizeLogo((svgText) => {
 window.mukaOverlay?.onVisibility((visible) => {
   isOverlayVisible = visible;
   renderer.setVisible?.(visible);
+  syncAmbientAudio();
   if (visible) {
     if (firstVisibleAt === 0) firstVisibleAt = Date.now();
     if (!snap.lockedIn) clearWorkCards(true);
@@ -2900,6 +3454,7 @@ window.mukaOverlay?.onVisibility((visible) => {
     cancelExitTimer();
     voice?.cancel();
     foley?.cancel();
+    ambient?.stop();
     exiting = false;
     if (rafId) {
       cancelAnimationFrame(rafId);

@@ -14,6 +14,7 @@ import {
   formatHeaderMeta,
   trimCardIds,
   type DiffLine,
+  type ErrorLocation,
   type OpenFileRequest,
   type WorkItem,
 } from './work-card-helpers.ts';
@@ -67,6 +68,26 @@ function highlightLine(text: string, lang: string): string {
     return hljs.highlight(text, { language: safeLang, ignoreIllegals: true }).value;
   } catch {
     return text.replace(/[&<>]/g, (ch) => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;'));
+  }
+}
+
+function copyToClipboard(text: string): void {
+  if (!text) return;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {});
+    return;
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  } catch {
+    // ignore clipboard fallback failure
   }
 }
 
@@ -145,6 +166,50 @@ function buildBody(item: WorkItem, expanded: boolean): HTMLElement {
   }
 
   // command card
+  const isError = typeof item.exitCode === 'number' && item.exitCode !== 0;
+  const errLoc = item.errorLocation ?? item.errorLoc ?? null;
+  if (isError && !streamSafeMode) {
+    if (item.errorDigest) {
+      const digest = document.createElement('div');
+      digest.className = 'wc-digest';
+      digest.textContent = item.errorDigest;
+      body.appendChild(digest);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'wc-err-actions';
+
+    if (errLoc && errLoc.file && openFileHandler) {
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'wc-err-btn wc-jump-btn';
+      jumpBtn.textContent = 'jump to error ↗';
+      jumpBtn.title = `open ${errLoc.file}:${errLoc.line || 1}`;
+      jumpBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openFileHandler?.({ filePath: errLoc.file, line: errLoc.line });
+      });
+      actions.appendChild(jumpBtn);
+    }
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'wc-err-btn wc-copy-btn';
+    copyBtn.textContent = 'copy';
+    copyBtn.title = 'copy command error output';
+    copyBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const payload = [item.command ? `$ ${item.command}` : '', item.output || ''].filter(Boolean).join('\n');
+      copyToClipboard(payload);
+      copyBtn.textContent = 'copied';
+      window.setTimeout(() => {
+        copyBtn.textContent = 'copy';
+      }, 1400);
+    });
+    actions.appendChild(copyBtn);
+    body.appendChild(actions);
+  }
+
   const out = item.output || '';
   if (out) {
     const outLines = out.split('\n');
@@ -325,6 +390,7 @@ export function pushWorkCard(item: WorkItem) {
   el.addEventListener('click', (e) => {
     e.stopPropagation();
     const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('.wc-err-btn')) return;
     const isToggle = Boolean(targetEl?.closest('.wc-toggle'));
     if (!isToggle && canOpenItem(entry.item) && openFileHandler && entry.item.fullPath) {
       openFileHandler({
@@ -362,12 +428,26 @@ export function pushWorkCard(item: WorkItem) {
 
 export function updateWorkCardOutput(
   id: string,
-  info: { exitCode: number; output: string; item?: WorkItem }
+  info: {
+    exitCode: number;
+    output: string;
+    item?: WorkItem;
+    errorLocation?: ErrorLocation | null;
+    errorLoc?: ErrorLocation | null;
+    errorDigest?: string | null;
+  }
 ) {
+  const errLoc = info.errorLocation ?? info.errorLoc ?? null;
   const entry = entries.get(id);
   if (!entry) {
     if (info.item) {
-      pushWorkCard({ ...info.item, exitCode: info.exitCode, output: info.output });
+      pushWorkCard({
+        ...info.item,
+        exitCode: info.exitCode,
+        output: info.output,
+        errorLocation: errLoc,
+        errorDigest: info.errorDigest ?? null,
+      });
     }
     return;
   }
@@ -375,6 +455,8 @@ export function updateWorkCardOutput(
     ...entry.item,
     exitCode: info.exitCode,
     output: info.output,
+    errorLocation: errLoc,
+    errorDigest: info.errorDigest ?? null,
   };
   entry.remainingMs = FADE_MS;
   repopulateCard(entry);

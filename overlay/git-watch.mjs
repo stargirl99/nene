@@ -1,5 +1,63 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+
+export const GIT_DIRTY_THROTTLE_MS = 10_000;
+
+export function countPorcelainDirty(stdout) {
+  if (typeof stdout !== 'string' || !stdout) return 0;
+  let count = 0;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line.trim().length > 0) count += 1;
+  }
+  return count;
+}
+
+export function createGitDirtyPoller(ws, onDirty, opts = {}) {
+  const minIntervalMs =
+    typeof opts.minIntervalMs === 'number' && opts.minIntervalMs >= 0
+      ? opts.minIntervalMs
+      : GIT_DIRTY_THROTTLE_MS;
+  const execFileFn = typeof opts.execFileFn === 'function' ? opts.execFileFn : execFile;
+  const nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
+
+  if (!ws || typeof ws !== 'string' || typeof onDirty !== 'function') {
+    return { check: () => {}, stop: () => {} };
+  }
+
+  let closed = false;
+  let inFlight = false;
+  let lastRunAt = -Infinity;
+
+  const check = (force = false) => {
+    if (closed || inFlight) return;
+    const now = nowFn();
+    if (!force && now - lastRunAt < minIntervalMs) return;
+    lastRunAt = now;
+    inFlight = true;
+    try {
+      execFileFn(
+        'git',
+        ['-C', ws, 'status', '--porcelain'],
+        { timeout: 4000, windowsHide: true, maxBuffer: 512 * 1024 },
+        (err, stdout) => {
+          inFlight = false;
+          if (closed || err) return;
+          onDirty(countPorcelainDirty(String(stdout || '')));
+        }
+      );
+    } catch {
+      inFlight = false;
+    }
+  };
+
+  return {
+    check,
+    stop() {
+      closed = true;
+    },
+  };
+}
 
 export function parseReflogLine(line) {
   const raw = String(line || '').trim();
@@ -99,11 +157,14 @@ async function collectFilesAsync(dir, out = []) {
 
 const REMOTE_POLL_MIN_MS = 4500;
 
-export function watchGit(ws, onGit) {
+export function watchGit(ws, onGit, opts = {}) {
   const gitDir = resolveGitDir(ws);
   if (!gitDir || typeof onGit !== 'function') {
     return () => {};
   }
+
+  const dirtyPoller =
+    typeof opts?.onDirty === 'function' ? createGitDirtyPoller(ws, opts.onDirty, opts) : null;
 
   const commonDir = resolveCommonDir(gitDir);
   const headLog = path.join(gitDir, 'logs', 'HEAD');
@@ -160,6 +221,7 @@ export function watchGit(ws, onGit) {
         } else {
           onGit(parsed);
         }
+        dirtyPoller?.check(false);
       }
     } catch {
       // fail open on transient lock or missing file
@@ -243,6 +305,7 @@ export function watchGit(ws, onGit) {
 
   return () => {
     closed = true;
+    dirtyPoller?.stop();
     clearInterval(timer);
     for (const w of watchers) {
       try {

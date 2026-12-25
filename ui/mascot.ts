@@ -3,6 +3,7 @@ import {
   resolveSleepSleeveColor,
   resolveSleeveColor,
 } from '../ui-shared/wardrobe-palettes.mjs';
+import { resolveMukaSkinPalette } from '../overlay/render/types.ts';
 
 export type MascotState =
   | 'idle'
@@ -22,6 +23,8 @@ export interface MascotOutfit {
   neck?: string | null;
   muka?: string | null;
   hoodie?: string | null;
+  desk?: string | null;
+  mukaSkin?: string | null;
   coat?: boolean;
   blanket?: boolean;
   headphones?: boolean;
@@ -298,6 +301,7 @@ export class MascotStage {
   private outfitCatEars!: SVGGElement;
   private outfitBeanie!: SVGGElement;
   private outfitStarPin!: SVGGElement;
+  private deskProps: Record<string, SVGGElement> = {};
   private propGroups: Record<string, SVGGElement> = {};
 
   private mukaGroup!: SVGGElement;
@@ -417,8 +421,8 @@ export class MascotStage {
             <stop offset="100%" stop-color="#E7B973"/>
           </linearGradient>
           <linearGradient id="muka-seg" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#926047"/>
-            <stop offset="100%" stop-color="#583626"/>
+            <stop id="ms-muka-top" offset="0%" stop-color="#926047"/>
+            <stop id="ms-muka-bot" offset="100%" stop-color="#583626"/>
           </linearGradient>
           <linearGradient id="desk-grad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#2A2830"/>
@@ -442,6 +446,33 @@ export class MascotStage {
 
         <rect x="14" y="216" width="292" height="12" rx="6" fill="url(#desk-grad)" stroke="#484552" stroke-opacity="0.45" stroke-width="1.2"/>
         <ellipse cx="160" cy="219" rx="76" ry="5" fill="#0B0C11" opacity="0.45"/>
+
+        <g id="ms-desk-props">
+          <g id="ms-desk-cushion" visibility="hidden" transform="translate(30, 196)">
+            <ellipse cx="22" cy="18" rx="22" ry="8.5" fill="#C97A5C" stroke="#141620" stroke-width="2.1"/>
+            <path d="M3 17 Q22 24 41 17" fill="none" stroke="#D9A45B" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="22" cy="15.5" r="2.5" fill="#EAE0D0" stroke="#141620" stroke-width="1.1"/>
+          </g>
+          <g id="ms-desk-lamp" visibility="hidden" transform="translate(26, 152)">
+            <ellipse cx="20" cy="64" rx="14" ry="4.5" fill="#232632" stroke="#141620" stroke-width="2"/>
+            <path d="M18 62 L14 30 L26 24" fill="none" stroke="#C89E60" stroke-width="3.2" stroke-linecap="round"/>
+            <path d="M18 16 L36 16 L42 32 L12 32 Z" fill="#D9A45B" stroke="#141620" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="27" cy="34" r="4" fill="#FFE8B6"/>
+          </g>
+          <g id="ms-desk-fern" visibility="hidden" transform="translate(28, 162)">
+            <path d="M14 34 L34 34 L31 54 L17 54 Z" fill="#C97A5C" stroke="#141620" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M24 34 C14 26, 8 18, 11 9 C20 15, 22 23, 24 34 Z" fill="#7EA88C" stroke="#141620" stroke-width="1.7"/>
+            <path d="M24 34 C34 26, 40 18, 37 9 C28 15, 26 23, 24 34 Z" fill="#7EA88C" stroke="#141620" stroke-width="1.7"/>
+            <path d="M24 34 C22 21, 24 12, 24 5 C28 13, 28 23, 24 34 Z" fill="#6B9A7B" stroke="#141620" stroke-width="1.6"/>
+          </g>
+          <g id="ms-desk-kettle" visibility="hidden" transform="translate(26, 168)">
+            <path d="M16 18 L34 18 L38 48 L12 48 Z" fill="#89A3C7" stroke="#141620" stroke-width="2.1" stroke-linejoin="round"/>
+            <rect x="15" y="14" width="20" height="4.5" rx="2" fill="#232632" stroke="#141620" stroke-width="1.6"/>
+            <circle cx="25" cy="11" r="2.8" fill="#D9A45B" stroke="#141620" stroke-width="1.4"/>
+            <path d="M35 24 C45 24, 45 38, 37 38" fill="none" stroke="#232632" stroke-width="2.8" stroke-linecap="round"/>
+            <path d="M14 39 C7 36, 5 27, 2 22" fill="none" stroke="#89A3C7" stroke-width="3" stroke-linecap="round"/>
+          </g>
+        </g>
 
         <g id="nene-clip-wrap">
         <g id="nene-root" class="puppet-hit" data-hit="nene">
@@ -825,6 +856,9 @@ export class MascotStage {
     this.outfitCatEars = this.svg.querySelector('#ms-outfit-cat-ears') as SVGGElement;
     this.outfitBeanie = this.svg.querySelector('#ms-outfit-beanie') as SVGGElement;
     this.outfitStarPin = this.svg.querySelector('#ms-outfit-star-pin') as SVGGElement;
+    for (const dk of ['desk-cushion', 'desk-lamp', 'desk-fern', 'desk-kettle']) {
+      this.deskProps[dk] = this.svg.querySelector(`#ms-${dk}`) as SVGGElement;
+    }
 
     for (const key of ['idle', 'thinking', 'reading', 'coding', 'running', 'analyzing', 'error', 'celebrating', 'sleeping']) {
       this.propGroups[key] = this.svg.querySelector(`#prop-${key}`) as SVGGElement;
@@ -920,6 +954,20 @@ export class MascotStage {
 
     const hasBowtie = o?.muka === 'muka-bowtie' || o?.muka === 'bowtie';
     this.mukaBowtie.setAttribute('visibility', hasBowtie ? 'visible' : 'hidden');
+
+    for (const [dk, el] of Object.entries(this.deskProps)) {
+      el?.setAttribute('visibility', o?.desk === dk ? 'visible' : 'hidden');
+    }
+
+    const mPal = resolveMukaSkinPalette(o);
+    this.svg.querySelector('#ms-muka-top')?.setAttribute('stop-color', mPal.gradTop);
+    this.svg.querySelector('#ms-muka-bot')?.setAttribute('stop-color', mPal.gradBot);
+    for (const st of this.mukaStripes) st.setAttribute('stroke', mPal.stripe);
+    for (const lg of this.mukaLegs) lg.setAttribute('stroke', mPal.legs);
+    this.mukaAntL?.setAttribute('stroke', mPal.legs);
+    this.mukaAntR?.setAttribute('stroke', mPal.legs);
+    this.mukaTipL?.setAttribute('fill', mPal.tip);
+    this.mukaTipR?.setAttribute('fill', mPal.tip);
   }
 
   private applyStateVisuals() {

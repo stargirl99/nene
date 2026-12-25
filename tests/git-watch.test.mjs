@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseReflogLine, resolveGitDir, watchGit } from '../overlay/git-watch.mjs';
+import {
+  countPorcelainDirty,
+  createGitDirtyPoller,
+  parseReflogLine,
+  resolveGitDir,
+  watchGit,
+} from '../overlay/git-watch.mjs';
 
 const H = '0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 April <a@b.c> 1700000000 +0000\t';
 
@@ -97,5 +103,49 @@ test('watchGit detects remote push reflog updates under remotes/origin', async (
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('countPorcelainDirty counts modified and untracked lines accurately', () => {
+  assert.equal(countPorcelainDirty(''), 0);
+  assert.equal(countPorcelainDirty('\n  \n'), 0);
+  assert.equal(countPorcelainDirty(' M overlay/main.mjs\n?? new-file.ts\nA  staged.js\n'), 3);
+});
+
+test('createGitDirtyPoller runs async git status throttled to max once per 10s', () => {
+  let fakeNow = 100_000;
+  let calls = 0;
+  const reported = [];
+  const execFileFn = (_bin, args, _opts, cb) => {
+    calls += 1;
+    assert.deepEqual(args, ['-C', '/repo', 'status', '--porcelain']);
+    cb(null, ' M a.ts\n?? b.ts\n');
+  };
+
+  const poller = createGitDirtyPoller('/repo', (n) => reported.push(n), {
+    minIntervalMs: 10_000,
+    execFileFn,
+    now: () => fakeNow,
+  });
+
+  poller.check();
+  assert.equal(calls, 1);
+  assert.deepEqual(reported, [2]);
+
+  // Within 10s cooldown -> skipped
+  fakeNow += 5_000;
+  poller.check();
+  assert.equal(calls, 1);
+
+  // After 10s cooldown -> runs again
+  fakeNow += 5_000;
+  poller.check();
+  assert.equal(calls, 2);
+  assert.deepEqual(reported, [2, 2]);
+
+  // After stop() -> no more calls
+  poller.stop();
+  fakeNow += 20_000;
+  poller.check(true);
+  assert.equal(calls, 2);
 });
 

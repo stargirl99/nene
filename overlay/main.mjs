@@ -18,6 +18,7 @@ import {
   loadTodayDiary,
   recordDiaryEvent,
 } from '../server/diary.mjs';
+import { digestError, extractErrorLocation } from '../server/error-digest.mjs';
 import { appendEvent } from '../server/events.mjs';
 import { watchEvents } from '../server/event-watcher.mjs';
 import { diaryStreakDays, pickMemoryLine } from '../server/memory.mjs';
@@ -34,8 +35,8 @@ import { extractFileTarget, toWorkItem } from '../server/work-items.mjs';
 import { dockBounds, pickDisplay } from './display.mjs';
 import { createDockWindow } from './dock-window.mjs';
 import { focusAntigravity } from './focus.mjs';
-import { watchGit } from './git-watch.mjs';
-import { createMomentum } from './momentum.mjs';
+import { createGitDirtyPoller, watchGit } from './git-watch.mjs';
+import { createMomentum, longRunningMs } from './momentum.mjs';
 import { loadPrefs, savePrefs } from './prefs.mjs';
 import {
   createPresenceDebouncer,
@@ -45,6 +46,7 @@ import {
 } from './presence.mjs';
 import { buildRecap, createRecapTracker } from './recap.mjs';
 import {
+  sanitizeGitDirtyForStream,
   sanitizeGitEventForStream,
   sanitizeReactionForStream,
   sanitizeRecapForStream,
@@ -55,7 +57,13 @@ import {
 } from './stream-sanitize.mjs';
 import { createStreamWindow, STREAM_HEIGHT, STREAM_WIDTH } from './stream-window.mjs';
 import { APP_USER_MODEL_ID, registerToastIdentity } from './toast-identity.mjs';
-import { approvalToastFor, toastFor } from './toasts.mjs';
+import {
+  approvalToastFor,
+  LONG_CMD_THRESHOLD_MS,
+  longCmdToastFor,
+  loopToastFor,
+  toastFor,
+} from './toasts.mjs';
 import { classifyUia, createLayoutMemory } from './uia-classify.mjs';
 import { DEFAULT_UIA_RULES } from './uia-rules.mjs';
 import { UiaTracker } from './uia-tracker.mjs';
@@ -87,6 +95,8 @@ let tracker = null;
 let uiaTracker = null;
 let stopWatcher = null;
 let stopGitWatch = null;
+let gitDirtyPoller = null;
+let gitDirtyCount = 0;
 let watchedWs = '';
 let slowTimer = null;
 let cursorTimer = null;
@@ -125,6 +135,9 @@ let pendingTransition = null;
 let lastDockDisplayId = null;
 let lastSentJson = '';
 let lastToastAt = 0;
+let lastLoopToastAt = 0;
+let lastLongRunningMs = 0;
+let activeRootCmd = null;
 let toastIcon = null;
 let uiaApproval = false;
 let approvalNotified = false;
@@ -174,13 +187,34 @@ function scheduleSnapshotSync() {
   snapshotSyncTimer.unref();
 }
 
+function isSprintFocusActive(now = Date.now()) {
+  return Boolean(
+    typeof prefs.sprintEndsAt === 'number' &&
+      prefs.sprintEndsAt > now &&
+      prefs.sprintPhase !== 'break'
+  );
+}
+
+function pulseDock(kind) {
+  if (dockWin && !dockWin.isDestroyed()) {
+    dockWin.webContents.send('muka:dock-pulse', { kind, ts: Date.now() });
+  }
+}
+
 function buildLiveSnapshot() {
+  const now = Date.now();
   const autoExecMode = readAutoExecutionMode();
-  const snap = deriveSnapshot(currentState, Date.now(), {
+  const snap = deriveSnapshot(currentState, now, {
     uiaApproval,
     autoExecMode,
   });
-  return hydrateSnapshot(snap);
+  const hydrated = hydrateSnapshot(snap);
+  const cmdStart = currentState.pendingRunCmdAt || activeRootCmd?.startedAt || 0;
+  hydrated.longRunningMs = longRunningMs(cmdStart, now, {
+    awaitingApproval: Boolean(hydrated.awaitingApproval),
+  });
+  hydrated.gitDirtyCount = gitDirtyCount;
+  return hydrated;
 }
 
 function broadcast(channel, payload) {
@@ -198,19 +232,36 @@ function broadcast(channel, payload) {
               ? sanitizeReactionForStream(payload)
               : channel === 'muka:git-event'
                 ? sanitizeGitEventForStream(payload)
-                : channel === 'muka:recap'
-                  ? sanitizeRecapForStream(payload)
-                  : payload;
+                : channel === 'muka:git-dirty'
+                  ? sanitizeGitDirtyForStream(payload)
+                  : channel === 'muka:recap'
+                    ? sanitizeRecapForStream(payload)
+                    : payload;
     streamWin.webContents.send(channel, streamPayload);
   }
 }
 
-function emitMomentum(reactions) {
+function emitMomentum(reactions, isChild = false) {
   if (Array.isArray(reactions)) {
     for (const r of reactions) {
       broadcast('muka:reaction', r);
       if (r?.kind === 'comeback') {
         emitCareAndPush({ action: 'reward', kind: 'comeback' });
+      } else if (r?.kind === 'loop') {
+        const now = Date.now();
+        const info = loopToastFor(r.file || momentum.loopTarget(), Boolean(prefs.streamWindow), {
+          agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
+          focusMode: Boolean(prefs.focusMode),
+          sprintActive: isSprintFocusActive(now),
+          isChild,
+          lastLoopToastAt,
+          now,
+        });
+        if (info) {
+          lastLoopToastAt = now;
+          pulseDock('loop');
+          showDesktopNotification(info.title, info.body);
+        }
       }
     }
   }
@@ -312,11 +363,26 @@ function syncGitWatcher(ws) {
     stopGitWatch();
     stopGitWatch = null;
   }
+  if (gitDirtyPoller) {
+    gitDirtyPoller.stop();
+    gitDirtyPoller = null;
+  }
   watchedWs = nextWs;
+  const handleDirty = (count) => {
+    const safe = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    if (safe !== gitDirtyCount) {
+      gitDirtyCount = safe;
+      broadcast('muka:git-dirty', { count: gitDirtyCount });
+      pushState(false);
+    }
+  };
+  gitDirtyPoller = createGitDirtyPoller(nextWs, handleDirty);
   stopGitWatch = watchGit(nextWs, (gitEv) => {
     broadcast('muka:git-event', gitEv);
     emitMomentum(momentum.onGit(gitEv));
+    gitDirtyPoller?.check(false);
   });
+  gitDirtyPoller.check(true);
 }
 
 function syncStreamWindow() {
@@ -498,6 +564,9 @@ function pushState(force = false, prebuiltSnap = null) {
       .map((c) => `${c.id}:${c.status || ''}:${c.exitCode ?? ''}:${c.output?.length || 0}`)
       .join('|'),
     recentFiles: (snap.recentFiles || []).slice(0, 5).map((f) => f.id).join('|'),
+    notes: Array.isArray(snap.notes) ? snap.notes.map((n) => `${n.id}:${n.done ? 1 : 0}:${n.text}`).join('|') : '',
+    longMin: Math.floor((snap.longRunningMs || 0) / 60_000),
+    gitDirty: snap.gitDirtyCount || 0,
     dots: (snap.turnDots || []).length,
     babies: babiesSig,
   });
@@ -507,13 +576,26 @@ function pushState(force = false, prebuiltSnap = null) {
   }
 }
 
+function buildCommandErrorMeta(rawOut, exitCode, failed, ws) {
+  if (!failed && exitCode === 0) return {};
+  const text = String(rawOut || '');
+  const errorLocation = extractErrorLocation(text, ws || currentState.workspacePath || '');
+  const errorDigest = digestError(text);
+  return {
+    ...(errorLocation ? { errorLocation } : {}),
+    ...(errorDigest ? { errorDigest } : {}),
+  };
+}
+
 function pollCommandOutput(cmdInfo) {
   if (!cmdInfo.transcriptPath) {
+    const exitCode = cmdInfo.failed ? 1 : 0;
     broadcast('muka:work-update', {
       id: cmdInfo.id,
       item: cmdInfo.item,
-      exitCode: cmdInfo.failed ? 1 : 0,
+      exitCode,
       output: '',
+      ...buildCommandErrorMeta(cmdInfo.errorText || '', exitCode, cmdInfo.failed, cmdInfo.ws),
     });
     return;
   }
@@ -523,11 +605,13 @@ function pollCommandOutput(cmdInfo) {
     if (found) {
       clearInterval(timer);
       commandPollers.delete(timer);
+      const summaryOut = found.summaryOutput || found.output || cmdInfo.errorText || '';
       broadcast('muka:work-update', {
         id: cmdInfo.id,
         item: cmdInfo.item,
         exitCode: found.exitCode,
         output: found.output,
+        ...buildCommandErrorMeta(summaryOut, found.exitCode, cmdInfo.failed, cmdInfo.ws),
       });
       const summary = parseTestSummary(found.summaryOutput || found.output);
       if (summary) {
@@ -540,16 +624,40 @@ function pollCommandOutput(cmdInfo) {
     if (Date.now() > deadline) {
       clearInterval(timer);
       commandPollers.delete(timer);
+      const exitCode = cmdInfo.failed ? 1 : 0;
       broadcast('muka:work-update', {
         id: cmdInfo.id,
         item: cmdInfo.item,
-        exitCode: cmdInfo.failed ? 1 : 0,
+        exitCode,
         output: '',
+        ...buildCommandErrorMeta(cmdInfo.errorText || '', exitCode, cmdInfo.failed, cmdInfo.ws),
       });
     }
   }, 500);
   timer.unref();
   commandPollers.add(timer);
+}
+
+function maybeNotifyLongCommand(startedAt, command, ok) {
+  const now = Date.now();
+  const elapsed = startedAt > 0 ? now - startedAt : 0;
+  if (elapsed < LONG_CMD_THRESHOLD_MS) return;
+  const info = longCmdToastFor(elapsed, ok, {
+    agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
+    focusMode: Boolean(prefs.focusMode),
+    sprintActive: isSprintFocusActive(now),
+    awaitingApproval: false,
+    isChild: false,
+    streamSafe: Boolean(prefs.streamWindow),
+    command,
+    lastToastAt,
+    now,
+  });
+  if (info) {
+    lastToastAt = now;
+    pulseDock('long-cmd');
+    showDesktopNotification(info.title, info.body);
+  }
 }
 
 function maybeNotifyToast(ev) {
@@ -658,11 +766,16 @@ function handleEvent(ev) {
         streamWin.webContents.send('muka:work', sanitizeWorkForStream(item));
       }
       if (item.kind === 'command') {
+        const startedAt = ev.ts || Date.now();
+        const ws = ev.ws || currentState.workspacePath || '';
+        activeRootCmd = { startedAt, command: item.command || '', conv: convKey };
         const queue = pendingCommands.get(convKey) || [];
         queue.push({
           id: item.id,
           item,
-          sinceIso: new Date(ev.ts || Date.now()).toISOString(),
+          startedAt,
+          ws,
+          sinceIso: new Date(startedAt).toISOString(),
           transcriptPath: ev.transcript || currentState.transcriptPath || '',
         });
         pendingCommands.set(convKey, queue.slice(-4));
@@ -693,22 +806,38 @@ function handleEvent(ev) {
       const queue = pendingCommands.get(convKey);
       const pending = queue?.shift();
       if (queue && queue.length === 0) pendingCommands.delete(convKey);
+      const errText = typeof ev.error === 'string' ? ev.error.trim() : '';
+      const startedAt = pending?.startedAt || activeRootCmd?.startedAt || 0;
+      const cmdLabel = pending?.item?.command || activeRootCmd?.command || '';
+      activeRootCmd = null;
+      lastLongRunningMs = 0;
+      if (startedAt > 0) {
+        maybeNotifyLongCommand(startedAt, cmdLabel, !errText);
+      }
       if (pending) {
         if (!pending.transcriptPath) {
           pending.transcriptPath = ev.transcript || currentState.transcriptPath || '';
         }
-        pending.failed = Boolean(typeof ev.error === 'string' && ev.error.trim());
+        pending.failed = Boolean(errText);
+        pending.errorText = errText;
         pollCommandOutput(pending);
       }
     }
   } else if (ev.kind === 'stop') {
     pendingCommands.delete(convKey);
+    const prevCmd = activeRootCmd;
+    activeRootCmd = null;
+    lastLongRunningMs = 0;
+    gitDirtyPoller?.check(false);
     const reason = String(ev.reason || '');
     if (reason !== 'USER_CANCELED') {
       const agFocusedNow = Boolean(lastTrack?.focused && !lastTrack?.minimized);
       const isError = Boolean(
         (typeof ev.error === 'string' ? ev.error.trim() : ev.error) || reason === 'ERROR'
       );
+      if (prevCmd?.startedAt) {
+        maybeNotifyLongCommand(prevCmd.startedAt, prevCmd.command, !isError);
+      }
       const recap = buildRecap(
         momentum.turnSummary(),
         { error: isError },
@@ -1233,6 +1362,10 @@ function cleanup() {
     stopGitWatch();
     stopGitWatch = null;
   }
+  if (gitDirtyPoller) {
+    gitDirtyPoller.stop();
+    gitDirtyPoller = null;
+  }
   if (streamWin && !streamWin.isDestroyed()) {
     streamWin.close();
     streamWin = null;
@@ -1365,6 +1498,9 @@ function createWindow() {
 
   dockWin.webContents.on('did-finish-load', () => {
     dockWin.webContents.send('muka:prefs-changed', prefs);
+    if (gitDirtyCount > 0) {
+      dockWin.webContents.send('muka:git-dirty', { count: gitDirtyCount });
+    }
     pushState(true);
   });
 
@@ -1383,17 +1519,24 @@ function createWindow() {
   registerHotkeys();
 
   slowTimer = setInterval(() => {
+    const now = Date.now();
     if (
       shouldQuitForMissingAg({
         startedAt: overlayStartedAt,
         agFound: Boolean(lastTrack?.found),
         missingSince: agMissingSince,
-        now: Date.now(),
+        now,
       })
     ) {
       quitOverlay();
       return;
     }
+    const cmdStart = currentState.pendingRunCmdAt || activeRootCmd?.startedAt || 0;
+    const lrMs = longRunningMs(cmdStart, now, { awaitingApproval: Boolean(uiaApproval) });
+    if (lrMs > 0 && lastLongRunningMs === 0) {
+      pulseDock('long-cmd');
+    }
+    lastLongRunningMs = lrMs;
     pollAwayBabies();
     evaluatePresence(false);
     pushState(false);
@@ -1577,7 +1720,23 @@ ipcMain.handle('muka:get-turn', (e) => {
   if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
     return sanitizeTurnStepsForStream(steps);
   }
-  return steps;
+  const ws = currentState.workspacePath || '';
+  return steps.map((step) => {
+    const isErr =
+      Boolean(step.error) ||
+      step.state === 'error' ||
+      (step.work?.kind === 'command' && typeof step.work.exitCode === 'number' && step.work.exitCode !== 0);
+    if (!isErr) return step;
+    const rawText = [step.error || '', step.work?.output || ''].filter(Boolean).join('\n');
+    const errorLocation = extractErrorLocation(rawText, ws);
+    const errorDigest = digestError(rawText);
+    if (!errorLocation && !errorDigest) return step;
+    return {
+      ...step,
+      ...(errorLocation ? { errorLocation } : {}),
+      ...(errorDigest ? { errorDigest } : {}),
+    };
+  });
 });
 
 ipcMain.handle('muka:open-file', (e, target) => {

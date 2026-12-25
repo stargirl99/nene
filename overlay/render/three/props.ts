@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import type { PropId } from '../../actor/types.ts';
+import type { DeskPropId } from '../types.ts';
 import { addOutline, PALETTE, toon } from './materials.ts';
 
 export type ActivePropKey = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier';
+export type DeskPropKey = DeskPropId;
 
 export interface PropAnchors {
+  root?: THREE.Object3D;
   chest?: THREE.Object3D;
   hips?: THREE.Object3D;
   handR?: THREE.Object3D;
@@ -13,7 +16,10 @@ export interface PropAnchors {
 export interface PropsHandle {
   group: THREE.Group;
   byId: Record<ActivePropKey, THREE.Group>;
+  deskById: Record<DeskPropKey, THREE.Group>;
   setProp(prop: PropId): void;
+  setDeskProp(desk: string | null): void;
+  setDeskGrounded(grounded: boolean): void;
   dispose(): void;
 }
 
@@ -217,17 +223,157 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
     group.add(magnifier);
   }
 
+  // Shop-only cozy desk props placed neatly beside Nene's feet when grounded
+  const deskHolder = new THREE.Group();
+  deskHolder.name = 'desk_props_holder';
+  deskHolder.position.set(-48, 0, 8);
+
+  // Desk 1: Tufted cushion
+  const deskCushion = new THREE.Group();
+  deskCushion.name = 'desk_prop_cushion';
+  const cushBody = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(16, 17, 7, 18)), toon(PALETTE.terracotta)),
+    1.1
+  );
+  cushBody.position.y = 3.5;
+  const cushPipe = new THREE.Mesh(
+    track(new THREE.TorusGeometry(16.2, 1.2, 8, 20)),
+    toon(PALETTE.amber)
+  );
+  cushPipe.rotation.x = Math.PI / 2;
+  cushPipe.position.y = 6.2;
+  const cushBtn = new THREE.Mesh(track(new THREE.SphereGeometry(2.1, 8, 8)), toon(PALETTE.cream));
+  cushBtn.scale.set(1, 0.55, 1);
+  cushBtn.position.y = 7.1;
+  deskCushion.add(cushBody, cushPipe, cushBtn);
+
+  // Desk 2: Warm brass desk lamp
+  const deskLamp = new THREE.Group();
+  deskLamp.name = 'desk_prop_lamp';
+  const lampBase = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(9.5, 10.5, 3, 16)), toon(PALETTE.darkProp)),
+    1.0
+  );
+  lampBase.position.y = 1.5;
+  const lampStem = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(1.6, 1.8, 26, 10)), toon(PALETTE.brass)),
+    0.7
+  );
+  lampStem.position.set(-2, 14, 0);
+  lampStem.rotation.z = -0.14;
+  const lampShade = addOutline(
+    new THREE.Mesh(track(new THREE.ConeGeometry(10.5, 11, 16)), toon(PALETTE.amber)),
+    1.0
+  );
+  lampShade.position.set(3, 27, 0);
+  lampShade.rotation.z = -0.32;
+  const lampBulbMat = track(new THREE.MeshBasicMaterial({ color: 0xffe8b6 }));
+  const lampBulb = new THREE.Mesh(track(new THREE.SphereGeometry(3.2, 10, 8)), lampBulbMat);
+  lampBulb.position.set(4.5, 22.5, 0);
+  deskLamp.add(lampBase, lampStem, lampShade, lampBulb);
+
+  // Desk 3: Potted fern
+  const deskFern = new THREE.Group();
+  deskFern.name = 'desk_prop_fern';
+  const fernPot = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(9, 7, 13, 14)), toon(PALETTE.terracotta)),
+    1.0
+  );
+  fernPot.position.y = 6.5;
+  const fernSoil = new THREE.Mesh(track(new THREE.CircleGeometry(8.2, 12)), toon('#3B2A22'));
+  fernSoil.rotation.x = -Math.PI / 2;
+  fernSoil.position.y = 13.1;
+  deskFern.add(fernPot, fernSoil);
+  const frondAngles = [-0.75, -0.35, 0, 0.38, 0.78];
+  const frondGeo = track(new THREE.ConeGeometry(3.6, 16, 6));
+  const frondMat = toon(PALETTE.sage);
+  for (let i = 0; i < frondAngles.length; i++) {
+    const a = frondAngles[i];
+    const frond = addOutline(new THREE.Mesh(frondGeo, frondMat), 0.7);
+    frond.position.set(Math.sin(a) * 6.5, 18.5 - Math.abs(a) * 3.5, Math.cos(a) * 2.5 - 1);
+    frond.rotation.z = -a * 0.9;
+    frond.rotation.x = (i % 2 === 0 ? 1 : -1) * 0.16;
+    deskFern.add(frond);
+  }
+
+  // Desk 4: Gooseneck pour-over kettle
+  const deskKettle = new THREE.Group();
+  deskKettle.name = 'desk_prop_kettle';
+  const kettleBody = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(7.2, 9.8, 17, 16)), toon(PALETTE.slate)),
+    1.0
+  );
+  kettleBody.position.y = 8.5;
+  const kettleLid = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(6.8, 7.2, 2.2, 14)), toon(PALETTE.darkProp)),
+    0.8
+  );
+  kettleLid.position.y = 17.8;
+  const kettleKnob = new THREE.Mesh(track(new THREE.SphereGeometry(2.1, 8, 8)), toon(PALETTE.amber));
+  kettleKnob.position.y = 20.2;
+  const kettleHandle = addOutline(
+    new THREE.Mesh(track(new THREE.TorusGeometry(5.5, 1.3, 8, 14, Math.PI)), toon(PALETTE.darkProp)),
+    0.8
+  );
+  kettleHandle.rotation.z = -Math.PI / 2;
+  kettleHandle.position.set(8.8, 10, 0);
+  const spoutCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-8.2, 4.5, 0),
+    new THREE.Vector3(-14.5, 8.5, 0),
+    new THREE.Vector3(-15.5, 16.5, 0),
+    new THREE.Vector3(-18.5, 18, 0),
+  ]);
+  const kettleSpout = addOutline(
+    new THREE.Mesh(track(new THREE.TubeGeometry(spoutCurve, 12, 1.2, 8, false)), toon(PALETTE.slate)),
+    0.7
+  );
+  deskKettle.add(kettleBody, kettleLid, kettleKnob, kettleHandle, kettleSpout);
+
+  const deskById: Record<DeskPropKey, THREE.Group> = {
+    'desk-cushion': deskCushion,
+    'desk-lamp': deskLamp,
+    'desk-fern': deskFern,
+    'desk-kettle': deskKettle,
+  };
+  for (const g of Object.values(deskById)) {
+    g.visible = false;
+    deskHolder.add(g);
+  }
+  if (anchors?.root) {
+    anchors.root.add(deskHolder);
+  } else {
+    group.add(deskHolder);
+  }
+
   for (const g of Object.values(byId)) {
     g.visible = false;
+  }
+
+  let activeDesk: string | null = null;
+  let deskGrounded = true;
+
+  function syncDeskVisibility() {
+    for (const [key, obj] of Object.entries(deskById)) {
+      obj.visible = deskGrounded && key === activeDesk;
+    }
   }
 
   return {
     group,
     byId,
+    deskById,
     setProp(prop: PropId) {
       for (const [key, obj] of Object.entries(byId)) {
         obj.visible = key === prop;
       }
+    },
+    setDeskProp(desk: string | null) {
+      activeDesk = desk || null;
+      syncDeskVisibility();
+    },
+    setDeskGrounded(grounded: boolean) {
+      deskGrounded = Boolean(grounded);
+      syncDeskVisibility();
     },
     dispose() {
       for (const d of ownedDisposables) d.dispose();

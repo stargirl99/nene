@@ -274,11 +274,11 @@ button:focus-visible {
 /* Tabbed notebook context menu (care · closet · settings) */
 .ctx-menu {
   position: fixed;
-  width: 232px;
+  width: 236px;
   max-height: min(296px, calc(100vh - 16px));
   display: flex;
   flex-direction: column;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: var(--r-2);
   background: var(--paper-raised);
   border: 1px solid var(--line-strong);
@@ -296,16 +296,16 @@ button:focus-visible {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  height: 20px;
-  padding: 0 2px 2px;
+  height: 18px;
+  padding: 0 2px 1px;
   flex-shrink: 0;
 }
 
 .ctx-title {
   font-family: var(--font-display);
   font-style: italic;
-  font-size: 15px;
-  line-height: 18px;
+  font-size: 14px;
+  line-height: 17px;
   color: var(--ink);
 }
 
@@ -321,16 +321,16 @@ button:focus-visible {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   border-bottom: 1px solid var(--line);
-  margin-bottom: 4px;
+  margin-bottom: 3px;
   flex-shrink: 0;
 }
 
 .ctx-tab {
-  height: 21px;
+  height: 19px;
   border: none;
   background: transparent;
   font-family: var(--font-ui);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ink-3);
   cursor: pointer;
   transition: color 150ms var(--ease);
@@ -359,17 +359,48 @@ button:focus-visible {
 .ctx-body {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
 }
 
+.ctx-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-bottom: 4px;
+  flex-shrink: 0;
+}
+
+.ctx-subtab {
+  flex: 1;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--paper);
+  color: var(--ink-3);
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.ctx-subtab:hover {
+  color: var(--ink);
+}
+
+.ctx-subtab.active {
+  border-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 16%, var(--paper));
+  color: var(--amber);
+}
+
 .ctx-actions-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  margin-bottom: 4px;
+  gap: 3px;
+  margin-bottom: 3px;
 }
 
 .ctx-actions-row .ctx-action-btn:nth-child(3):last-child {
@@ -377,14 +408,14 @@ button:focus-visible {
 }
 
 .ctx-action-btn {
-  height: 26px;
-  padding: 0 8px;
+  height: 23px;
+  padding: 0 7px;
   border-radius: var(--r-1);
   border: 1px solid var(--line);
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: pointer;
   transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
 }
@@ -397,15 +428,15 @@ button:focus-visible {
 .ctx-swatch-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4px;
+  gap: 3px;
 }
 
 .ctx-swatch {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 3px 6px;
+  gap: 5px;
+  min-height: 36px;
+  padding: 2px 5px;
   border-radius: var(--r-1);
   border: 1px solid var(--line);
   background: var(--paper);
@@ -439,8 +470,8 @@ button:focus-visible {
 }
 
 .ctx-swatch-icon {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
   color: var(--ink-2);
   display: inline-flex;
@@ -449,8 +480,8 @@ button:focus-visible {
 }
 
 .ctx-swatch-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
 }
 
 .ctx-swatch-text {
@@ -461,8 +492,8 @@ button:focus-visible {
 
 .ctx-swatch-label {
   font-family: var(--font-ui);
-  font-size: 11px;
-  line-height: 1.2;
+  font-size: 10.5px;
+  line-height: 1.15;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -471,13 +502,13 @@ button:focus-visible {
 
 .ctx-swatch-hint {
   font-family: var(--font-pixel);
-  font-size: 9px;
+  font-size: 8.5px;
   color: var(--ink-3);
 }
 
 .ctx-toggle-row {
   width: 100%;
-  height: 18px;
+  height: 16px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -489,7 +520,7 @@ button:focus-visible {
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: 10.5px;
   cursor: pointer;
   transition: background-color 140ms var(--ease);
 }
@@ -500,7 +531,7 @@ button:focus-visible {
 
 .ctx-toggle-pill {
   font-family: var(--font-pixel);
-  font-size: 9.5px;
+  font-size: 9px;
   color: var(--ink-3);
 }
 
@@ -509,24 +540,24 @@ button:focus-visible {
 }
 
 .ctx-seg-row {
-  height: 20px;
+  height: 18px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
   padding: 0 4px;
 }
 
 .ctx-seg-label {
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ink-2);
 }
 
 .ctx-seg-group {
   display: inline-flex;
-  gap: 2px;
+  gap: 1px;
   padding: 1px;
   border-radius: var(--r-1);
   background: var(--desk);
@@ -534,14 +565,15 @@ button:focus-visible {
 }
 
 .ctx-seg-chip {
-  height: 16px;
-  padding: 0 6px;
+  height: 14px;
+  padding: 0 5px;
   border: none;
   border-radius: var(--r-1);
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-pixel);
-  font-size: 9.5px;
+  font-size: 9px;
+  line-height: 14px;
   cursor: pointer;
   transition: background-color 140ms var(--ease), color 140ms var(--ease);
 }
@@ -560,14 +592,14 @@ button:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  margin-top: 3px;
-  padding-top: 3px;
+  margin-top: 2px;
+  padding-top: 2px;
   border-top: 1px solid var(--line);
   flex-shrink: 0;
 }
 
 .ctx-footer-btn {
-  height: 20px;
+  height: 19px;
   padding: 0 5px;
   border: none;
   border-radius: var(--r-1);
@@ -779,6 +811,46 @@ button:focus-visible {
 .wc-out {
   color: var(--ink);
   padding-left: 12px;
+}
+
+.wc-digest {
+  padding: 3px 10px 4px;
+  color: var(--rose);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.wc-err-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px 5px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 3px;
+}
+
+.wc-err-btn {
+  height: 19px;
+  padding: 0 7px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line-strong);
+  background: var(--desk);
+  color: var(--amber);
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.wc-err-btn:hover {
+  border-color: var(--amber);
+  color: var(--ink);
+}
+
+.wc-copy-btn {
+  color: var(--ink-2);
 }
 
 .wc-op {
@@ -1142,6 +1214,39 @@ body.stream-mode .interactive {
   color: var(--ink);
 }
 
+.timeline-digest {
+  padding: 0 8px 4px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--rose);
+}
+
+.timeline-err-row {
+  padding: 0 8px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.timeline-err-btn {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--desk);
+  color: var(--amber);
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.timeline-err-btn:hover {
+  border-color: var(--amber);
+  color: var(--ink);
+}
+
 .timeline-detail {
   padding: 6px 8px 8px;
   border-top: 1px solid var(--line);
@@ -1236,9 +1341,21 @@ body.stream-mode .interactive {
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
   white-space: nowrap;
+  cursor: pointer;
   z-index: 4;
   pointer-events: auto;
   opacity: 0.55;
+}
+
+.sprint-chip[data-phase="break"] {
+  border-color: var(--sage);
+  color: var(--sage);
+}
+
+.sprint-chip[data-phase="offer-break"] {
+  border-color: var(--amber);
+  color: var(--amber);
+  opacity: 0.92;
 }
 
 .sprint-chip[hidden] {

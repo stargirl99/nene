@@ -203,6 +203,12 @@ export function sanitizeWorkUpdateForStream(payload) {
   };
 }
 
+export function sanitizeGitDirtyForStream(payload) {
+  if (!payload || typeof payload !== 'object') return { count: 0 };
+  const n = Number(payload.count);
+  return { count: Number.isFinite(n) && n > 0 ? Math.floor(n) : 0 };
+}
+
 export function sanitizeSnapshotForStream(snap) {
   if (!snap || typeof snap !== 'object') return snap;
 
@@ -251,11 +257,17 @@ export function sanitizeSnapshotForStream(snap) {
   if (typeof snap.xp === 'number') out.xp = snap.xp;
   if (typeof snap.level === 'number') out.level = snap.level;
   if (typeof snap.focusMode === 'boolean') out.focusMode = snap.focusMode;
+  if (typeof snap.longRunningMs === 'number' && Number.isFinite(snap.longRunningMs)) {
+    out.longRunningMs = Math.max(0, Math.floor(snap.longRunningMs));
+  }
+  if (typeof snap.gitDirtyCount === 'number' && Number.isFinite(snap.gitDirtyCount)) {
+    out.gitDirtyCount = Math.max(0, Math.floor(snap.gitDirtyCount));
+  }
   if (snap.prefs && typeof snap.prefs === 'object') out.prefs = sanitizePrefsForStream(snap.prefs);
   if (snap.recap && typeof snap.recap === 'object') out.recap = sanitizeRecapForStream(snap.recap);
   if (snap.sprint && typeof snap.sprint === 'object') {
     const sprint = {};
-    for (const k of ['active', 'mode', 'kind', 'startedAt', 'endsAt', 'durationMs', 'remainingMs']) {
+    for (const k of ['active', 'mode', 'kind', 'phase', 'preset', 'startedAt', 'endsAt', 'durationMs', 'remainingMs']) {
       const v = snap.sprint[k];
       if (typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string') {
         sprint[k] = v;

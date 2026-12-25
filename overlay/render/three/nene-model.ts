@@ -37,6 +37,8 @@ export interface OutfitConfig {
   neck?: string | null;
   muka?: string | null;
   hoodie?: string | null;
+  desk?: string | null;
+  mukaSkin?: string | null;
   coat?: boolean;
   blanket?: boolean;
 }
@@ -758,8 +760,8 @@ export function buildNene(): NeneRig {
   blanket.visible = false;
   hips.add(blanket);
 
-  // Task props parented to chest / hips / handR so they follow breathing, bobbing, and arm motion
-  const props: PropsHandle = buildProps({ chest, hips, handR: armR.hand });
+  // Task props parented to chest / hips / handR and desk props parented to root
+  const props: PropsHandle = buildProps({ root, chest, hips, handR: armR.hand });
 
   // Invisible raycastable hit capsule covering Nene's 122x132 silhouette
   const hitMat = track(
@@ -834,6 +836,7 @@ export function buildNene(): NeneRig {
       hoodieMat.color.set(pal.main);
       hoodieDarkMat.color.set(pal.dark);
       sleeveMat.color.set(coatOn ? WARDROBE_PALETTES['winter-coat'].main : pal.main);
+      props.setDeskProp(o?.desk ?? null);
     },
     setHeadphones(on: boolean) {
       hpHead.visible = on;
@@ -844,6 +847,7 @@ export function buildNene(): NeneRig {
     },
     setGrounded(grounded: boolean) {
       shadow.visible = grounded;
+      props.setDeskGrounded(grounded);
     },
     setSitHem(amount: number) {
       const a = Math.max(0, Math.min(1, amount));

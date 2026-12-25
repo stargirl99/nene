@@ -153,6 +153,7 @@ export class ThreeRenderer implements Renderer {
       this.sceneHandle.scene.add(this.muka.root);
       if (this.outfit) {
         this.nene.setOutfit(this.outfit);
+        this.muka.setSkin(this.outfit.mukaSkin ?? null);
         this.animator.setForcedHeadphones(Boolean(this.outfit.headphones));
       }
       this.renderAccum = 1;
@@ -199,6 +200,10 @@ export class ThreeRenderer implements Renderer {
   public setOutfit(outfit: RendererOutfit | null): void {
     this.outfit = outfit;
     this.nene?.setOutfit(outfit);
+    this.muka?.setSkin(outfit?.mukaSkin ?? null);
+    for (const entry of this.babyRigs.values()) {
+      entry.rig.setSkin(outfit?.mukaSkin ?? null);
+    }
     this.animator?.setForcedHeadphones(Boolean(outfit?.headphones));
   }
 
@@ -232,6 +237,7 @@ export class ThreeRenderer implements Renderer {
       let entry = this.babyRigs.get(baby.id);
       if (!entry) {
         const rig = buildMuka(0.45);
+        rig.setSkin(this.outfit?.mukaSkin ?? null);
         const scroll = new THREE.Group();
         const scrollGeo = new THREE.CylinderGeometry(2.2, 2.2, 9, 8);
         const roll = addOutline(new THREE.Mesh(scrollGeo, toon(PALETTE.cream)), 0.6);

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sanitizeCommandForStream,
+  sanitizeGitDirtyForStream,
   sanitizeGitEventForStream,
   sanitizeReactionForStream,
   sanitizeSnapshotForStream,
@@ -289,4 +290,48 @@ test('sanitizeSnapshotForStream preserves real overlay/prefs.mjs keys and strips
   assert.equal(sanitized.prefs.outfit.head, 'beanie');
   assert.equal('layout' in sanitized.prefs, false);
   assert.equal('secretNote' in sanitized.prefs, false);
+});
+
+test('stream sanitization strips errorLocation, errorDigest, and notes[] while preserving gitDirtyCount', () => {
+  const upd = sanitizeWorkUpdateForStream({
+    id: 'cmd-err-1',
+    exitCode: 1,
+    output: 'Error at C:\\repo\\secret.ts:42',
+    errorLocation: { file: 'C:\\repo\\secret.ts', line: 42 },
+    errorLoc: { file: 'C:\\repo\\secret.ts', line: 42 },
+    errorDigest: 'syntax error - check brackets or typos',
+    item: {
+      id: 'cmd-err-1',
+      kind: 'command',
+      ts: 50,
+      command: 'node secret.ts',
+      exitCode: 1,
+      errorLocation: { file: 'C:\\repo\\secret.ts', line: 42 },
+      errorDigest: 'syntax error - check brackets or typos',
+    },
+  });
+  const updJson = JSON.stringify(upd);
+  assert.ok(!updJson.includes('secret.ts'));
+  assert.ok(!updJson.includes('syntax error'));
+  assert.equal('errorLocation' in upd, false);
+  assert.equal('errorDigest' in upd, false);
+
+  const snap = sanitizeSnapshotForStream({
+    state: 'running',
+    gitDirtyCount: 7,
+    longRunningMs: 145_000,
+    notes: [
+      { id: 'n1', text: 'call boss about launch', done: false, ts: 10 },
+      { id: 'n2', text: 'rotate prod key', done: true, ts: 20 },
+    ],
+  });
+  const snapJson = JSON.stringify(snap);
+  assert.ok(!snapJson.includes('call boss'));
+  assert.ok(!snapJson.includes('rotate prod key'));
+  assert.equal('notes' in snap, false);
+  assert.equal(snap.gitDirtyCount, 7);
+  assert.equal(snap.longRunningMs, 145_000);
+
+  assert.deepEqual(sanitizeGitDirtyForStream({ count: 3, files: ['secret.ts'] }), { count: 3 });
+  assert.deepEqual(sanitizeGitDirtyForStream({ count: -2 }), { count: 0 });
 });

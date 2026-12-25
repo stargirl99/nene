@@ -100,6 +100,16 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
     ipcRenderer.on('muka:git-event', handler);
     return () => ipcRenderer.removeListener('muka:git-event', handler);
   },
+  onGitDirty: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('muka:git-dirty', handler);
+    return () => ipcRenderer.removeListener('muka:git-dirty', handler);
+  },
+  onDockPulse: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('muka:dock-pulse', handler);
+    return () => ipcRenderer.removeListener('muka:dock-pulse', handler);
+  },
   onTestSummary: (cb) => {
     const handler = (_e, summary) => cb(summary);
     ipcRenderer.on('muka:test-summary', handler);

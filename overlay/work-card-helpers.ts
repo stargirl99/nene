@@ -17,6 +17,11 @@ export interface OpenFileRequest {
   matchLine?: string;
 }
 
+export interface ErrorLocation {
+  file: string;
+  line: number;
+}
+
 export interface WorkItem {
   id: string;
   ts: number;
@@ -37,6 +42,9 @@ export interface WorkItem {
   hidden?: boolean;
   exitCode?: number;
   output?: string;
+  errorLocation?: ErrorLocation | null;
+  errorLoc?: ErrorLocation | null;
+  errorDigest?: string | null;
 }
 
 export function formatFileLabel(file?: string, line?: number): string {

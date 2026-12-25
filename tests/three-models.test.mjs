@@ -224,3 +224,48 @@ test('all Nene toon materials retain orthographic-safe Fresnel rim shader (inclu
   nene.dispose();
 });
 
+test('desk props toggle cleanly via nene.setOutfit and hide when airborne', () => {
+  const nene = buildNene();
+  const keys = ['desk-cushion', 'desk-lamp', 'desk-fern', 'desk-kettle'];
+  for (const k of keys) {
+    assert.ok(nene.props.deskById[k], `missing 3D desk prop ${k}`);
+    assert.equal(nene.props.deskById[k].visible, false);
+  }
+
+  for (const k of keys) {
+    nene.setOutfit({ desk: k });
+    for (const other of keys) {
+      assert.equal(nene.props.deskById[other].visible, other === k);
+    }
+  }
+
+  nene.setGrounded(false);
+  for (const k of keys) {
+    assert.equal(nene.props.deskById[k].visible, false, 'desk prop must hide when airborne');
+  }
+  nene.setGrounded(true);
+  assert.equal(nene.props.deskById['desk-kettle'].visible, true);
+
+  nene.dispose();
+});
+
+test('muka.setSkin applies all shop skin palettes without allocating geometries', () => {
+  const muka = buildMuka(1);
+  const headMesh = muka.root.getObjectByName('muka_head_mesh');
+  assert.ok(headMesh && headMesh.material?.isMeshToonMaterial);
+
+  const expectedHex = {
+    'muka-jade': 0x5e8e72,
+    'muka-indigo': 0x505e8c,
+    'muka-sakura': 0xc97f94,
+    'muka-amber': 0xc99346,
+  };
+  for (const [skin, hex] of Object.entries(expectedHex)) {
+    muka.setSkin(skin);
+    assert.equal(headMesh.material.color.getHex(), hex, `expected ${skin} head color`);
+  }
+  muka.setSkin(null);
+  assert.equal(headMesh.material.color.getHex(), 0x8a5a42);
+  muka.dispose();
+});
+
