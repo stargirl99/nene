@@ -17,6 +17,7 @@
       "xp": 62,
       "level": 7,
       "nextLevelXp": 439,
+      "stars": 84,
       "pats": 14,
       "snacks": 6,
       "tasksCompleted": 12,
@@ -25,6 +26,7 @@
       "streak": 4
     },
     "work": [],
+    "commands": [],
     "turnDots": [],
     "babies": {},
     "log": [
@@ -52,6 +54,7 @@
       "xp": 195,
       "level": 7,
       "nextLevelXp": 439,
+      "stars": 84,
       "pats": 15,
       "snacks": 6,
       "tasksCompleted": 12,
@@ -76,14 +79,19 @@
           { "op": "+", "text": "  return { from: m[1], to: m[2] };" },
           { "op": " ", "text": "}" }
         ]
-      },
+      }
+    ],
+    "commands": [
       {
         "id": "w2",
         "kind": "command",
         "ts": 1766558470000,
+        "conv": "c1",
         "command": "npm test",
+        "status": "ok",
         "exitCode": 0,
-        "output": "# pass 166\n# fail 0"
+        "durationMs": 1420,
+        "output": "# pass 291\n# fail 0"
       }
     ],
     "turnDots": [
@@ -121,6 +129,7 @@
       "xp": 195,
       "level": 7,
       "nextLevelXp": 439,
+      "stars": 84,
       "pats": 15,
       "snacks": 6,
       "tasksCompleted": 12,
@@ -128,12 +137,15 @@
       "errorsSurvived": 3,
       "streak": 4
     },
-    "work": [
+    "work": [],
+    "commands": [
       {
         "id": "w3",
         "kind": "command",
         "ts": 1766558515000,
-        "command": "npm run install-plugin"
+        "conv": "c1",
+        "command": "npm run install-plugin",
+        "status": "running"
       }
     ],
     "turnDots": [{ "error": false }, { "error": false }, { "error": false }],
@@ -158,6 +170,7 @@
       "xp": 195,
       "level": 7,
       "nextLevelXp": 439,
+      "stars": 84,
       "pats": 15,
       "snacks": 6,
       "tasksCompleted": 12,
@@ -166,6 +179,19 @@
       "streak": 0
     },
     "work": [],
+    "commands": [
+      {
+        "id": "w4",
+        "kind": "command",
+        "ts": 1766558530000,
+        "conv": "c1",
+        "command": "node --test tests/parser.test.mjs",
+        "status": "error",
+        "exitCode": 1,
+        "durationMs": 620,
+        "output": "not ok 1 - parseBranch\nAssertionError: expected 'feat/dock', got 'feat'"
+      }
+    ],
     "turnDots": [{ "error": false }, { "error": true }],
     "babies": {},
     "log": []

@@ -9,9 +9,9 @@ import { appendEvent } from './events.mjs';
 import { openFileInEditor } from './open-file.mjs';
 import { ensureOverlay } from '../overlay/launcher.mjs';
 import {
+  SNACKS,
   deriveSnapshot,
-  extractLatestReasoningFromTranscript,
-  findToolOutput,
+  hydrateSnapshot,
   loadSnapshot,
   resolveDataDir,
 } from './state.mjs';
@@ -56,22 +56,11 @@ function readAppHtml() {
 
 function getSnapshot() {
   const { state } = loadSnapshot(DATA_DIR);
-  const snap = deriveSnapshot(state);
-  if (snap.transcriptPath) {
-    if (snap.lockedIn && !snap.isPreview) {
-      const thought = extractLatestReasoningFromTranscript(snap.transcriptPath, snap.turnStartedAt);
-      if (thought) snap.reasoning = thought;
-    }
-    if (Array.isArray(snap.work) && snap.work.length) {
-      snap.work = snap.work.map((item) => {
-        if (item.kind !== 'command' || typeof item.exitCode === 'number') return item;
-        const found = findToolOutput(snap.transcriptPath, new Date(item.ts).toISOString());
-        return found ? { ...item, exitCode: found.exitCode, output: found.output } : item;
-      });
-    }
-  }
-  return snap;
+  return hydrateSnapshot(deriveSnapshot(state));
 }
+
+const SNACK_KEYS = Object.keys(SNACKS);
+const SNACK_ENUM = /** @type {[string, ...string[]]} */ (SNACK_KEYS);
 
 function emitCare(care) {
   appendEvent(DATA_DIR, {
@@ -159,11 +148,11 @@ server.registerTool(
   {
     title: 'Interact with Nene & Muka',
     description:
-      'Pet Nene, tickle Muka, or toss them a snack (matcha, espresso, pocky, or leaf) from the conversation.',
+      'Pet Nene, tickle Muka, or toss them a snack (pocky, leaf, matcha, espresso, boba, or ramen) from the conversation.',
     inputSchema: {
       action: z.enum(['pet_nene', 'tickle_muka', 'feed']).describe('Interaction to perform'),
       snack: z
-        .enum(['matcha', 'espresso', 'pocky', 'leaf'])
+        .enum(SNACK_ENUM)
         .optional()
         .describe('Snack type when action is feed'),
     },
@@ -237,7 +226,7 @@ server.registerTool(
     title: 'Feed snack',
     description: 'App-only handler for tossing a snack to Nene & Muka.',
     inputSchema: {
-      snack: z.enum(['matcha', 'espresso', 'pocky', 'leaf']).optional(),
+      snack: z.enum(SNACK_ENUM).optional(),
     },
     _meta: APP_ONLY,
   },

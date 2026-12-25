@@ -32,7 +32,7 @@ export interface TimelineOptions {
   streamSafe?: boolean;
   onReplay?: (step: TimelineStep) => void;
   onOpenFile?: (target: OpenFileRequest) => void;
-  onClose?: () => void;
+  onClose?: (restoreFocus?: boolean) => void;
 }
 
 export interface TimelinePanel {
@@ -40,7 +40,7 @@ export interface TimelinePanel {
   isOpen(): boolean;
   open(steps: TimelineStep[], anchor: { x: number; y: number }, opts?: TimelineOptions): void;
   update(steps: TimelineStep[]): void;
-  close(): void;
+  close(restoreFocus?: boolean): void;
 }
 
 function formatClock(ts: number): string {
@@ -53,6 +53,7 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
   const el = document.createElement('aside');
   el.className = 'timeline-panel interactive';
   el.hidden = true;
+  el.tabIndex = -1;
   el.setAttribute('role', 'dialog');
   el.setAttribute('aria-label', 'This turn timeline');
 
@@ -244,18 +245,19 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
     el.style.top = `${top}px`;
   }
 
-  function close(): void {
+  function close(restoreFocus = true): void {
     if (!openState) return;
     openState = false;
     el.hidden = true;
-    options.onClose?.();
+    options.onClose?.(restoreFocus);
   }
 
-  closeBtn.addEventListener('click', () => close());
+  closeBtn.addEventListener('click', () => close(true));
 
   window.addEventListener('keydown', (e) => {
     if (openState && e.key === 'Escape') {
-      close();
+      e.preventDefault();
+      close(true);
     }
   });
 
@@ -270,6 +272,7 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
       el.hidden = false;
       render();
       positionNear(anchor);
+      closeBtn.focus();
     },
     update(steps) {
       currentSteps = Array.isArray(steps) ? steps : [];

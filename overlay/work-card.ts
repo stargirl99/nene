@@ -336,6 +336,7 @@ export function pushWorkCard(item: WorkItem) {
       window.setTimeout(() => entry.el.classList.remove('wc-opened'), 650);
       return;
     }
+    if (streamSafeMode || entry.item.kind === 'read') return;
     entry.expanded = !entry.expanded;
     repopulateCard(entry);
     if (!entry.expanded) {

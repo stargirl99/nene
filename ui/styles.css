@@ -25,7 +25,8 @@ button {
 }
 
 button:focus-visible,
-select:focus-visible {
+select:focus-visible,
+[role="button"]:focus-visible {
   outline: 1.5px solid var(--amber);
   outline-offset: 2px;
 }
@@ -73,6 +74,9 @@ select:focus-visible {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-right {
@@ -177,6 +181,7 @@ select:focus-visible {
   }
 }
 
+.shell.compact .preview-bar,
 .shell.compact .care-strip,
 .shell.compact .feed-section {
   display: none;
@@ -405,6 +410,7 @@ select:focus-visible {
 
 .care-shelf {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -414,35 +420,56 @@ select:focus-visible {
 
 .snack-shelf {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .snack-btn {
   width: 32px;
-  height: 32px;
+  min-height: 36px;
+  padding: 2px 0;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 1px;
   border-radius: var(--r-1);
   color: var(--ink-2);
-  transition: transform 160ms var(--ease), color 160ms var(--ease), background-color 160ms var(--ease);
+  transition: transform 160ms var(--ease), color 160ms var(--ease), background-color 160ms var(--ease), opacity 150ms var(--ease);
 }
 
 .snack-btn svg {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
 }
 
-.snack-btn:hover {
+.snack-cost {
+  font-family: var(--font-pixel);
+  font-size: 8.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.snack-btn:hover:not(:disabled) {
   transform: translateY(-2px);
   color: var(--ink);
   background: var(--paper);
 }
 
-.snack-btn:active {
+.snack-btn:hover:not(:disabled) .snack-cost {
+  color: var(--amber);
+}
+
+.snack-btn:active:not(:disabled) {
   transform: translateY(0);
   background: var(--paper-raised);
+}
+
+.snack-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
 
 .text-actions {
@@ -488,23 +515,31 @@ select:focus-visible {
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  padding: 6px 12px 0;
+  padding: 6px 10px 0;
   border-bottom: 1px solid var(--line);
   background: var(--desk);
   flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.folder-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .folder-tab {
   position: relative;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: var(--r-1) var(--r-1) 0 0;
   border: 1px solid transparent;
   border-bottom: none;
   font-family: var(--font-display);
   font-style: italic;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.1;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--ink-3);
   transition: color 150ms var(--ease), background-color 150ms var(--ease);
 }
@@ -742,6 +777,7 @@ select:focus-visible {
   font-family: var(--font-code);
   font-size: 11px;
   color: var(--ink);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -787,6 +823,100 @@ select:focus-visible {
 .pane-line.del {
   background: color-mix(in srgb, var(--rose) 11%, transparent);
   color: var(--ink);
+}
+
+/* Commands feed cards inside side pane */
+.cmd-card {
+  border-radius: var(--r-2);
+  background: var(--paper-raised);
+  border: 1px solid var(--line);
+  box-shadow: inset 3px 0 0 var(--amber);
+  overflow: hidden;
+  flex-shrink: 0;
+  margin-bottom: 6px;
+  transition: border-color 140ms var(--ease);
+}
+
+.cmd-card[data-status="running"] { box-shadow: inset 3px 0 0 var(--amber); }
+.cmd-card[data-status="ok"] { box-shadow: inset 3px 0 0 var(--sage); }
+.cmd-card[data-status="err"] { box-shadow: inset 3px 0 0 var(--rose); }
+
+.cmd-card.is-expandable {
+  cursor: pointer;
+}
+
+.cmd-card.is-expandable:hover {
+  border-color: var(--line-strong);
+}
+
+.cmd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 5px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cmd-line {
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--ink);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmd-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cmd-duration {
+  color: var(--ink-3);
+}
+
+.cmd-badge {
+  padding: 1px 5px;
+  border-radius: var(--r-1);
+  background: var(--desk);
+  color: var(--ink-2);
+}
+
+.cmd-badge[data-status="running"] { color: var(--amber); }
+.cmd-badge[data-status="ok"] { color: var(--sage); }
+.cmd-badge[data-status="err"] { color: var(--rose); }
+
+.cmd-body {
+  padding: 6px 10px 6px 12px;
+  font-family: var(--font-code);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.cmd-out-line {
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cmd-error {
+  color: var(--rose);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cmd-muted {
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  color: var(--ink-3);
 }
 
 /* This turn steps */
@@ -920,6 +1050,7 @@ select:focus-visible {
   font-size: 18px;
   line-height: 1.2;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 .diary-select {

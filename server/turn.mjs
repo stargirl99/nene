@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
-import { resolveFileTarget, resolveWorkItem } from './open-file.mjs';
+import { findEditLineInFile } from './open-file.mjs';
 import { classifyTool } from './reducer.mjs';
 import { redact } from './redact.mjs';
+import { extractEditPairs, extractFileTarget, toWorkItem } from './work-items.mjs';
 
 export function turnSteps(events, conv) {
   if (!Array.isArray(events) || events.length === 0) return [];
@@ -54,8 +55,28 @@ export function turnSteps(events, conv) {
 
     if (ev.kind === 'tool_pre') {
       const info = classifyTool(ev.tool || '', ev.args || {});
-      const work = resolveWorkItem(ev);
-      const fileTarget = resolveFileTarget(ev);
+      let work = toWorkItem(ev);
+      let fileTarget = extractFileTarget(ev);
+      const hintLine =
+        typeof ev.editLine === 'number' && Number.isFinite(ev.editLine) && ev.editLine > 1
+          ? Math.floor(ev.editLine)
+          : 0;
+      let resolvedLine = hintLine;
+      if (!resolvedLine && work?.kind === 'edit' && (work.line || 1) <= 1 && work.fullPath) {
+        const pairs = extractEditPairs(ev.args);
+        if (pairs.length) {
+          const [before, after] = pairs[0];
+          resolvedLine = findEditLineInFile(work.fullPath, String(before ?? ''), String(after ?? ''));
+        }
+      }
+      if (resolvedLine > 1) {
+        if (work && work.kind === 'edit' && (work.line || 1) <= 1) {
+          work = { ...work, line: resolvedLine };
+        }
+        if (fileTarget && (fileTarget.line || 1) <= 1) {
+          fileTarget = { ...fileTarget, line: resolvedLine };
+        }
+      }
       steps.push({
         ts,
         state: info.state,

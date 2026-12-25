@@ -12,10 +12,10 @@ export type FracRect = {
 export type CalibratedLayout = Partial<Record<CalibRegion, FracRect>>;
 
 const REGIONS: Array<{ id: CalibRegion; label: string; color: string }> = [
-  { id: 'chatInput', label: 'Chat input', color: '#D9A45B' },
-  { id: 'terminal', label: 'Terminal', color: '#7EA88C' },
-  { id: 'editorTabs', label: 'Editor tabs', color: '#C97A5C' },
-  { id: 'sidePane', label: 'Side pane', color: '#89A3C7' },
+  { id: 'chatInput', label: 'chat input', color: 'var(--amber)' },
+  { id: 'terminal', label: 'terminal', color: 'var(--sage)' },
+  { id: 'editorTabs', label: 'editor tabs', color: 'var(--terra)' },
+  { id: 'sidePane', label: 'side pane', color: 'var(--slate)' },
 ];
 
 function clamp01(v: number): number {
@@ -221,7 +221,7 @@ export function createCalibrationUi(opts: {
 
     const title = document.createElement('span');
     title.className = 'calib-title';
-    title.textContent = 'Drag a box for each region:';
+    title.textContent = 'drag a box for each region:';
     bar.appendChild(title);
 
     for (const r of REGIONS) {
@@ -245,7 +245,7 @@ export function createCalibrationUi(opts: {
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
     clearBtn.className = 'calib-btn';
-    clearBtn.textContent = 'Clear';
+    clearBtn.textContent = 'clear';
     clearBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       draft = {};
@@ -255,7 +255,7 @@ export function createCalibrationUi(opts: {
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'calib-btn';
-    cancelBtn.textContent = 'Cancel (Esc)';
+    cancelBtn.textContent = 'cancel (esc)';
     cancelBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       teardown();
@@ -264,7 +264,7 @@ export function createCalibrationUi(opts: {
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'calib-btn primary';
-    saveBtn.textContent = 'Save (Enter)';
+    saveBtn.textContent = 'save (enter)';
     saveBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       finishSave();

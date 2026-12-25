@@ -257,8 +257,28 @@ test('recentFiles keeps touched files across intervening commands', () => {
     });
   }
   const snap = deriveSnapshot(state, 1100);
-  assert.equal(snap.work.every((w) => w.kind === 'command'), true);
+  assert.equal(snap.work.length, 1);
+  assert.equal(snap.work[0].kind, 'edit');
+  assert.equal(snap.commands.length, 6);
   assert.equal(snap.recentFiles.length, 1);
   assert.equal(snap.recentFiles[0].file, 'src/a.ts');
   assert.equal(snap.activeFile?.file, 'src/a.ts');
+});
+
+test('reduce uses ev.editLine purely without reading files from disk', () => {
+  let state = createDefaultState(1000);
+  state = reduce(state, {
+    v: 1,
+    ts: 1020,
+    kind: 'tool_pre',
+    conv: 'c1',
+    ws: 'C:\\nonexistent-repo-should-not-be-read',
+    tool: 'edit_file',
+    editLine: 42,
+    args: { Path: 'src/a.ts', Target: 'x', Replacement: 'y' },
+  });
+  const snap = deriveSnapshot(state, 1100);
+  assert.equal(snap.work[0].line, 42);
+  assert.equal(snap.recentFiles[0].line, 42);
+  assert.equal(snap.activeFile?.line, 42);
 });

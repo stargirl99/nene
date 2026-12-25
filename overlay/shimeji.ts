@@ -121,7 +121,6 @@ interface OverlayApi {
   setIgnoreMouse: (ignore: boolean) => void;
   setDragging?: (dragging: boolean) => void;
   setActorBox?: (box: Box | null) => void;
-  diag?: (msg: string) => void;
   pet: (target: 'nene' | 'muka') => Promise<PetSnapshot>;
   feed: (snack: string) => Promise<PetSnapshot>;
   buyItem?: (itemId: string) => Promise<PetSnapshot>;
@@ -801,25 +800,62 @@ function resolveActorHit(pt: Vec): 'nene' | 'muka' | null {
   return isPointOnNene(pt, lastFrameData, HOVER_PAD) ? 'nene' : null;
 }
 
-function diag(msg: string) {
-  if (isStreamMode) return;
-  window.mukaOverlay?.diag?.(msg);
-}
-
-function describeTarget(t: EventTarget | null): string {
-  const el = t as HTMLElement | null;
-  if (!el || !el.tagName) return 'none';
-  const id = el.id ? `#${el.id}` : '';
-  const cls = typeof el.className === 'string' && el.className ? `.${el.className.split(/\s+/).slice(0, 2).join('.')}` : '';
-  return `${el.tagName.toLowerCase()}${id}${cls}`;
-}
-
-let lastHoverHit: 'nene' | 'muka' | null = null;
 let sawDownSinceUp = false;
 let orphanUp = false;
 
+let cachedBubbleW = 248;
+let cachedBubbleH = 72;
+let cachedStackW = 300;
+let cachedStackH = 120;
+let cachedWorkStackLeft = 0;
+let cachedWorkStackTop = 0;
+let cachedFirstCardW = 0;
+let cachedFirstCardH = 0;
+let cachedFirstCardId: string | null = null;
+
+function refreshFirstCardMetrics() {
+  const firstCard = workStack.firstElementChild as HTMLElement | null;
+  if (!firstCard) {
+    cachedFirstCardW = 0;
+    cachedFirstCardH = 0;
+    cachedFirstCardId = null;
+    return;
+  }
+  cachedFirstCardId = firstCard.dataset.id || null;
+  const r = firstCard.getBoundingClientRect();
+  if (r.width > 0 && r.height > 0) {
+    cachedFirstCardW = r.width;
+    cachedFirstCardH = r.height;
+  }
+}
+
+if (typeof ResizeObserver === 'function') {
+  const layoutObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const box = entry.borderBoxSize?.[0];
+      const w = box ? box.inlineSize : entry.contentRect.width;
+      const h = box ? box.blockSize : entry.contentRect.height;
+      if (entry.target === bubble) {
+        if (w > 0) cachedBubbleW = w;
+        if (h > 0) cachedBubbleH = h;
+      } else if (entry.target === workStack) {
+        if (w > 0) cachedStackW = w;
+        if (h > 0) cachedStackH = h;
+        const firstCard = workStack.firstElementChild as HTMLElement | null;
+        cachedFirstCardId = firstCard?.dataset.id || null;
+        if (firstCard && firstCard.offsetWidth > 0) {
+          cachedFirstCardW = firstCard.offsetWidth;
+          cachedFirstCardH = firstCard.offsetHeight;
+        }
+      }
+    }
+  });
+  layoutObserver.observe(bubble);
+  layoutObserver.observe(workStack);
+}
+
 function syncHoverInteraction(pt: Vec | null) {
-  if (calibration.isActive() || !ctxMenu.hidden) {
+  if (calibration.isActive() || !ctxMenu.hidden || timeline.isOpen()) {
     document.body.style.cursor = '';
     setClickThrough(false);
     return;
@@ -834,12 +870,6 @@ function syncHoverInteraction(pt: Vec | null) {
     return;
   }
   const hit = resolveActorHit(pt);
-  if (hit !== lastHoverHit) {
-    diag(
-      `hover ${lastHoverHit || 'none'}->${hit || 'none'} at ${Math.round(pt.x)},${Math.round(pt.y)} nene=${Math.round(lastFrameData.pos.x)},${Math.round(lastFrameData.pos.y)} pose=${lastFrameData.pose} ignoring=${ignoringMouse}`
-    );
-    lastHoverHit = hit;
-  }
   const target = document.elementFromPoint(pt.x, pt.y);
   const overInteractive = Boolean(hit || target?.closest('.interactive'));
   document.body.style.cursor = hit === 'nene' ? 'grab' : hit === 'muka' ? 'pointer' : '';
@@ -854,7 +884,6 @@ function updateActiveDrag(pt: Vec) {
     dragMoved = true;
     mukaMouseDown = false;
     document.body.classList.add('is-dragging');
-    diag(`drag-start at ${Math.round(pt.x)},${Math.round(pt.y)}`);
   }
   if (isDragging) {
     document.body.style.cursor = 'grabbing';
@@ -958,7 +987,7 @@ function updateBubble(now: number, frame: ActorFrame) {
     bubbleSub.title = '';
     const pendingCmd = isStreamMode
       ? ''
-      : snap.work?.find((w) => w.kind === 'command')?.command || snap.detail || '';
+      : snap.commands?.[0]?.command || snap.work?.find((w) => w.kind === 'command')?.command || snap.detail || '';
     if (pendingCmd) {
       bubbleSub.hidden = false;
       bubbleSub.textContent = pendingCmd;
@@ -1011,8 +1040,8 @@ function updateBubble(now: number, frame: ActorFrame) {
     }
   }
 
-  const bw = bubble.offsetWidth || 248;
-  const bh = bubble.offsetHeight || 72;
+  const bw = cachedBubbleW || 248;
+  const bh = cachedBubbleH || 72;
   const ax = frame.bubbleAnchor.x;
   const ay = frame.bubbleAnchor.y;
   const clampedLeft = Math.max(10, Math.min(boundsW - bw - 10, ax - bw / 2));
@@ -1036,8 +1065,8 @@ function positionWorkStack(frame: ActorFrame, bubbleTop?: number, bubbleHeight =
     return;
   }
   workStack.style.visibility = 'visible';
-  const sw = workStack.offsetWidth || Math.min(300, Math.max(160, boundsW - 20));
-  const sh = workStack.offsetHeight || 120;
+  const sw = cachedStackW || Math.min(300, Math.max(160, boundsW - 20));
+  const sh = cachedStackH || 120;
   const left = Math.max(10, Math.min(boundsW - sw - 10, frame.bubbleAnchor.x - sw / 2));
   let rawTop: number;
   if (belowActor) {
@@ -1047,7 +1076,9 @@ function positionWorkStack(frame: ActorFrame, bubbleTop?: number, bubbleHeight =
     rawTop = anchorY - sh;
   }
   const top = Math.max(10, Math.min(boundsH - sh - 10, rawTop));
-  workStack.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+  cachedWorkStackLeft = Math.round(left);
+  cachedWorkStackTop = Math.round(top);
+  workStack.style.transform = `translate3d(${cachedWorkStackLeft}px, ${cachedWorkStackTop}px, 0)`;
 }
 
 function spawnAmbientParticles(now: number, frame: ActorFrame) {
@@ -1518,13 +1549,11 @@ function tick(now: number) {
   let cardRect: Box | null = null;
   let cardId: string | null = null;
   if (hasVisibleWorkCards()) {
-    const firstCard = workStack.firstElementChild as HTMLElement | null;
-    if (firstCard) {
-      const r = firstCard.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
-        cardRect = { x: r.left, y: r.top, width: r.width, height: r.height };
-        cardId = firstCard.dataset.id || null;
-      }
+    const cw = cachedFirstCardW || cachedStackW;
+    const ch = cachedFirstCardH || cachedStackH;
+    if (cw > 0 && ch > 0) {
+      cardRect = { x: cachedWorkStackLeft, y: cachedWorkStackTop, width: cw, height: ch };
+      cardId = cachedFirstCardId;
     }
   }
   const mukaHints: MukaHints = {
@@ -1659,7 +1688,7 @@ function tick(now: number) {
   renderer.draw(drawFrame, snap, dt);
   syncActorBoxToMain(drawFrame);
   sprintChip.update(sprintActive && !exiting ? sprintChipText : null, drawFrame.pos);
-  if (cursor && !pendingDrag && !isDragging && !mukaMouseDown && !calibration.isActive() && ctxMenu.hidden) {
+  if (cursor && !pendingDrag && !isDragging && !mukaMouseDown && !calibration.isActive() && ctxMenu.hidden && !timeline.isOpen()) {
     syncHoverInteraction(cursor);
   }
   updateBubble(now, drawFrame);
@@ -1673,16 +1702,10 @@ function tick(now: number) {
 }
 
 // Pointer & click-through handling
-// Capture-phase probes run before any early return so the log shows every press that reaches the window.
 window.addEventListener(
   'mousedown',
   (e) => {
     if (e.button === 0) sawDownSinceUp = true;
-    const pt = { x: e.clientX, y: e.clientY };
-    const raw = renderer.hitTest(pt);
-    diag(
-      `down btn=${e.button} at ${Math.round(pt.x)},${Math.round(pt.y)} target=${describeTarget(e.target)} raw=${raw || 'none'} box=${isPointOnNene(pt, lastFrameData)} nene=${Math.round(lastFrameData.pos.x)},${Math.round(lastFrameData.pos.y)} pose=${lastFrameData.pose} beh=${lastFrameData.behavior} renderer=${activeRendererKind} ignoring=${ignoringMouse} calib=${calibration.isActive()} menu=${!ctxMenu.hidden}`
-    );
   },
   true
 );
@@ -1693,28 +1716,12 @@ window.addEventListener(
     // delivering the release; remember that so the bubble handler can treat it as a tap.
     orphanUp = e.button === 0 && !sawDownSinceUp;
     if (e.button === 0) sawDownSinceUp = false;
-    diag(
-      `up btn=${e.button} at ${Math.round(e.clientX)},${Math.round(e.clientY)} pending=${pendingDrag} dragging=${isDragging} moved=${dragMoved} muka=${mukaMouseDown} orphan=${orphanUp}`
-    );
   },
   true
 );
-window.addEventListener(
-  'pointerdown',
-  (e) => {
-    diag(`pdown type=${e.pointerType} btn=${e.button} at ${Math.round(e.clientX)},${Math.round(e.clientY)}`);
-  },
-  true
-);
-window.addEventListener('error', (e) => {
-  diag(`window-error ${String(e.message || '').slice(0, 200)} @${e.lineno}:${e.colno}`);
-});
-window.addEventListener('unhandledrejection', (e) => {
-  diag(`unhandled-rejection ${String((e.reason && (e.reason.message || e.reason)) || '').slice(0, 200)}`);
-});
 
 window.addEventListener('mousemove', (e) => {
-  if (calibration.isActive() || !ctxMenu.hidden) {
+  if (calibration.isActive() || !ctxMenu.hidden || timeline.isOpen()) {
     document.body.style.cursor = '';
     setClickThrough(false);
     return;
@@ -1729,7 +1736,6 @@ window.addEventListener('mousemove', (e) => {
   if (!pendingDrag && !isDragging && !mukaMouseDown && !sawDownSinceUp && (e.buttons & 1) !== 0) {
     const rawHit = renderer.hitTest(cursor);
     if (rawHit === 'nene' || isPointInBox(cursor, actorHitBox(lastFrameData, GRAB_PAD))) {
-      diag(`late-grab at ${Math.round(cursor.x)},${Math.round(cursor.y)} raw=${rawHit || 'none'}`);
       sawDownSinceUp = true;
       beginNeneGrab(cursor, rawHit === 'muka' ? null : rawHit);
     }
@@ -1778,12 +1784,17 @@ document.addEventListener('mouseleave', () => {
 window.addEventListener('blur', () => {
   if (calibration.isActive()) return;
   closeMenu(false);
+  timeline.close(false);
 });
 
 document.addEventListener('mousedown', (e) => {
   if (calibration.isActive()) return;
   if (!ctxMenu.hidden && !(e.target as HTMLElement)?.closest('#ctx-menu')) {
     closeMenu(true);
+    return;
+  }
+  if (timeline.isOpen() && !(e.target as HTMLElement)?.closest('.timeline-panel')) {
+    timeline.close(true);
     return;
   }
   if (e.button !== 0) return;
@@ -1855,9 +1866,8 @@ window.addEventListener('mouseup', async (e) => {
   }
 
   if (!pendingDrag && !isDragging) {
-    if (orphanUp && e.button === 0 && ctxMenu.hidden && !calibration.isActive() && isPointInBox(pt, actorHitBox(lastFrameData, GRAB_PAD))) {
+    if (orphanUp && e.button === 0 && ctxMenu.hidden && !timeline.isOpen() && !calibration.isActive() && isPointInBox(pt, actorHitBox(lastFrameData, GRAB_PAD))) {
       orphanUp = false;
-      diag(`orphan-tap at ${Math.round(pt.x)},${Math.round(pt.y)} -> pet`);
       await triggerPet('nene');
       syncHoverInteraction(pt);
     }
@@ -1879,6 +1889,9 @@ window.addEventListener('mouseup', async (e) => {
     if (nowClick - lastNeneClickAt < 360) {
       lastNeneClickAt = 0;
       const steps = (await window.mukaOverlay?.getTurn?.()) || [];
+      if (!isStreamMode) {
+        window.mukaOverlay?.setMenuFocus?.(true);
+      }
       timeline.open(steps, brain.getBody().pos, {
         streamSafe: isStreamMode,
         onReplay: (step) => {
@@ -1888,7 +1901,10 @@ window.addEventListener('mouseup', async (e) => {
         onOpenFile: (target) => {
           void openFileTarget(target);
         },
-        onClose: () => {
+        onClose: (restoreFocus = true) => {
+          if (!isStreamMode) {
+            window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
+          }
           setClickThrough(true);
         },
       });
@@ -2129,12 +2145,18 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
   }
 }
 
+let lastRenderedMenuTab: MenuTab | null = null;
+
 function renderMenu(preserveFocus = false) {
   const model = getMenuModel();
   const items = model[activeMenuTab];
   if (menuFocusIdx < 0 || menuFocusIdx >= items.length) {
     menuFocusIdx = nextFocusIndex(items, -1, 'Home');
   }
+
+  const prevBody = ctxMenu.querySelector<HTMLElement>('.ctx-body');
+  const prevScrollTop = lastRenderedMenuTab === activeMenuTab && prevBody ? prevBody.scrollTop : 0;
+  lastRenderedMenuTab = activeMenuTab;
 
   ctxMenu.textContent = '';
 
@@ -2273,6 +2295,7 @@ function renderMenu(preserveFocus = false) {
       }
     });
     ctxMenu.append(body, footer);
+    if (prevScrollTop > 0) body.scrollTop = prevScrollTop;
     if (preserveFocus && focusEls[menuFocusIdx]) {
       focusEls[menuFocusIdx]?.focus();
     }
@@ -2280,6 +2303,7 @@ function renderMenu(preserveFocus = false) {
   }
 
   ctxMenu.appendChild(body);
+  if (prevScrollTop > 0) body.scrollTop = prevScrollTop;
   if (preserveFocus && focusEls[menuFocusIdx]) {
     focusEls[menuFocusIdx]?.focus();
   }
@@ -2352,6 +2376,20 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault();
+    const focusedItem = items[menuFocusIdx];
+    const onSegRow =
+      focusedItem?.kind === 'segmented' &&
+      ((e.target as HTMLElement)?.closest('.ctx-seg-row') !== null || e.target === document.body);
+    if (onSegRow && focusedItem.kind === 'segmented' && focusedItem.options.length > 0) {
+      const curOpt = focusedItem.options.findIndex((o) => o.value === focusedItem.value);
+      const step = e.key === 'ArrowRight' ? 1 : -1;
+      const nextOpt =
+        focusedItem.options[(Math.max(0, curOpt) + step + focusedItem.options.length) % focusedItem.options.length];
+      if (nextOpt) {
+        void activateMenuItem(focusedItem, nextOpt.value);
+      }
+      return;
+    }
     const cur = MENU_TABS.indexOf(activeMenuTab);
     const next = (cur + (e.key === 'ArrowRight' ? 1 : -1) + MENU_TABS.length) % MENU_TABS.length;
     activeMenuTab = MENU_TABS[next];
@@ -2463,7 +2501,12 @@ async function triggerFeed(snack: string) {
 function applySnapshot(next: PetSnapshot) {
   const prevState = snap.state;
   const prevLocked = snap.lockedIn;
+  const prevDetail = snap.detail;
+  const prevReasoning = snap.reasoning;
   snap = next;
+  if (next.detail !== prevDetail || next.reasoning !== prevReasoning) {
+    bubble.classList.remove('expanded');
+  }
   if (next.lockedIn) {
     recapPill.hide();
     chatDwellMs = 0;
@@ -2632,6 +2675,7 @@ window.mukaOverlay?.onWork((item) => {
   if (item?.file) lastFileWorkItem = item;
   if (!focusMode) {
     pushWorkCard(item);
+    refreshFirstCardMetrics();
     if (!struggling) {
       const firstCard = workStack.firstElementChild as HTMLElement | null;
       const r = firstCard?.getBoundingClientRect();
@@ -2645,6 +2689,7 @@ window.mukaOverlay?.onWork((item) => {
 window.mukaOverlay?.onWorkUpdate((upd) => {
   if (!focusMode && (snap.lockedIn || hasVisibleWorkCards())) {
     updateWorkCardOutput(upd.id, upd);
+    refreshFirstCardMetrics();
   }
 });
 window.mukaOverlay?.onGitEvent?.((ev) => {
@@ -2786,6 +2831,7 @@ window.mukaOverlay?.getPrefs().then((p) => {
 });
 window.mukaOverlay?.onExit(() => {
   closeMenu(false);
+  timeline.close(false);
   calibration.cancel();
   cancelActivePointer();
   cancelExitTimer();
@@ -2848,6 +2894,7 @@ window.mukaOverlay?.onVisibility((visible) => {
   } else {
     if (!snap.lockedIn) clearWorkCards(true);
     closeMenu(false);
+    timeline.close(false);
     calibration.cancel();
     cancelActivePointer();
     cancelExitTimer();

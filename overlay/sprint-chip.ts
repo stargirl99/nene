@@ -13,25 +13,8 @@ export function mountSprintChip(host: HTMLElement): SprintChipHandle {
   el.className = 'sprint-chip';
   el.hidden = true;
   el.setAttribute('aria-live', 'off');
-
-  el.style.position = 'fixed';
-  el.style.left = '0';
-  el.style.top = '0';
   el.style.display = 'none';
-  el.style.padding = '1px 6px';
-  el.style.borderRadius = 'var(--r-1)';
-  el.style.background = 'var(--paper-raised)';
-  el.style.border = '1px solid var(--line-strong)';
-  el.style.color = 'var(--ink)';
-  el.style.fontFamily = 'var(--font-pixel)';
-  el.style.fontSize = '10px';
-  el.style.fontVariantNumeric = 'tabular-nums';
-  el.style.lineHeight = '1.3';
-  el.style.whiteSpace = 'nowrap';
-  el.style.zIndex = '4';
-  el.style.pointerEvents = 'auto';
   el.style.opacity = IDLE_OPACITY;
-  el.style.transition = 'opacity 150ms var(--ease)';
 
   el.addEventListener('mouseenter', () => {
     el.style.opacity = HOVER_OPACITY;
