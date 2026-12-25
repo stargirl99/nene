@@ -91,16 +91,35 @@ export function hydrateCommandsFromTranscript(transcriptPath, commands) {
   const usedRecordIndices = new Set();
   const hydratedByIndex = new Array(commands.length);
 
+  const reserveCachedRecord = (cached) => {
+    if (!cached) return;
+    for (let r = 0; r < records.length; r++) {
+      if (usedRecordIndices.has(r)) continue;
+      const rec = records[r];
+      if (rec.recMs === cached.recMs && rec.exitCode === cached.exitCode && rec.output === cached.output) {
+        usedRecordIndices.add(r);
+        break;
+      }
+    }
+  };
+
   // Scan chronologically (oldest -> newest) so each command claims only its own exit record.
   for (let i = commands.length - 1; i >= 0; i--) {
     const cmd = commands[i];
-    if (!cmd || typeof cmd !== 'object' || typeof cmd.output === 'string') {
+    if (!cmd || typeof cmd !== 'object') {
       hydratedByIndex[i] = cmd;
       continue;
     }
 
     const cached = cmd.id ? resolvedById.get(cmd.id) : null;
+    if (typeof cmd.output === 'string') {
+      reserveCachedRecord(cached);
+      hydratedByIndex[i] = cmd;
+      continue;
+    }
+
     if (cached) {
+      reserveCachedRecord(cached);
       hydratedByIndex[i] = {
         ...cmd,
         exitCode: cached.exitCode,
@@ -130,7 +149,7 @@ export function hydrateCommandsFromTranscript(transcriptPath, commands) {
       usedRecordIndices.add(matchedIdx);
       const rec = records[matchedIdx];
       if (cmd.id) {
-        resolvedById.set(cmd.id, { exitCode: rec.exitCode, output: rec.output });
+        resolvedById.set(cmd.id, { recMs: rec.recMs, exitCode: rec.exitCode, output: rec.output });
         if (resolvedById.size > MAX_RESOLVED_PER_TRANSCRIPT) {
           const oldestId = resolvedById.keys().next().value;
           if (oldestId !== undefined) resolvedById.delete(oldestId);

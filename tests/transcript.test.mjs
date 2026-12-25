@@ -330,4 +330,59 @@ test('hydrateCommandsFromTranscript attributes 3 sequential commands accurately 
   }
 });
 
+test('hydrateCommandsFromTranscript reserves cached records so a newer same-second running command cannot steal them', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-same-sec-'));
+  try {
+    clearTranscriptCache();
+    const p = path.join(dir, 'transcript.jsonl');
+    fs.writeFileSync(
+      p,
+      JSON.stringify({
+        type: 'GENERIC',
+        created_at: '2026-12-24T07:00:05Z',
+        content: 'Command exited with code 0.\n\nCommand output:\ncmdA-output',
+      }) + '\n',
+      'utf8'
+    );
+
+    const cmdA = {
+      id: 'cmdA',
+      ts: Date.parse('2026-12-24T07:00:05.100Z'),
+      finishedAt: Date.parse('2026-12-24T07:00:05.400Z'),
+      conv: 'c1',
+      kind: 'command',
+      command: 'echo A',
+      status: 'ok',
+    };
+
+    // Poll 1: cmdA resolves and populates resolvedById cache
+    const poll1 = hydrateCommandsFromTranscript(p, [cmdA]);
+    assert.equal(poll1[0].exitCode, 0);
+    assert.equal(poll1[0].output, 'cmdA-output');
+
+    // Poll 2: cmdB starts in the exact same wall-clock second and is still running (no exit record yet)
+    const cmdB = {
+      id: 'cmdB',
+      ts: Date.parse('2026-12-24T07:00:05.800Z'),
+      conv: 'c1',
+      kind: 'command',
+      command: 'sleep 5',
+      status: 'running',
+    };
+    const poll2 = hydrateCommandsFromTranscript(p, [cmdB, cmdA]);
+    assert.equal(poll2[0].id, 'cmdB');
+    assert.equal(poll2[0].output, undefined, 'running cmdB must not steal cached cmdA output');
+    assert.equal(poll2[0].exitCode, undefined, 'running cmdB must not steal cached cmdA exitCode');
+    assert.equal(poll2[0].status, 'running');
+    assert.equal(poll2[1].output, 'cmdA-output');
+
+    // Also verify when cmdA is already hydrated in memory on poll 2
+    const poll2HydratedA = hydrateCommandsFromTranscript(p, [cmdB, poll1[0]]);
+    assert.equal(poll2HydratedA[0].output, undefined);
+    assert.equal(poll2HydratedA[0].status, 'running');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
