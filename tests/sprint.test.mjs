@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SPRINT_MS, sprintStatus, formatSprintLeft } from '../overlay/sprint.ts';
+import {
+  BREAK_MS,
+  SPRINT_MS,
+  SPRINT_PRESETS,
+  formatSprintChipLabel,
+  formatSprintLeft,
+  normalizeSprintPhase,
+  normalizeSprintPreset,
+  presetDurationMs,
+  sprintPhaseStatus,
+  sprintStatus,
+  startBreakSprint,
+  startFocusSprint,
+} from '../overlay/sprint.ts';
 import { mountSprintChip } from '../overlay/sprint-chip.ts';
 
 function makeFakeHost(viewportHeight = 900) {
@@ -121,4 +134,51 @@ test('mountSprintChip renders under feet, hides on null, and raises opacity on h
 
   chip.update(null, { x: 180, y: 800 });
   assert.equal(el.hidden, true);
+});
+
+test('15/25/50m focus presets, 5m break phase, and restart-safe sprintPhaseStatus', () => {
+  assert.deepEqual(SPRINT_PRESETS, [15, 25, 50]);
+  assert.equal(BREAK_MS, 300_000);
+  assert.equal(presetDurationMs(15), 900_000);
+  assert.equal(presetDurationMs(25), 1_500_000);
+  assert.equal(presetDurationMs(50), 3_000_000);
+  assert.equal(presetDurationMs(99), 1_500_000);
+  assert.equal(normalizeSprintPreset(15), 15);
+  assert.equal(normalizeSprintPreset('50'), 25);
+  assert.equal(normalizeSprintPhase('break'), 'break');
+  assert.equal(normalizeSprintPhase('other'), 'focus');
+
+  const focus = startFocusSprint(10_000, 50);
+  assert.deepEqual(focus, {
+    sprintEndsAt: 3_010_000,
+    sprintPreset: 50,
+    sprintPhase: 'focus',
+  });
+
+  // Completing focus sprint offers 5m break once
+  const midFocus = sprintPhaseStatus(focus.sprintEndsAt, 1_000_000, true, 'focus');
+  assert.equal(midFocus.active, true);
+  assert.equal(midFocus.offerBreak, false);
+  assert.equal(midFocus.phase, 'focus');
+
+  const doneFocus = sprintPhaseStatus(focus.sprintEndsAt, focus.sprintEndsAt, true, 'focus');
+  assert.equal(doneFocus.active, false);
+  assert.equal(doneFocus.justFinished, true);
+  assert.equal(doneFocus.offerBreak, true);
+
+  // Expired focus sprint on boot never fires phantom cheer or break offer
+  const bootExpired = sprintPhaseStatus(focus.sprintEndsAt, focus.sprintEndsAt + 5000, false, 'focus');
+  assert.equal(bootExpired.justFinished, false);
+  assert.equal(bootExpired.offerBreak, false);
+
+  // Break phase lasts 5m and does NOT offer another break upon finishing
+  const brk = startBreakSprint(5_000_000);
+  assert.deepEqual(brk, { sprintEndsAt: 5_300_000, sprintPhase: 'break' });
+  assert.equal(formatSprintChipLabel(240_000, 'break'), 'break 4m');
+  assert.equal(formatSprintChipLabel(900_000, 'focus'), '15m');
+
+  const doneBreak = sprintPhaseStatus(brk.sprintEndsAt, brk.sprintEndsAt, true, 'break');
+  assert.equal(doneBreak.justFinished, true);
+  assert.equal(doneBreak.phase, 'break');
+  assert.equal(doneBreak.offerBreak, false);
 });

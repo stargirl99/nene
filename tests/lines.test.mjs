@@ -1,16 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrain } from '../overlay/actor/brain.ts';
-import { daypartEnergy, daypartOf } from '../overlay/actor/daypart.ts';
+import { daypartEnergy, daypartOf, seasonOf, weekdayFlavorOf } from '../overlay/actor/daypart.ts';
 import {
+  BREAK_LINES,
   COMBO_LINES,
+  COZY_STATE_LABELS,
   GREETINGS,
   PERCH_LINES,
   SALTY_LINES,
+  SEASONAL_LINES,
   SPRINT_LINES,
+  WEEKDAY_LINES,
   WELCOME_LINE,
+  cozyDetailFor,
   greetingFor,
+  narrateDetail,
   pickLine,
+  seasonalLineFor,
+  sprintStartLine,
+  weekdayLineFor,
 } from '../overlay/actor/lines.ts';
 import { mulberry32 } from '../overlay/actor/rng.ts';
 import { windowSurfaces } from '../overlay/actor/surfaces.ts';
@@ -102,4 +111,52 @@ test('late daypart lowers wander pressure in a 10-minute soak', () => {
     lateTotal += countWanders('late', seed);
   }
   assert.ok(lateTotal < dayTotal, `expected late wanders (${lateTotal}) < day wanders (${dayTotal})`);
+});
+
+test('seasonOf and weekdayFlavorOf handle calendar boundary dates', () => {
+  assert.equal(seasonOf(new Date(2026, 1, 28)), 'winter');
+  assert.equal(seasonOf(new Date(2026, 2, 1)), 'spring');
+  assert.equal(seasonOf(new Date(2026, 4, 31)), 'spring');
+  assert.equal(seasonOf(new Date(2026, 5, 1)), 'summer');
+  assert.equal(seasonOf(new Date(2026, 7, 31)), 'summer');
+  assert.equal(seasonOf(new Date(2026, 8, 1)), 'autumn');
+  assert.equal(seasonOf(new Date(2026, 10, 30)), 'autumn');
+  assert.equal(seasonOf(new Date(2026, 11, 1)), 'winter');
+  assert.equal(seasonOf(new Date(2026, 0, 15)), 'winter');
+
+  // 2026-12-25 is Friday; 2026-12-26 Sat; 2026-12-27 Sun; 2026-12-28 Mon; 2026-12-29 Tue
+  assert.equal(weekdayFlavorOf(new Date(2026, 11, 25)), 'friday');
+  assert.equal(weekdayFlavorOf(new Date(2026, 11, 26)), 'weekend');
+  assert.equal(weekdayFlavorOf(new Date(2026, 11, 27)), 'weekend');
+  assert.equal(weekdayFlavorOf(new Date(2026, 11, 28)), 'monday');
+  assert.equal(weekdayFlavorOf(new Date(2026, 11, 29)), 'midweek');
+});
+
+test('seasonal, weekday, break, and cozy narration lines are lowercase, plain ASCII, and concise', () => {
+  const decks = [
+    ...Object.values(SEASONAL_LINES).flat(),
+    ...Object.values(WEEKDAY_LINES).flat(),
+    ...Object.values(BREAK_LINES),
+    ...Object.values(COZY_STATE_LABELS),
+    sprintStartLine(15),
+    sprintStartLine(25),
+    sprintStartLine(50),
+  ];
+  for (const line of decks) {
+    assert.equal(line, line.toLowerCase(), `not lowercase: ${line}`);
+    assert.match(line, /^[\x20-\x7e]+$/, `not plain ASCII: ${line}`);
+    assert.ok(line.length > 0 && line.length <= 40, `length out of range (${line.length}): ${line}`);
+  }
+
+  assert.ok(SEASONAL_LINES.winter.includes(seasonalLineFor('winter', () => 0.5)));
+  assert.ok(WEEKDAY_LINES.friday.includes(weekdayLineFor('friday', () => 0)));
+
+  assert.equal(cozyDetailFor('reading', 'read_file'), 'checking your files');
+  assert.equal(cozyDetailFor('running', 'run_command'), 'running a quick check');
+  assert.equal(cozyDetailFor('coding', 'edit_file'), 'updating your project');
+  assert.equal(cozyDetailFor('analyzing', 'grep_search'), 'searching the project');
+  assert.equal(cozyDetailFor('thinking', ''), 'planning the next step');
+
+  assert.equal(narrateDetail('dev', 'reading', 'reading server/index.mjs', 'read_file'), 'reading server/index.mjs');
+  assert.equal(narrateDetail('cozy', 'reading', 'reading server/index.mjs', 'read_file'), 'checking your files');
 });

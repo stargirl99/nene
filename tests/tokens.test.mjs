@@ -16,7 +16,15 @@ test('contrastRatio sanity and WCAG AA/AAA compliance across dark and light toke
   assert.ok(Math.abs(contrastRatio('#ffffff', '#ffffff') - 1) < 0.01);
 
   const css = fs.readFileSync(path.join(root, 'ui-shared', 'tokens.css'), 'utf8');
-  for (const selector of [':root', '[data-theme="light"]']) {
+  const selectors = [
+    ':root',
+    '[data-theme="light"]',
+    '[data-paper="ivory"]',
+    '[data-paper="matcha"]',
+    '[data-paper="midnight"]',
+    '[data-paper="sakura"]',
+  ];
+  for (const selector of selectors) {
     const tokens = parseTokens(css, selector);
     const inks = ['--ink', '--ink-2', '--ink-3'];
     const surfaces = ['--desk', '--paper', '--paper-raised'];
