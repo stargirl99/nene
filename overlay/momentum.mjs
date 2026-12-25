@@ -1,6 +1,13 @@
 import { redact } from '../server/redact.mjs';
 import { toWorkItem } from '../server/work-items.mjs';
 
+function fileBaseName(filePath) {
+  if (typeof filePath !== 'string') return '';
+  const clean = filePath.replace(/\\/g, '/').trim();
+  if (!clean) return '';
+  return clean.split('/').filter(Boolean).pop() || '';
+}
+
 export const MOMENTUM = {
   BIG_DIFF: 250,
   LOOP_ERRORS: 3,
@@ -8,6 +15,7 @@ export const MOMENTUM = {
   COMEBACK_FAILS: 3,
   BIG_TURN_FILES: 5,
   BIG_TURN_TOOLS: 12,
+  LONG_CMD_MS: 120_000,
   ARMY_MIN: 2,
   ARMY_WINDOW_MS: 30000,
   BUBBLE_GAP_MS: 8000,
@@ -15,6 +23,20 @@ export const MOMENTUM = {
   LATE_START: 0,
   LATE_END: 5,
 };
+
+export function longRunningMs(startedAt, now = Date.now(), opts = {}) {
+  const { awaitingApproval = false, thresholdMs = MOMENTUM.LONG_CMD_MS } = opts;
+  if (awaitingApproval) return 0;
+  if (!Number.isFinite(startedAt) || startedAt <= 0 || !Number.isFinite(now)) return 0;
+  const elapsed = now - startedAt;
+  return elapsed >= thresholdMs ? elapsed : 0;
+}
+
+export function formatLongRunningBadge(ms) {
+  if (!Number.isFinite(ms) || ms < MOMENTUM.LONG_CMD_MS) return '';
+  const mins = Math.floor(ms / 60_000);
+  return `running ${mins}m+`;
+}
 
 const STYLE_RE = /\.(css|scss|sass|less|styl)$/i;
 const TEST_RE =
@@ -117,6 +139,8 @@ export function createMomentum({ now = Date.now, hour = () => new Date().getHour
   let removed = 0;
   let turnTests = null;
   let lastFailedCommand = '';
+  let lastEditedFile = '';
+  let loopTargetFile = '';
   let struggling = false;
   let loopFired = false;
   let bigTurnFired = false;
@@ -140,6 +164,8 @@ export function createMomentum({ now = Date.now, hour = () => new Date().getHour
     removed = 0;
     turnTests = null;
     lastFailedCommand = '';
+    lastEditedFile = '';
+    loopTargetFile = '';
     struggling = false;
     loopFired = false;
     bigTurnFired = false;
@@ -163,15 +189,17 @@ export function createMomentum({ now = Date.now, hour = () => new Date().getHour
     return out;
   }
 
-  function maybeTriggerLoop(out) {
+  function maybeTriggerLoop(out, targetFile = '') {
     if (loopFired) return;
     loopFired = true;
     struggling = true;
+    loopTargetFile = fileBaseName(targetFile || lastEditedFile || '');
     out.push({
       kind: 'loop',
       intensity: 2,
       text: 'stubborn bug...',
       streamText: 'stubborn bug...',
+      file: loopTargetFile,
       pose: 'think',
       expr: 'focused',
       mukaOverride: null,
@@ -221,6 +249,7 @@ export function createMomentum({ now = Date.now, hour = () => new Date().getHour
 
         if (fileKey) {
           turnFiles.add(fileKey);
+          lastEditedFile = fileBaseName(rawPath || fileKey);
           const editCount = (fileEditCounts.get(fileKey) || 0) + 1;
           fileEditCounts.set(fileKey, editCount);
 
@@ -236,7 +265,7 @@ export function createMomentum({ now = Date.now, hour = () => new Date().getHour
           }
 
           if (editCount >= MOMENTUM.LOOP_SAME_FILE) {
-            maybeTriggerLoop(out);
+            maybeTriggerLoop(out, rawPath || fileKey);
           }
         }
 
@@ -396,6 +425,10 @@ export function createMomentum({ now = Date.now, hour = () => new Date().getHour
     return struggling;
   }
 
+  function loopTarget() {
+    return loopTargetFile;
+  }
+
   return {
     onEvent,
     onTestSummary,
@@ -403,5 +436,6 @@ export function createMomentum({ now = Date.now, hour = () => new Date().getHour
     onBabyHome,
     turnSummary,
     isStruggling,
+    loopTarget,
   };
 }

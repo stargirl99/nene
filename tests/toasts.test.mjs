@@ -10,7 +10,15 @@ import {
   buildToastRegCommands,
   registerToastIdentity,
 } from '../overlay/toast-identity.mjs';
-import { approvalToastFor, toastFor } from '../overlay/toasts.mjs';
+import {
+  LONG_CMD_THRESHOLD_MS,
+  LOOP_TOAST_COOLDOWN_MS,
+  approvalToastFor,
+  formatLongDuration,
+  longCmdToastFor,
+  loopToastFor,
+  toastFor,
+} from '../overlay/toasts.mjs';
 
 test('done stop event produces Nene finished toast when unfocused', () => {
   const res = toastFor(
@@ -129,5 +137,81 @@ test('registerToastIdentity writes PNG icon and registers HKCU AppUserModelId on
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('loopToastFor respects focus, sprint, child, throttle, and streamSafe wording', () => {
+  const normal = loopToastFor('src/server/auth.ts', false, {
+    agFocused: false,
+    focusMode: false,
+    sprintActive: false,
+    lastLoopToastAt: 0,
+    now: 50_000,
+  });
+  assert.deepEqual(normal, {
+    title: 'nene hit a loop',
+    body: "nene's stuck on auth.ts - might need a hint",
+    kind: 'loop',
+  });
+
+  // Stream mode never exposes filename
+  const safe = loopToastFor('src/server/auth.ts', true, { now: 50_000 });
+  assert.equal(safe.body, "nene's stuck in a loop - might need a hint");
+  assert.equal(safe.body.includes('auth.ts'), false);
+
+  // Throttled inside cooldown window
+  assert.equal(
+    loopToastFor('auth.ts', false, { lastLoopToastAt: 50_000, now: 50_000 + LOOP_TOAST_COOLDOWN_MS - 1 }),
+    null
+  );
+  assert.ok(
+    loopToastFor('auth.ts', false, { lastLoopToastAt: 50_000, now: 50_000 + LOOP_TOAST_COOLDOWN_MS })
+  );
+
+  // Suppressed when focused, in focusMode, in sprint, or child subagent
+  assert.equal(loopToastFor('auth.ts', false, { agFocused: true, now: 50_000 }), null);
+  assert.equal(loopToastFor('auth.ts', false, { focusMode: true, now: 50_000 }), null);
+  assert.equal(loopToastFor('auth.ts', false, { sprintActive: true, now: 50_000 }), null);
+  assert.equal(loopToastFor('auth.ts', false, { isChild: true, now: 50_000 }), null);
+});
+
+test('longCmdToastFor enforces >120s threshold, approval exclusion, streamSafe, and subagent isolation', () => {
+  assert.equal(formatLongDuration(125_000), '2m 5s');
+  assert.equal(formatLongDuration(120_000), '2m');
+  assert.equal(formatLongDuration(3_720_000), '1h 2m');
+
+  // Below threshold
+  assert.equal(longCmdToastFor(LONG_CMD_THRESHOLD_MS - 1, true, { now: 100_000 }), null);
+
+  // Normal ok and error
+  const ok = longCmdToastFor(145_000, true, { command: 'npm run build', now: 100_000 });
+  assert.deepEqual(ok, {
+    title: 'long command done',
+    body: 'npm run build finished after 2m 25s.',
+    kind: 'long-cmd-done',
+  });
+
+  const err = longCmdToastFor(180_000, false, { command: 'pytest -q', now: 100_000 });
+  assert.deepEqual(err, {
+    title: 'long command failed',
+    body: 'pytest -q failed after 3m.',
+    kind: 'long-cmd-error',
+  });
+
+  // Stream mode hides command text
+  const safe = longCmdToastFor(145_000, true, {
+    command: 'psql secret_db',
+    streamSafe: true,
+    now: 100_000,
+  });
+  assert.equal(safe.body, 'long command finished after 2m 25s.');
+  assert.equal(safe.body.includes('psql'), false);
+
+  // Guards
+  assert.equal(longCmdToastFor(145_000, true, { awaitingApproval: true, now: 100_000 }), null);
+  assert.equal(longCmdToastFor(145_000, true, { agFocused: true, now: 100_000 }), null);
+  assert.equal(longCmdToastFor(145_000, true, { focusMode: true, now: 100_000 }), null);
+  assert.equal(longCmdToastFor(145_000, true, { sprintActive: true, now: 100_000 }), null);
+  assert.equal(longCmdToastFor(145_000, true, { isChild: true, now: 100_000 }), null);
+  assert.equal(longCmdToastFor(145_000, true, { lastToastAt: 98_000, now: 100_000 }), null);
 });
 

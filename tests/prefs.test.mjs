@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_PREFS, PREFS_FILE, loadPrefs, savePrefs } from '../overlay/prefs.mjs';
+import {
+  DEFAULT_PREFS,
+  PREFS_FILE,
+  loadPrefs,
+  mergePrefs,
+  savePrefs,
+} from '../overlay/prefs.mjs';
 
 test('defaults when missing', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-prefs-'));
@@ -123,6 +129,60 @@ test('sprintEndsAt pref defaults to 0 and rejects negatives and non-finite value
     assert.equal(savePrefs(dir, { sprintEndsAt: Number.NaN }).sprintEndsAt, 0);
     assert.equal(savePrefs(dir, { sprintEndsAt: Number.POSITIVE_INFINITY }).sprintEndsAt, 0);
     assert.equal(savePrefs(dir, { sprintEndsAt: '1234' }).sprintEndsAt, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 4 prefs validate ambient, seasonal, narration, paperTheme, sprintPreset, sprintPhase, and extended outfit slots', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-prefs-p4-'));
+  try {
+    assert.equal(DEFAULT_PREFS.ambient, 'off');
+    assert.equal(DEFAULT_PREFS.seasonal, true);
+    assert.equal(DEFAULT_PREFS.narration, 'dev');
+    assert.equal(DEFAULT_PREFS.paperTheme, 'default');
+    assert.equal(DEFAULT_PREFS.sprintPreset, 25);
+    assert.equal(DEFAULT_PREFS.sprintPhase, 'focus');
+    assert.equal(DEFAULT_PREFS.outfit.desk, null);
+    assert.equal(DEFAULT_PREFS.outfit.mukaSkin, null);
+
+    const saved = savePrefs(dir, {
+      ambient: 'rain',
+      seasonal: false,
+      narration: 'cozy',
+      paperTheme: 'matcha',
+      sprintPreset: 50,
+      sprintPhase: 'break',
+      outfit: { desk: 'desk-fern', mukaSkin: 'muka-jade' },
+    });
+    assert.equal(saved.ambient, 'rain');
+    assert.equal(saved.seasonal, false);
+    assert.equal(saved.narration, 'cozy');
+    assert.equal(saved.paperTheme, 'matcha');
+    assert.equal(saved.sprintPreset, 50);
+    assert.equal(saved.sprintPhase, 'break');
+    assert.equal(saved.outfit.desk, 'desk-fern');
+    assert.equal(saved.outfit.mukaSkin, 'muka-jade');
+    assert.deepEqual(loadPrefs(dir), saved);
+
+    // Invalid values fall back to safe defaults via mergePrefs
+    const sanitized = mergePrefs(DEFAULT_PREFS, {
+      ambient: 'thunder',
+      narration: 'pirate',
+      paperTheme: 'neon',
+      sprintPreset: 99,
+      sprintPhase: 'nap',
+      seasonal: 0,
+      outfit: { desk: '  ', mukaSkin: 123 },
+    });
+    assert.equal(sanitized.ambient, 'off');
+    assert.equal(sanitized.narration, 'dev');
+    assert.equal(sanitized.paperTheme, 'default');
+    assert.equal(sanitized.sprintPreset, 25);
+    assert.equal(sanitized.sprintPhase, 'focus');
+    assert.equal(sanitized.seasonal, false);
+    assert.equal(sanitized.outfit.desk, null);
+    assert.equal(sanitized.outfit.mukaSkin, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

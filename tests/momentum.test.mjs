@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { MOMENTUM, fileMood, createMomentum } from '../overlay/momentum.mjs';
+import {
+  MOMENTUM,
+  createMomentum,
+  fileMood,
+  formatLongRunningBadge,
+  longRunningMs,
+} from '../overlay/momentum.mjs';
 
 function makeLines(n, prefix = 'line') {
   return Array.from({ length: n }, (_, i) => `${prefix} ${i}`).join('\n');
@@ -377,4 +383,42 @@ test('events from another conversation or child=true never count toward the turn
   assert.equal(m.turnSummary().files, 0);
   assert.equal(m.turnSummary().toolCalls, 0);
   assert.equal(m.turnSummary().added, 0);
+});
+
+test('loop reaction exposes short filename and loopTarget helper, isolated from child events', () => {
+  const m = createMomentum({ now: () => 10_000 });
+  m.onEvent({ kind: 'invoke', inv: 0, conv: 'root' });
+  assert.equal(m.loopTarget(), '');
+
+  for (let i = 0; i < 3; i++) {
+    m.onEvent(editEv('C:\\proj\\src\\auth.ts', 1, 'root'));
+  }
+  const fourth = m.onEvent(editEv('C:\\proj\\src\\auth.ts', 1, 'root'));
+  const loop = fourth.find((r) => r.kind === 'loop');
+  assert.ok(loop);
+  assert.equal(loop.file, 'auth.ts');
+  assert.equal(m.loopTarget(), 'auth.ts');
+
+  // New turn clears loopTarget
+  m.onEvent({ kind: 'invoke', inv: 0, conv: 'root' });
+  assert.equal(m.loopTarget(), '');
+
+  // Child edits/errors never set loopTarget
+  for (let i = 0; i < 4; i++) {
+    m.onEvent({ ...editEv('src/child.ts', 1, 'root'), child: true });
+    m.onEvent({ kind: 'tool_post', conv: 'root', tool: 'run_command', error: 'e', child: true });
+  }
+  assert.equal(m.loopTarget(), '');
+});
+
+test('longRunningMs and formatLongRunningBadge enforce 120s threshold and approval exclusion', () => {
+  assert.equal(MOMENTUM.LONG_CMD_MS, 120_000);
+  assert.equal(longRunningMs(10_000, 129_999), 0);
+  assert.equal(longRunningMs(10_000, 130_000), 120_000);
+  assert.equal(longRunningMs(10_000, 200_000, { awaitingApproval: true }), 0);
+  assert.equal(longRunningMs(0, 200_000), 0);
+
+  assert.equal(formatLongRunningBadge(119_000), '');
+  assert.equal(formatLongRunningBadge(120_000), 'running 2m+');
+  assert.equal(formatLongRunningBadge(305_000), 'running 5m+');
 });
