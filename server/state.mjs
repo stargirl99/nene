@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readAutoExecutionMode, resolveAwaitingApproval } from './approval.mjs';
+import { getItem, isItemUnlocked, itemForPaperTheme, OUTFIT_SLOTS } from '../overlay/wardrobe.mjs';
+import { digestError, extractErrorLocation } from './error-digest.mjs';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
+import { normalizeNoteDailyStars, normalizeNotes } from './notes.mjs';
 import { extractFileTarget, toWorkItem } from './work-items.mjs';
 import {
   ACTIVE_TASK_STATES,
@@ -11,6 +14,7 @@ import {
   MAX_RECENT_FILES,
   PET_STATES,
   SNACKS,
+  TOOL_DAILY_CAP,
   clamp,
   classifyTool,
   reduce,
@@ -25,8 +29,131 @@ import {
   findSpawnedConversation,
   findToolOutput,
   hydrateCommandsFromTranscript,
-  hydrateSnapshot,
+  hydrateSnapshot as hydrateTranscriptSnapshot,
 } from './transcript.mjs';
+
+export function enrichCommandErrors(commands, workspacePath = '') {
+  if (!Array.isArray(commands) || commands.length === 0) return Array.isArray(commands) ? commands : [];
+  return commands.map((cmd) => {
+    if (!cmd || typeof cmd !== 'object') return cmd;
+    const isErr =
+      cmd.status === 'error' ||
+      (typeof cmd.exitCode === 'number' && cmd.exitCode !== 0) ||
+      Boolean(cmd.error);
+    if (!isErr) return cmd;
+    const text = [cmd.output, cmd.error].filter((s) => typeof s === 'string' && s.trim()).join('\n');
+    if (!text) return cmd;
+    const errorLoc = cmd.errorLoc || extractErrorLocation(text, workspacePath);
+    const errorDigest = cmd.errorDigest || digestError(text);
+    if (!errorLoc && !errorDigest) return cmd;
+    return {
+      ...cmd,
+      ...(errorLoc ? { errorLoc } : {}),
+      ...(errorDigest ? { errorDigest } : {}),
+    };
+  });
+}
+
+export function enrichTurnSteps(steps, workspacePath = '') {
+  if (!Array.isArray(steps) || steps.length === 0) return Array.isArray(steps) ? steps : [];
+  return steps.map((step) => {
+    if (!step || typeof step !== 'object' || !step.error) return step;
+    const errorLoc = step.errorLoc || extractErrorLocation(step.error, workspacePath);
+    const errorDigest = step.errorDigest || digestError(step.error);
+    if (!errorLoc && !errorDigest) return step;
+    return {
+      ...step,
+      ...(errorLoc ? { errorLoc } : {}),
+      ...(errorDigest ? { errorDigest } : {}),
+    };
+  });
+}
+
+export function hydrateSnapshot(snap) {
+  if (!snap || typeof snap !== 'object') return snap;
+  const hydrated = hydrateTranscriptSnapshot(snap);
+  if (Array.isArray(hydrated.commands) && hydrated.commands.length) {
+    hydrated.commands = enrichCommandErrors(hydrated.commands, hydrated.workspacePath || '');
+  }
+  return hydrated;
+}
+
+export function pickSafePrefs(prefs) {
+  const p = prefs && typeof prefs === 'object' ? prefs : {};
+  const rawOutfit = p.outfit && typeof p.outfit === 'object' ? p.outfit : {};
+  return {
+    focusMode: Boolean(p.focusMode),
+    sprintEndsAt:
+      typeof p.sprintEndsAt === 'number' && Number.isFinite(p.sprintEndsAt) && p.sprintEndsAt >= 0
+        ? p.sprintEndsAt
+        : 0,
+    sprintPreset: p.sprintPreset === 15 || p.sprintPreset === 25 || p.sprintPreset === 50 ? p.sprintPreset : 25,
+    sprintPhase: p.sprintPhase === 'break' ? 'break' : 'focus',
+    paperTheme: typeof p.paperTheme === 'string' && p.paperTheme.trim() ? p.paperTheme.trim() : 'default',
+    narration: p.narration === 'cozy' ? 'cozy' : 'dev',
+    outfit: {
+      head: typeof rawOutfit.head === 'string' && rawOutfit.head.trim() ? rawOutfit.head.trim() : null,
+      neck: typeof rawOutfit.neck === 'string' && rawOutfit.neck.trim() ? rawOutfit.neck.trim() : null,
+      muka: typeof rawOutfit.muka === 'string' && rawOutfit.muka.trim() ? rawOutfit.muka.trim() : null,
+      hoodie: typeof rawOutfit.hoodie === 'string' && rawOutfit.hoodie.trim() ? rawOutfit.hoodie.trim() : null,
+      desk: typeof rawOutfit.desk === 'string' && rawOutfit.desk.trim() ? rawOutfit.desk.trim() : null,
+      mukaSkin:
+        typeof rawOutfit.mukaSkin === 'string' && rawOutfit.mukaSkin.trim() ? rawOutfit.mukaSkin.trim() : null,
+    },
+  };
+}
+
+export function sanitizePrefsPatch(patch, state) {
+  if (!patch || typeof patch !== 'object') return {};
+  const level = Number(state?.stats?.level || 1);
+  const owned = Array.isArray(state?.stats?.ownedItems) ? state.stats.ownedItems : [];
+  const clean = {};
+
+  if (typeof patch.focusMode === 'boolean') clean.focusMode = patch.focusMode;
+  if (typeof patch.sprintEndsAt === 'number' && Number.isFinite(patch.sprintEndsAt) && patch.sprintEndsAt >= 0) {
+    clean.sprintEndsAt = Math.floor(patch.sprintEndsAt);
+  }
+  if (patch.sprintPreset === 15 || patch.sprintPreset === 25 || patch.sprintPreset === 50) {
+    clean.sprintPreset = patch.sprintPreset;
+  }
+  if (patch.sprintPhase === 'focus' || patch.sprintPhase === 'break') {
+    clean.sprintPhase = patch.sprintPhase;
+  }
+  if (patch.narration === 'dev' || patch.narration === 'cozy') {
+    clean.narration = patch.narration;
+  }
+  if (typeof patch.paperTheme === 'string') {
+    const theme = patch.paperTheme.trim();
+    if (theme === 'default') {
+      clean.paperTheme = 'default';
+    } else {
+      const themeItem = itemForPaperTheme(theme);
+      if (themeItem && isItemUnlocked(themeItem, level, owned)) {
+        clean.paperTheme = theme;
+      }
+    }
+  }
+  if (patch.outfit && typeof patch.outfit === 'object') {
+    const cleanOutfit = {};
+    for (const slot of OUTFIT_SLOTS) {
+      if (!(slot in patch.outfit)) continue;
+      const val = patch.outfit[slot];
+      if (val === null || val === '') {
+        cleanOutfit[slot] = null;
+      } else if (typeof val === 'string') {
+        const item = getItem(val.trim());
+        if (item && item.slot === slot && isItemUnlocked(item, level, owned)) {
+          cleanOutfit[slot] = item.id;
+        }
+      }
+    }
+    if (Object.keys(cleanOutfit).length > 0) {
+      clean.outfit = cleanOutfit;
+    }
+  }
+
+  return clean;
+}
 
 export {
   ACTIVE_TASK_STATES,
@@ -34,6 +161,7 @@ export {
   MAX_LOG_ENTRIES,
   PET_STATES,
   SNACKS,
+  TOOL_DAILY_CAP,
   clamp,
   classifyTool,
   distillReasoning,
@@ -42,7 +170,6 @@ export {
   findSpawnedConversation,
   findToolOutput,
   hydrateCommandsFromTranscript,
-  hydrateSnapshot,
   reduce,
   reduceBatch,
   xpForLevel,
@@ -84,6 +211,8 @@ export function createDefaultState(now = Date.now()) {
     lastSpawnAt: {},
     work: {},
     commands: {},
+    notes: [],
+    noteDailyStars: { date: '', earned: 0 },
     recentFiles: [],
     recentFilesBackfilled: false,
     turnDots: [],
@@ -108,16 +237,27 @@ export function createDefaultState(now = Date.now()) {
       level: 1,
       stars: 50,
       ownedItems: [],
+      badges: [],
+      snacksTried: [],
       lastCheckinDate: '',
+      checkinStreak: 0,
+      toolStarsDay: '',
+      toolStarsToday: 0,
       petStarsDay: '',
       petStarsToday: 0,
       playStarsDay: '',
       playStarsToday: 0,
       pats: 0,
       snacks: 0,
+      reads: 0,
+      subagentsSpawned: 0,
+      sprintsCompleted: 0,
+      comebacks: 0,
+      notesCompleted: 0,
       tasksCompleted: 0,
       toolsObserved: 0,
       errorsSurvived: 0,
+      errorsRecovered: 0,
       streak: 0,
       lastDecayAt: now,
     },
@@ -207,6 +347,8 @@ function hydrateState(parsed) {
     lastSpawnAt: { ...(parsed.lastSpawnAt || {}) },
     work,
     commands,
+    notes: normalizeNotes(parsed.notes),
+    noteDailyStars: normalizeNoteDailyStars(parsed.noteDailyStars),
     recentFiles: Array.isArray(parsed.recentFiles)
       ? parsed.recentFiles.filter((f) => f && typeof f === 'object' && f.fullPath).slice(0, MAX_RECENT_FILES)
       : [],
@@ -237,11 +379,34 @@ function hydrateState(parsed) {
       merged.ownedItems = Array.isArray(parsed.stats?.ownedItems)
         ? Array.from(new Set(parsed.stats.ownedItems.filter((x) => typeof x === 'string' && x.trim())))
         : [];
+      merged.badges = Array.isArray(parsed.stats?.badges)
+        ? Array.from(new Set(parsed.stats.badges.filter((x) => typeof x === 'string' && x.trim())))
+        : [];
+      merged.snacksTried = Array.isArray(parsed.stats?.snacksTried)
+        ? Array.from(new Set(parsed.stats.snacksTried.filter((x) => typeof x === 'string' && x.trim())))
+        : [];
       merged.lastCheckinDate = typeof merged.lastCheckinDate === 'string' ? merged.lastCheckinDate : '';
+      merged.checkinStreak = Number.isFinite(merged.checkinStreak) ? Math.max(0, Math.floor(merged.checkinStreak)) : 0;
+      merged.toolStarsDay = typeof merged.toolStarsDay === 'string' ? merged.toolStarsDay : '';
+      merged.toolStarsToday = Number.isFinite(merged.toolStarsToday) ? Math.max(0, Math.floor(merged.toolStarsToday)) : 0;
       merged.petStarsDay = typeof merged.petStarsDay === 'string' ? merged.petStarsDay : '';
       merged.petStarsToday = Number.isFinite(merged.petStarsToday) ? Math.max(0, Math.floor(merged.petStarsToday)) : 0;
       merged.playStarsDay = typeof merged.playStarsDay === 'string' ? merged.playStarsDay : '';
       merged.playStarsToday = Number.isFinite(merged.playStarsToday) ? Math.max(0, Math.floor(merged.playStarsToday)) : 0;
+      merged.reads = Number.isFinite(merged.reads) ? Math.max(0, Math.floor(merged.reads)) : 0;
+      merged.subagentsSpawned = Number.isFinite(merged.subagentsSpawned)
+        ? Math.max(0, Math.floor(merged.subagentsSpawned))
+        : 0;
+      merged.sprintsCompleted = Number.isFinite(merged.sprintsCompleted)
+        ? Math.max(0, Math.floor(merged.sprintsCompleted))
+        : 0;
+      merged.comebacks = Number.isFinite(merged.comebacks) ? Math.max(0, Math.floor(merged.comebacks)) : 0;
+      merged.notesCompleted = Number.isFinite(merged.notesCompleted)
+        ? Math.max(0, Math.floor(merged.notesCompleted))
+        : 0;
+      merged.errorsRecovered = Number.isFinite(merged.errorsRecovered)
+        ? Math.max(0, Math.floor(merged.errorsRecovered))
+        : Math.max(0, Math.floor(Number(merged.errorsSurvived) || 0));
       return merged;
     })(),
     log: Array.isArray(parsed.log) ? parsed.log.slice(0, MAX_LOG_ENTRIES) : base.log,
@@ -604,6 +769,7 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
       ? [...state.commands[state.activeConv || '']]
       : []
     ).sort((a, b) => (b.ts || 0) - (a.ts || 0)),
+    notes: normalizeNotes(state.notes),
     recentFiles: Array.isArray(state.recentFiles) ? state.recentFiles : [],
     turnDots: Array.isArray(state.turnDots) ? state.turnDots : [],
     turnStartedAt: state.turnStartedAt || 0,

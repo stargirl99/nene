@@ -8,10 +8,12 @@ import {
   createEmptyDiaryDay,
   foldDiary,
   renderDiary,
+  renderStandupRecap,
   topFiles,
   recordDiaryEvent,
   getDiaryEntry,
   loadDiaryDay,
+  listDiaryRange,
 } from '../server/diary.mjs';
 
 test('foldDiary counts edits, commands, errors, tasks, streak, and top-5 files', () => {
@@ -252,6 +254,103 @@ test('recordDiaryEvent skips disk writes for care events and cleans up .tmp on f
     });
     const leftoverTmp = fs.readdirSync(diaryDir).filter((f) => f.endsWith('.tmp'));
     assert.deepEqual(leftoverTmp, [], 'failed atomic write must clean up its temporary file');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('foldDiary tracks commits, sprints, testsPassed/testsFailed, activeMinutes, and renderStandupRecap', () => {
+  const localDate = () => '2026-12-25';
+  let day = createEmptyDiaryDay('2026-12-25');
+  const t0 = new Date(2026, 11, 25, 10, 0, 0).getTime();
+
+  // Active 4 minutes (within 10m gap), then 20-minute idle gap (not counted), then 3 more minutes
+  day = foldDiary(day, { v: 1, ts: t0, kind: 'tool_pre', conv: 'c1', tool: 'edit_file', args: { Path: 'src/a.ts' } }, localDate);
+  day = foldDiary(
+    day,
+    { v: 1, ts: t0 + 4 * 60_000, kind: 'tool_pre', conv: 'c1', tool: 'run_command', args: { CommandLine: 'npm test' } },
+    localDate
+  );
+  day = foldDiary(
+    day,
+    { v: 1, ts: t0 + 4 * 60_000 + 2000, kind: 'tool_post', conv: 'c1', tool: 'run_command', error: 'exit 1' },
+    localDate
+  );
+  // 20 minute idle break
+  const t1 = t0 + 24 * 60_000;
+  day = foldDiary(
+    day,
+    { v: 1, ts: t1, kind: 'tool_pre', conv: 'c1', tool: 'run_command', args: { CommandLine: 'npm test' } },
+    localDate
+  );
+  day = foldDiary(day, { v: 1, ts: t1 + 60_000, kind: 'tool_post', conv: 'c1', tool: 'run_command' }, localDate);
+  day = foldDiary(
+    day,
+    { v: 1, ts: t1 + 2 * 60_000, kind: 'tool_pre', conv: 'c1', tool: 'run_command', args: { CommandLine: 'git commit -m "fix"' } },
+    localDate
+  );
+  day = foldDiary(day, { v: 1, ts: t1 + 3 * 60_000, kind: 'tool_post', conv: 'c1', tool: 'run_command' }, localDate);
+  day = foldDiary(
+    day,
+    { v: 1, ts: t1 + 3 * 60_000 + 1000, kind: 'care', conv: '', care: { action: 'reward', kind: 'sprint' } },
+    localDate
+  );
+
+  assert.equal(day.testsFailed, 1);
+  assert.equal(day.testsPassed, 1);
+  assert.equal(day.commits, 1);
+  assert.equal(day.sprints, 1);
+  assert.equal(day.activeMinutes, 7);
+
+  const recap = renderStandupRecap(day);
+  assert.match(recap, /standup recap \(2026-12-25\)/);
+  assert.match(recap, /7m active/);
+  assert.match(recap, /1 commit/);
+  assert.match(recap, /1 sprint/);
+  assert.match(recap, /tests 1 passed \/ 1 failed/);
+  assert.match(recap, /src\/a\.ts/);
+
+  const quietRecap = renderStandupRecap(createEmptyDiaryDay('2026-12-25'));
+  assert.match(quietRecap, /quiet day/);
+});
+
+test('listDiaryRange returns 7 chronological days with zero-fill and streak calculation', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-diary-range-'));
+  try {
+    const diaryDir = path.join(tmpDir, 'diary');
+    fs.mkdirSync(diaryDir, { recursive: true });
+
+    // Write 3 consecutive active days ending on 2026-12-25
+    for (const [d, edits] of [
+      ['2026-12-23', 2],
+      ['2026-12-24', 5],
+    ]) {
+      fs.writeFileSync(
+        path.join(diaryDir, `${d}.json`),
+        JSON.stringify({ ...createEmptyDiaryDay(d), edits, tasks: 1 }),
+        'utf8'
+      );
+    }
+    fs.writeFileSync(
+      path.join(diaryDir, 'today.json'),
+      JSON.stringify({ ...createEmptyDiaryDay('2026-12-25'), edits: 3, commands: 2, tasks: 1 }),
+      'utf8'
+    );
+
+    const nowMs = new Date(2026, 11, 25, 15, 0, 0).getTime();
+    const range = listDiaryRange(tmpDir, 7, undefined, nowMs);
+    assert.equal(range.days.length, 7);
+    assert.equal(range.days[0].date, '2026-12-19');
+    assert.equal(range.days[6].date, '2026-12-25');
+    assert.equal(range.days[0].activity, 0);
+    assert.equal(range.days[6].activity, 6);
+    assert.equal(range.streak, 3);
+    assert.equal(range.maxActivity, 6);
+
+    const entry = getDiaryEntry(tmpDir, '2026-12-25', undefined, nowMs);
+    assert.equal(entry.range.days.length, 7);
+    assert.equal(entry.range.streak, 3);
+    assert.match(entry.recap, /standup recap \(2026-12-25\)/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

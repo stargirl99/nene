@@ -4,6 +4,13 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { cardTitle, collapseDiff } from '../server/work-items.mjs';
+import { listStickers } from '../server/stickers.mjs';
+import {
+  CATALOG,
+  isItemUnlocked,
+  paperThemeForItem,
+} from '../overlay/wardrobe.mjs';
+import { narrateDetail } from '../overlay/actor/lines.ts';
 import {
   formatFileLabel,
   formatHeaderMeta,
@@ -15,11 +22,20 @@ import { COPY } from '../ui-shared/copy.mjs';
 import {
   SNACK_ICONS,
   STATE_GLYPH,
+  STICKER_ICONS,
   UI_ICONS,
+  WARDROBE_ICONS,
   tickMeter,
   type SnackId,
+  type StickerIconId,
+  type WardrobeIconId,
 } from '../ui-shared/icons.ts';
 import { MascotStage, type MascotOutfit, type MascotState } from './mascot';
+
+interface ErrorLocation {
+  file: string;
+  line: number;
+}
 
 interface TurnStep {
   ts: number;
@@ -29,12 +45,60 @@ interface TurnStep {
   fileTarget?: FileTarget;
   work: WorkItem | null;
   error?: string;
+  errorLoc?: ErrorLocation | null;
+  errorLocation?: ErrorLocation | null;
+  errorDigest?: string | null;
+}
+
+interface DiaryDayData {
+  date: string;
+  edits?: number;
+  commands?: number;
+  tasks?: number;
+  errors?: number;
+  commits?: number;
+  sprints?: number;
+  testsPassed?: number;
+  testsFailed?: number;
+  activeMinutes?: number;
+  activity?: number;
+}
+
+interface DiaryRangeData {
+  days: DiaryDayData[];
+  streak: number;
+  maxActivity: number;
 }
 
 interface DiaryResponse {
   date: string;
   markdown: string;
+  recap?: string;
+  day?: DiaryDayData | null;
   availableDates?: string[];
+  range?: DiaryRangeData;
+}
+
+interface NoteItem {
+  id: string;
+  text: string;
+  done: boolean;
+  ts: number;
+}
+
+interface SidePaneOutfit extends MascotOutfit {
+  desk?: string | null;
+  mukaSkin?: string | null;
+}
+
+interface SafePrefs {
+  focusMode: boolean;
+  sprintEndsAt: number;
+  sprintPreset: 15 | 25 | 50;
+  sprintPhase: 'focus' | 'break';
+  paperTheme: string;
+  narration: 'dev' | 'cozy';
+  outfit: SidePaneOutfit;
 }
 
 interface LogEntry {
@@ -70,6 +134,9 @@ interface CommandItem {
   exitCode?: number;
   output?: string;
   error?: string;
+  errorLoc?: ErrorLocation | null;
+  errorLocation?: ErrorLocation | null;
+  errorDigest?: string | null;
   finishedAt?: number;
   durationMs?: number;
 }
@@ -99,6 +166,8 @@ interface PetSnapshot {
     level: number;
     nextLevelXp: number;
     stars?: number;
+    ownedItems?: string[];
+    badges?: string[];
     pats: number;
     snacks: number;
     tasksCompleted: number;
@@ -107,7 +176,9 @@ interface PetSnapshot {
     streak: number;
   };
   snacks?: SnackInfo[];
-  outfit?: MascotOutfit | null;
+  prefs?: SafePrefs;
+  outfit?: SidePaneOutfit | null;
+  notes?: NoteItem[];
   work?: WorkItem[];
   commands?: CommandItem[];
   recentFiles?: RecentFileEntry[];
@@ -162,10 +233,22 @@ const el = {
   stateGlyph: document.getElementById('state-glyph') as HTMLElement,
   captionText: document.getElementById('caption-text') as HTMLElement,
   pinBtn: document.getElementById('toggle-pin') as HTMLButtonElement,
+  focusBtn: document.getElementById('toggle-focus') as HTMLButtonElement,
+  sprintBtn: document.getElementById('toggle-sprint') as HTMLButtonElement,
+  sprintIcon: document.getElementById('sprint-icon') as HTMLElement,
+  sprintBadge: document.getElementById('sprint-badge') as HTMLElement,
+  closetBtn: document.getElementById('toggle-closet') as HTMLButtonElement,
   compactBtn: document.getElementById('toggle-compact') as HTMLButtonElement,
   previewBtn: document.getElementById('toggle-preview') as HTMLButtonElement,
   previewBar: document.getElementById('preview-bar') as HTMLElement,
   previewChips: document.getElementById('preview-chips') as HTMLElement,
+  sprintBar: document.getElementById('sprint-bar') as HTMLElement,
+  sprintCountdown: document.getElementById('sprint-countdown') as HTMLElement,
+  btnSprintToggle: document.getElementById('btn-sprint-toggle') as HTMLButtonElement,
+  btnSprintBreak: document.getElementById('btn-sprint-break') as HTMLButtonElement,
+  closetDrawer: document.getElementById('closet-drawer') as HTMLElement,
+  closetGrid: document.getElementById('closet-grid') as HTMLElement,
+  narrationBtn: document.getElementById('toggle-narration') as HTMLButtonElement,
   previewIndicator: document.getElementById('preview-indicator') as HTMLElement,
   exitPreviewBtn: document.getElementById('exit-preview') as HTMLButtonElement,
   meterAffection: document.getElementById('meter-affection') as HTMLElement,
@@ -176,6 +259,10 @@ const el = {
   valXp: document.getElementById('val-xp') as HTMLElement,
   btnPetNene: document.getElementById('btn-pet-nene') as HTMLButtonElement,
   btnPetMuka: document.getElementById('btn-pet-muka') as HTMLButtonElement,
+  notesList: document.getElementById('notes-list') as HTMLElement,
+  noteForm: document.getElementById('note-form') as HTMLFormElement,
+  noteInput: document.getElementById('note-input') as HTMLInputElement,
+  noteAddBtn: document.getElementById('note-add-btn') as HTMLButtonElement,
   statSummary: document.getElementById('stat-summary') as HTMLElement,
   folderTabs: document.querySelector('.folder-tabs') as HTMLElement,
   tabLog: document.getElementById('tab-log') as HTMLButtonElement,
@@ -192,9 +279,14 @@ const el = {
 };
 
 // Mount hand-drawn SVG icons and star cost labels on header buttons and snack shelf
+el.focusBtn.innerHTML = UI_ICONS.focus;
+el.sprintIcon.innerHTML = UI_ICONS.sprint;
+el.closetBtn.innerHTML = UI_ICONS.closet;
 el.pinBtn.innerHTML = UI_ICONS.pin;
 el.compactBtn.innerHTML = UI_ICONS.mini;
 el.previewBtn.innerHTML = UI_ICONS.poses;
+const presetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.preset-chip'));
+const closetCatButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.closet-cat'));
 const snackButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.snack-btn'));
 snackButtons.forEach((btn) => {
   const id = btn.dataset.snack as SnackId | undefined;
@@ -206,9 +298,11 @@ snackButtons.forEach((btn) => {
 });
 
 type TabId = 'log' | 'work' | 'commands' | 'turn' | 'diary';
+type ClosetCategory = 'wear' | 'desk' | 'muka' | 'paper';
 
 let transportMode: 'none' | 'mcp' | 'http' = 'none';
 let activeTab: TabId = 'log';
+let activeClosetCat: ClosetCategory = 'wear';
 let selectedDiaryDate = '';
 let pinned = true;
 let pollInFlight = false;
@@ -216,9 +310,24 @@ let lastState: MascotState = 'idle';
 let lastReactionTs = 0;
 let currentPreview: MascotState | null = null;
 let latestStars: number | null = null;
+let latestLevel = 1;
+let latestOwnedItems: string[] = [];
+let latestBadges: string[] = [];
+let currentPrefs: SafePrefs = {
+  focusMode: false,
+  sprintEndsAt: 0,
+  sprintPreset: 25,
+  sprintPhase: 'focus',
+  paperTheme: 'default',
+  narration: 'dev',
+  outfit: { head: null, neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null },
+};
 let lastLogSignature = '';
 let lastWorkSignature = '';
 let lastCommandsSignature = '';
+let lastNotesSignature = '';
+let lastClosetSignature = '';
+let lastBadgesSignature = '';
 let lastTurnSignature = '';
 let lastOutfitSignature = '';
 let diaryReqSeq = 0;
@@ -301,6 +410,222 @@ function syncSnackShelf(stars: number | null, snacks?: SnackInfo[]) {
   }
 }
 
+function applyPaperTheme(paperTheme: string | undefined) {
+  const next = typeof paperTheme === 'string' && paperTheme.trim() ? paperTheme.trim() : 'default';
+  if (next === 'default') {
+    delete document.documentElement.dataset.paper;
+  } else {
+    document.documentElement.dataset.paper = next;
+  }
+}
+
+async function copyTextToClipboard(text: string, btn?: HTMLButtonElement, doneLabel = 'copied') {
+  const payload = String(text || '');
+  if (!payload) return;
+  let ok = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(payload);
+      ok = true;
+    }
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = payload;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch {
+      ok = false;
+    }
+  }
+  if (btn && ok) {
+    const prev = btn.textContent || 'copy';
+    btn.textContent = doneLabel;
+    btn.classList.add('is-copied');
+    window.setTimeout(() => {
+      btn.textContent = prev;
+      btn.classList.remove('is-copied');
+    }, 1100);
+  }
+}
+
+function formatCountdown(msRemaining: number): string {
+  const totalSec = Math.max(0, Math.ceil(msRemaining / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function syncSprintUi() {
+  const now = Date.now();
+  const active = currentPrefs.sprintEndsAt > now;
+  const remaining = active ? currentPrefs.sprintEndsAt - now : 0;
+
+  for (const btn of presetButtons) {
+    const presetVal = Number(btn.dataset.preset);
+    btn.classList.toggle('active', presetVal === currentPrefs.sprintPreset);
+  }
+
+  if (active) {
+    const text = formatCountdown(remaining);
+    el.sprintBadge.hidden = false;
+    el.sprintBadge.textContent = currentPrefs.sprintPhase === 'break' ? `brk ${text}` : text;
+    el.sprintCountdown.textContent =
+      currentPrefs.sprintPhase === 'break' ? `break · ${text}` : `focus · ${text}`;
+    el.btnSprintToggle.textContent = 'end';
+    el.btnSprintBreak.hidden = currentPrefs.sprintPhase === 'break';
+  } else {
+    el.sprintBadge.hidden = true;
+    el.sprintBadge.textContent = '';
+    el.sprintCountdown.textContent = `${currentPrefs.sprintPreset}m ready`;
+    el.btnSprintToggle.textContent = `start ${currentPrefs.sprintPreset}m`;
+    el.btnSprintBreak.hidden = false;
+  }
+}
+
+function syncPrefsUi() {
+  el.focusBtn.setAttribute('aria-pressed', String(currentPrefs.focusMode));
+  el.narrationBtn.textContent = currentPrefs.narration === 'cozy' ? 'cozy' : 'dev';
+  el.narrationBtn.setAttribute('aria-pressed', String(currentPrefs.narration === 'cozy'));
+  applyPaperTheme(currentPrefs.paperTheme);
+  syncSprintUi();
+}
+
+function closetItemsForCategory(cat: ClosetCategory) {
+  if (cat === 'desk') return CATALOG.filter((item) => item.slot === 'desk');
+  if (cat === 'muka') return CATALOG.filter((item) => item.slot === 'mukaSkin');
+  if (cat === 'paper') return CATALOG.filter((item) => item.slot === 'theme');
+  return CATALOG.filter((item) =>
+    item.slot === 'head' || item.slot === 'neck' || item.slot === 'hoodie' || item.slot === 'muka'
+  );
+}
+
+function renderClosetGrid() {
+  const items = closetItemsForCategory(activeClosetCat);
+  const sig = [
+    activeClosetCat,
+    latestLevel,
+    latestStars ?? '',
+    latestOwnedItems.join(','),
+    currentPrefs.paperTheme,
+    JSON.stringify(currentPrefs.outfit),
+  ].join('|');
+  if (sig === lastClosetSignature) return;
+  lastClosetSignature = sig;
+
+  const frag = document.createDocumentFragment();
+  for (const item of items) {
+    const unlockedItem = isItemUnlocked(item, latestLevel, latestOwnedItems);
+    const canBuy = !unlockedItem && latestStars !== null && latestStars >= item.price;
+    const locked = !unlockedItem && !canBuy;
+    const isTheme = item.slot === 'theme';
+    const equipped = isTheme
+      ? currentPrefs.paperTheme === paperThemeForItem(item.id)
+      : currentPrefs.outfit[item.slot as keyof SidePaneOutfit] === item.id;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'closet-swatch';
+    if (equipped) btn.classList.add('is-equipped');
+    if (canBuy) btn.classList.add('is-buyable');
+    if (locked) {
+      btn.classList.add('is-locked');
+      btn.disabled = true;
+    }
+
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'closet-swatch-icon';
+    iconWrap.innerHTML = WARDROBE_ICONS[item.id as WardrobeIconId] || '';
+
+    const label = document.createElement('span');
+    label.className = 'closet-swatch-label';
+    label.textContent = item.label.toLowerCase();
+
+    const hint = document.createElement('span');
+    hint.className = 'closet-swatch-hint';
+    if (equipped) {
+      hint.textContent = 'on';
+    } else if (unlockedItem) {
+      hint.textContent = isTheme ? 'use' : 'wear';
+    } else if (canBuy) {
+      hint.textContent = `buy ${item.price} ★`;
+    } else {
+      hint.textContent = item.shopOnly ? `${item.price} ★` : `${item.price} ★ · lv ${item.level}`;
+    }
+
+    btn.title = `${item.label.toLowerCase()} · ${hint.textContent}`;
+    btn.append(iconWrap, label, hint);
+    btn.addEventListener('click', () => {
+      if (canBuy) {
+        void handleBuyItem(item.id);
+      } else if (unlockedItem) {
+        void handleEquipItem(item.id);
+      }
+    });
+    frag.appendChild(btn);
+  }
+  el.closetGrid.replaceChildren(frag);
+}
+
+function renderNotesStrip(notes: NoteItem[]) {
+  const sig = notes.map((n) => `${n.id}:${n.done ? 1 : 0}:${n.text}`).join('|');
+  if (sig === lastNotesSignature) return;
+  lastNotesSignature = sig;
+
+  const activeCount = notes.filter((n) => !n.done).length;
+  const full = activeCount >= 3;
+  el.noteInput.disabled = full;
+  el.noteAddBtn.disabled = full;
+  el.noteInput.placeholder = full ? '3 active notes pinned' : 'pin a quick note...';
+
+  if (!notes.length) {
+    el.notesList.replaceChildren();
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const note of notes) {
+    const row = document.createElement('div');
+    row.className = 'note-row' + (note.done ? ' is-done' : '');
+
+    const checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = 'note-check';
+    checkBtn.setAttribute('aria-pressed', String(note.done));
+    checkBtn.setAttribute('aria-label', note.done ? `uncheck ${note.text}` : `check off ${note.text}`);
+    checkBtn.textContent = note.done ? '✓' : '';
+    checkBtn.addEventListener('click', () => {
+      void handleToggleNote(note.id);
+    });
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'note-text';
+    textSpan.textContent = note.text;
+    textSpan.title = note.text;
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'note-del';
+    delBtn.setAttribute('aria-label', `remove ${note.text}`);
+    delBtn.textContent = '×';
+    delBtn.addEventListener('click', () => {
+      void handleRemoveNote(note.id);
+    });
+
+    row.append(checkBtn, textSpan, delBtn);
+    frag.appendChild(row);
+  }
+  el.notesList.replaceChildren(frag);
+}
+
 function renderSnapshot(snap: PetSnapshot | undefined) {
   if (!snap || !snap.state) return;
 
@@ -308,12 +633,22 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   lastState = snap.state;
   currentPreview = snap.isPreview ? snap.state : null;
 
+  if (snap.prefs) {
+    currentPrefs = {
+      ...currentPrefs,
+      ...snap.prefs,
+      outfit: { ...currentPrefs.outfit, ...(snap.prefs.outfit || {}) },
+    };
+    syncPrefsUi();
+  }
+
   stage.setState(snap.state);
-  if (snap.outfit !== undefined) {
-    const outfitSig = JSON.stringify(snap.outfit ?? null);
+  const effectiveOutfit = snap.prefs?.outfit ?? snap.outfit;
+  if (effectiveOutfit !== undefined) {
+    const outfitSig = JSON.stringify(effectiveOutfit ?? null);
     if (outfitSig !== lastOutfitSignature) {
       lastOutfitSignature = outfitSig;
-      stage.setOutfit(snap.outfit);
+      stage.setOutfit(effectiveOutfit);
     }
   }
 
@@ -333,12 +668,30 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   el.stageFrame.dataset.state = snap.state;
   el.statusLine.dataset.state = snap.state;
   el.stateGlyph.textContent = STATE_GLYPH[snap.state] || '·';
+  latestLevel = Number.isFinite(snap.stats.level) ? snap.stats.level : 1;
+  latestOwnedItems = Array.isArray(snap.stats.ownedItems) ? snap.stats.ownedItems : [];
+  latestBadges = Array.isArray(snap.stats.badges) ? snap.stats.badges : [];
+  const badgesSig = latestBadges.join(',');
+  if (badgesSig !== lastBadgesSignature) {
+    lastBadgesSignature = badgesSig;
+    if (activeTab === 'diary') {
+      void loadDiaryTab(selectedDiaryDate || undefined);
+    }
+  }
   latestStars = typeof snap.stats.stars === 'number' && Number.isFinite(snap.stats.stars) ? snap.stats.stars : null;
   const starSuffix = latestStars !== null ? ` · ${latestStars} ★` : '';
   el.levelPill.textContent = `lv ${snap.stats.level}${starSuffix}`;
   syncSnackShelf(latestStars, snap.snacks);
+  if (!el.closetDrawer.hidden) {
+    renderClosetGrid();
+  }
+  renderNotesStrip(Array.isArray(snap.notes) ? snap.notes : []);
 
-  const caption = snap.reaction?.text || snap.reasoning || snap.detail;
+  const rawCaption = snap.reaction?.text || snap.reasoning || snap.detail;
+  const caption =
+    currentPrefs.narration === 'cozy' && !snap.reaction?.text && !snap.isPreview
+      ? narrateDetail('cozy', snap.state, rawCaption, snap.tool)
+      : rawCaption;
   el.captionText.textContent = caption;
   el.captionText.title = caption;
 
@@ -434,7 +787,7 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   const cmdSig = commandItems
     .map(
       (c) =>
-        `${c.id}:${c.status}:${c.exitCode ?? ''}:${c.durationMs ?? ''}:${c.output?.length ?? 0}:${c.error?.length ?? 0}`
+        `${c.id}:${c.status}:${c.exitCode ?? ''}:${c.durationMs ?? ''}:${c.output?.length ?? 0}:${c.error?.length ?? 0}:${c.errorDigest ?? ''}:${c.errorLoc?.line ?? ''}`
     )
     .join('|');
   if (cmdSig !== lastCommandsSignature) {
@@ -686,6 +1039,15 @@ function renderCommandsFeed(items: CommandItem[]) {
 
     head.append(cmdLine, meta);
 
+    if (statusKey === 'err' && item.errorDigest) {
+      const digestEl = document.createElement('div');
+      digestEl.className = 'error-digest';
+      digestEl.textContent = item.errorDigest;
+      card.append(head, digestEl);
+    } else {
+      card.appendChild(head);
+    }
+
     const body = document.createElement('div');
     body.className = 'cmd-body';
     const isExpanded = expandedCmdIds.has(item.id);
@@ -713,7 +1075,42 @@ function renderCommandsFeed(items: CommandItem[]) {
       });
     }
 
-    card.append(head, body);
+    card.appendChild(body);
+
+    if (statusKey === 'err') {
+      const errLoc = item.errorLoc || item.errorLocation || null;
+      const copyPayload = item.output || item.error || item.command || '';
+      const actions = document.createElement('div');
+      actions.className = 'error-actions';
+      if (errLoc?.file) {
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'error-action-btn is-jump';
+        jumpBtn.textContent = 'jump to error ↗';
+        jumpBtn.title = `open ${errLoc.file}:${errLoc.line || 1}`;
+        jumpBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void handleOpenFile({ filePath: errLoc.file, line: errLoc.line }, jumpBtn);
+        });
+        actions.appendChild(jumpBtn);
+      }
+      if (copyPayload) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'error-action-btn';
+        copyBtn.textContent = 'copy';
+        copyBtn.title = 'copy error output';
+        copyBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void copyTextToClipboard(copyPayload, copyBtn);
+        });
+        actions.appendChild(copyBtn);
+      }
+      if (actions.childElementCount > 0) {
+        card.appendChild(actions);
+      }
+    }
+
     frag.appendChild(card);
   }
   el.commandsFeed.replaceChildren(frag);
@@ -759,20 +1156,30 @@ async function callTool<T = PetSnapshot>(name: string, args: Record<string, unkn
       app_get_diary: '/api/diary',
       app_get_turn: '/api/turn',
       app_open_file: '/api/open-file',
+      app_buy_item: '/api/buy',
+      app_get_prefs: '/api/prefs',
+      app_set_prefs: '/api/prefs',
+      app_add_note: '/api/notes',
+      app_toggle_note: '/api/notes',
+      app_remove_note: '/api/notes',
     };
     const url = endpointMap[name];
     if (!url) return undefined;
     try {
-      const isGet = name === 'app_get_state' || name === 'app_get_turn';
+      const isGet = name === 'app_get_state' || name === 'app_get_turn' || name === 'app_get_prefs';
       const reqUrl =
         name === 'app_get_diary' && typeof args.date === 'string' && args.date
           ? `${url}?date=${encodeURIComponent(args.date)}`
           : url;
       const method = isGet || name === 'app_get_diary' ? 'GET' : 'POST';
+      let payload = args;
+      if (name === 'app_add_note') payload = { action: 'add', ...args };
+      else if (name === 'app_toggle_note') payload = { action: 'toggle', ...args };
+      else if (name === 'app_remove_note') payload = { action: 'remove', ...args };
       const res = await fetch(reqUrl, {
         method,
         headers: method === 'GET' ? undefined : { 'Content-Type': 'application/json' },
-        body: method === 'GET' ? undefined : JSON.stringify(args),
+        body: method === 'GET' ? undefined : JSON.stringify(payload),
       });
       if (!res.ok) return undefined;
       return (await res.json()) as T;
@@ -827,6 +1234,72 @@ async function handleFeed(snackId: string) {
     el.captionText.textContent = snap.reaction.text;
     el.captionText.title = snap.reaction.text;
   }
+}
+
+async function handleSetPrefs(patch: Record<string, unknown>) {
+  if (transportMode === 'none') {
+    currentPrefs = {
+      ...currentPrefs,
+      ...(patch as Partial<SafePrefs>),
+      outfit: {
+        ...currentPrefs.outfit,
+        ...((patch.outfit as Partial<SidePaneOutfit> | undefined) || {}),
+      },
+    };
+    syncPrefsUi();
+    stage.setOutfit(currentPrefs.outfit);
+    renderClosetGrid();
+    return;
+  }
+  const snap = await callTool<PetSnapshot>('app_set_prefs', patch);
+  if (snap) {
+    renderSnapshot(snap);
+    renderClosetGrid();
+  }
+}
+
+async function handleBuyItem(itemId: string) {
+  if (transportMode === 'none') return;
+  const snap = await callTool<PetSnapshot>('app_buy_item', { itemId });
+  if (!snap) return;
+  renderSnapshot(snap);
+  const owned = Array.isArray(snap.stats?.ownedItems) ? snap.stats.ownedItems : [];
+  if (owned.includes(itemId)) {
+    await handleEquipItem(itemId);
+  }
+}
+
+async function handleEquipItem(itemId: string) {
+  const theme = paperThemeForItem(itemId);
+  if (theme) {
+    const nextTheme = currentPrefs.paperTheme === theme ? 'default' : theme;
+    await handleSetPrefs({ paperTheme: nextTheme });
+    return;
+  }
+  const item = CATALOG.find((c) => c.id === itemId);
+  if (!item) return;
+  const slot = item.slot as keyof SidePaneOutfit;
+  const nextVal = currentPrefs.outfit[slot] === item.id ? null : item.id;
+  await handleSetPrefs({ outfit: { [slot]: nextVal } });
+}
+
+async function handleAddNote(text: string) {
+  const clean = text.trim();
+  if (!clean || transportMode === 'none') return;
+  const snap = await callTool<PetSnapshot>('app_add_note', { text: clean });
+  if (snap) renderSnapshot(snap);
+}
+
+async function handleToggleNote(id: string) {
+  if (!id || transportMode === 'none') return;
+  const snap = await callTool<PetSnapshot>('app_toggle_note', { id });
+  if (snap) renderSnapshot(snap);
+}
+
+async function handleRemoveNote(id: string) {
+  if (!id || transportMode === 'none') return;
+  const snap = await callTool<PetSnapshot>('app_remove_note', { id });
+  if (snap) renderSnapshot(snap);
 }
 
 async function handlePreview(state: MascotState | null) {
@@ -934,10 +1407,43 @@ function renderTurnSteps(steps: TurnStep[]) {
     }
 
     if (step.error) {
+      if (step.errorDigest) {
+        const digestEl = document.createElement('div');
+        digestEl.className = 'error-digest';
+        digestEl.textContent = step.errorDigest;
+        row.appendChild(digestEl);
+      }
       const errEl = document.createElement('div');
       errEl.className = 'turn-step-error';
       errEl.textContent = step.error;
       row.appendChild(errEl);
+
+      const errLoc = step.errorLoc || step.errorLocation || null;
+      const actions = document.createElement('div');
+      actions.className = 'error-actions';
+      if (errLoc?.file) {
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'error-action-btn is-jump';
+        jumpBtn.textContent = 'jump to error ↗';
+        jumpBtn.title = `open ${errLoc.file}:${errLoc.line || 1}`;
+        jumpBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void handleOpenFile({ filePath: errLoc.file, line: errLoc.line }, jumpBtn);
+        });
+        actions.appendChild(jumpBtn);
+      }
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'error-action-btn';
+      copyBtn.textContent = 'copy';
+      copyBtn.title = 'copy error details';
+      copyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void copyTextToClipboard(step.error, copyBtn);
+      });
+      actions.appendChild(copyBtn);
+      row.appendChild(actions);
     }
 
     frag.appendChild(row);
@@ -959,7 +1465,10 @@ async function loadTurnTab() {
   const res = await callTool<{ steps?: TurnStep[] }>('app_get_turn');
   const steps = Array.isArray(res?.steps) ? res.steps : [];
   const sig = steps
-    .map((s) => `${s.ts}:${s.state}:${s.tool}:${s.error ? 1 : 0}:${s.work?.id ?? ''}:${s.fileTarget?.line ?? ''}`)
+    .map(
+      (s) =>
+        `${s.ts}:${s.state}:${s.tool}:${s.error ? 1 : 0}:${s.errorDigest ?? ''}:${s.errorLoc?.line ?? ''}:${s.work?.id ?? ''}:${s.fileTarget?.line ?? ''}`
+    )
     .join('|');
   if (sig === lastTurnSignature) return;
   lastTurnSignature = sig;
@@ -993,6 +1502,19 @@ async function loadDiaryTab(date?: string) {
   const heading = document.createElement('span');
   heading.className = 'diary-date-heading';
   heading.textContent = res.date;
+
+  const controls = document.createElement('div');
+  controls.className = 'diary-toolbar-actions';
+
+  const copyRecapBtn = document.createElement('button');
+  copyRecapBtn.type = 'button';
+  copyRecapBtn.className = 'diary-recap-btn';
+  copyRecapBtn.textContent = 'copy recap';
+  copyRecapBtn.title = 'copy standup recap to clipboard';
+  copyRecapBtn.addEventListener('click', () => {
+    void copyTextToClipboard(res.recap || res.markdown || '', copyRecapBtn, 'copied');
+  });
+
   const select = document.createElement('select');
   select.className = 'diary-select';
   select.setAttribute('aria-label', 'select diary date');
@@ -1007,14 +1529,104 @@ async function loadDiaryTab(date?: string) {
   select.addEventListener('change', () => {
     loadDiaryTab(select.value);
   });
-  bar.append(heading, select);
+  controls.append(copyRecapBtn, select);
+  bar.append(heading, controls);
   page.appendChild(bar);
+
+  if (res.range && Array.isArray(res.range.days) && res.range.days.length) {
+    const sparkWrap = document.createElement('div');
+    sparkWrap.className = 'diary-spark';
+
+    const sparkHead = document.createElement('div');
+    sparkHead.className = 'diary-spark-head';
+    const streakLabel = document.createElement('span');
+    streakLabel.className = 'diary-streak';
+    const streak = Number(res.range.streak || 0);
+    streakLabel.textContent = `7-day rhythm · ${streak}d streak`;
+    sparkHead.appendChild(streakLabel);
+
+    const dayMetrics: string[] = [];
+    if (res.day?.activeMinutes) dayMetrics.push(`${res.day.activeMinutes}m`);
+    if (res.day?.commits) dayMetrics.push(`${res.day.commits}c`);
+    if (res.day?.sprints) dayMetrics.push(`${res.day.sprints}sp`);
+    if (res.day?.testsPassed || res.day?.testsFailed) {
+      dayMetrics.push(`${res.day.testsPassed || 0}✓/${res.day.testsFailed || 0}✕`);
+    }
+    if (dayMetrics.length) {
+      const metricsEl = document.createElement('span');
+      metricsEl.className = 'diary-metrics';
+      metricsEl.textContent = dayMetrics.join(' · ');
+      sparkHead.appendChild(metricsEl);
+    }
+
+    const bars = document.createElement('div');
+    bars.className = 'spark-bars';
+    const maxAct = Math.max(1, Number(res.range.maxActivity || 0));
+    const dayLetters = ['s', 'm', 't', 'w', 't', 'f', 's'];
+    for (const d of res.range.days) {
+      const col = document.createElement('div');
+      col.className = 'spark-col' + (d.date === res.date ? ' is-selected' : '');
+      const act = Number(d.activity || 0);
+      col.title = `${d.date}: ${d.tasks || 0} tasks, ${d.edits || 0} edits, ${d.commands || 0} cmds, ${d.activeMinutes || 0}m`;
+
+      const track = document.createElement('div');
+      track.className = 'spark-track';
+      const fill = document.createElement('div');
+      fill.className = 'spark-bar' + (act > 0 ? ' is-active' : '');
+      const pct = act > 0 ? Math.max(14, Math.round((act / maxAct) * 100)) : 6;
+      fill.style.height = `${pct}%`;
+      track.appendChild(fill);
+
+      const dow = document.createElement('span');
+      dow.className = 'spark-dow';
+      const [yy, mm, dd] = d.date.split('-').map((n) => Number.parseInt(n, 10));
+      dow.textContent = dayLetters[new Date(yy, mm - 1, dd).getDay()] || '·';
+
+      col.append(track, dow);
+      bars.appendChild(col);
+    }
+
+    sparkWrap.append(sparkHead, bars);
+    page.appendChild(sparkWrap);
+  }
 
   const body = document.createElement('div');
   body.className = 'diary-body';
   const lines = String(res.markdown || '').trim().split(/\r?\n/).filter((l) => !l.startsWith('# '));
   body.textContent = lines.join('\n').trim() || 'quiet day today.';
   page.appendChild(body);
+
+  const allStickers = listStickers();
+  const earnedSet = new Set(latestBadges);
+  const stickerSec = document.createElement('div');
+  stickerSec.className = 'sticker-section';
+
+  const stickerHead = document.createElement('div');
+  stickerHead.className = 'sticker-head';
+  stickerHead.textContent = `stickers · ${earnedSet.size}/${allStickers.length}`;
+  stickerSec.appendChild(stickerHead);
+
+  const stickerGrid = document.createElement('div');
+  stickerGrid.className = 'sticker-grid';
+  for (const s of allStickers) {
+    const earned = earnedSet.has(s.id);
+    const stamp = document.createElement('div');
+    stamp.className = 'sticker-stamp' + (earned ? ' is-earned' : '');
+    stamp.title = earned ? `${s.label} — ${s.desc}` : `${s.label} (locked) — ${s.desc} (+${s.bonus} ★)`;
+
+    const icon = document.createElement('span');
+    icon.className = 'sticker-icon';
+    icon.innerHTML = STICKER_ICONS[s.id as StickerIconId] || '';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'sticker-label';
+    lbl.textContent = s.label;
+
+    stamp.append(icon, lbl);
+    stickerGrid.appendChild(stamp);
+  }
+  stickerSec.appendChild(stickerGrid);
+  page.appendChild(stickerSec);
 
   el.diaryFeed.replaceChildren(page);
 }
@@ -1056,11 +1668,97 @@ el.pinBtn.addEventListener('click', async () => {
   }
 });
 
-el.previewBtn.addEventListener('click', () => {
-  const expanded = el.previewBtn.getAttribute('aria-expanded') === 'true';
-  el.previewBtn.setAttribute('aria-expanded', String(!expanded));
-  el.previewBar.hidden = expanded;
+function toggleDrawer(which: 'preview' | 'sprint' | 'closet') {
+  const drawers: Array<[typeof which, HTMLButtonElement, HTMLElement]> = [
+    ['preview', el.previewBtn, el.previewBar],
+    ['sprint', el.sprintBtn, el.sprintBar],
+    ['closet', el.closetBtn, el.closetDrawer],
+  ];
+  for (const [id, btn, panel] of drawers) {
+    const isTarget = id === which;
+    const willOpen = isTarget && panel.hidden;
+    panel.hidden = !willOpen;
+    btn.setAttribute('aria-expanded', String(willOpen));
+  }
+  if (!el.closetDrawer.hidden) {
+    renderClosetGrid();
+  }
+  if (!el.sprintBar.hidden) {
+    syncSprintUi();
+  }
+}
+
+el.focusBtn.addEventListener('click', () => {
+  void handleSetPrefs({ focusMode: !currentPrefs.focusMode });
 });
+
+el.sprintBtn.addEventListener('click', () => toggleDrawer('sprint'));
+el.closetBtn.addEventListener('click', () => toggleDrawer('closet'));
+el.previewBtn.addEventListener('click', () => toggleDrawer('preview'));
+
+presetButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const preset = Number(btn.dataset.preset);
+    if (preset === 15 || preset === 25 || preset === 50) {
+      void handleSetPrefs({ sprintPreset: preset });
+    }
+  });
+});
+
+el.btnSprintToggle.addEventListener('click', () => {
+  const now = Date.now();
+  if (currentPrefs.sprintEndsAt > now) {
+    void handleSetPrefs({ sprintEndsAt: 0, sprintPhase: 'focus' });
+  } else {
+    const mins = currentPrefs.sprintPreset || 25;
+    void handleSetPrefs({
+      sprintPhase: 'focus',
+      sprintEndsAt: now + mins * 60_000,
+    });
+  }
+});
+
+el.btnSprintBreak.addEventListener('click', () => {
+  const now = Date.now();
+  void handleSetPrefs({
+    sprintPhase: 'break',
+    sprintEndsAt: now + 5 * 60_000,
+  });
+});
+
+closetCatButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const cat = btn.dataset.cat as ClosetCategory | undefined;
+    if (!cat) return;
+    activeClosetCat = cat;
+    closetCatButtons.forEach((b) => {
+      const active = b.dataset.cat === cat;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    lastClosetSignature = '';
+    renderClosetGrid();
+  });
+});
+
+el.narrationBtn.addEventListener('click', () => {
+  const next = currentPrefs.narration === 'cozy' ? 'dev' : 'cozy';
+  void handleSetPrefs({ narration: next });
+});
+
+el.noteForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const val = el.noteInput.value.trim();
+  if (!val) return;
+  el.noteInput.value = '';
+  void handleAddNote(val);
+});
+
+window.setInterval(() => {
+  if (currentPrefs.sprintEndsAt > 0) {
+    syncSprintUi();
+  }
+}, 1000);
 
 el.exitPreviewBtn.addEventListener('click', () => handlePreview(null));
 

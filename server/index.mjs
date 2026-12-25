@@ -8,13 +8,16 @@ import { getDiaryEntry } from './diary.mjs';
 import { appendEvent } from './events.mjs';
 import { openFileInEditor } from './open-file.mjs';
 import { ensureOverlay } from '../overlay/launcher.mjs';
-import { loadPrefs } from '../overlay/prefs.mjs';
+import { loadPrefs, savePrefs } from '../overlay/prefs.mjs';
 import {
   SNACKS,
   deriveSnapshot,
+  enrichTurnSteps,
   hydrateSnapshot,
   loadSnapshot,
+  pickSafePrefs,
   resolveDataDir,
+  sanitizePrefsPatch,
 } from './state.mjs';
 import { readRecentEvents, turnSteps } from './turn.mjs';
 
@@ -58,8 +61,9 @@ function readAppHtml() {
 function getSnapshot() {
   const { state } = loadSnapshot(DATA_DIR);
   const snap = hydrateSnapshot(deriveSnapshot(state));
-  const prefs = loadPrefs(DATA_DIR);
-  if (prefs?.outfit) snap.outfit = prefs.outfit;
+  const safePrefs = pickSafePrefs(loadPrefs(DATA_DIR));
+  snap.prefs = safePrefs;
+  snap.outfit = safePrefs.outfit;
   return snap;
 }
 
@@ -134,7 +138,15 @@ server.registerTool(
   },
   async (args) => {
     const note = typeof args?.note === 'string' ? args.note.trim() : '';
-    const snap = note ? emitCare({ action: 'note', text: note }) : getSnapshot();
+    let snap;
+    if (note) {
+      const current = loadSnapshot(DATA_DIR).state;
+      const notes = Array.isArray(current.notes) ? current.notes : [];
+      const canPin = notes.length < 3 || notes.some((n) => n?.done);
+      snap = emitCare(canPin ? { action: 'add_note', text: note } : { action: 'note', text: note });
+    } else {
+      snap = getSnapshot();
+    }
     return {
       content: [
         {
@@ -291,10 +303,141 @@ server.registerTool(
   },
   async () => {
     const { state } = loadSnapshot(DATA_DIR);
-    const steps = turnSteps(readRecentEvents(DATA_DIR), state.activeConv);
+    const steps = enrichTurnSteps(turnSteps(readRecentEvents(DATA_DIR), state.activeConv), state.workspacePath);
     return {
       content: [{ type: 'text', text: `${steps.length} steps` }],
       structuredContent: { conv: state.activeConv || '', steps },
+    };
+  }
+);
+
+server.registerTool(
+  'app_buy_item',
+  {
+    title: 'Buy wardrobe or shop item',
+    description: 'App-only handler to purchase a wardrobe, desk, muka skin, or paper theme item with stars.',
+    inputSchema: {
+      itemId: z.string(),
+    },
+    _meta: APP_ONLY,
+  },
+  async (args) => {
+    const itemId = typeof args?.itemId === 'string' ? args.itemId.trim() : '';
+    const snap = emitCare({ action: 'buy_item', itemId });
+    return {
+      content: [{ type: 'text', text: snap.reaction?.text || 'ok' }],
+      structuredContent: snap,
+    };
+  }
+);
+
+server.registerTool(
+  'app_get_prefs',
+  {
+    title: 'Get safe companion preferences',
+    description: 'App-only handler returning safe companion prefs (focus, sprint, paper theme, narration, outfit).',
+    inputSchema: {},
+    _meta: APP_ONLY,
+  },
+  async () => {
+    const safePrefs = pickSafePrefs(loadPrefs(DATA_DIR));
+    return {
+      content: [{ type: 'text', text: JSON.stringify(safePrefs) }],
+      structuredContent: safePrefs,
+    };
+  }
+);
+
+server.registerTool(
+  'app_set_prefs',
+  {
+    title: 'Update safe companion preferences',
+    description: 'App-only handler validating and persisting safe companion prefs.',
+    inputSchema: {
+      focusMode: z.boolean().optional(),
+      sprintEndsAt: z.number().nonnegative().optional(),
+      sprintPreset: z.union([z.literal(15), z.literal(25), z.literal(50)]).optional(),
+      sprintPhase: z.enum(['focus', 'break']).optional(),
+      paperTheme: z.enum(['default', 'ivory', 'matcha', 'midnight', 'sakura']).optional(),
+      narration: z.enum(['dev', 'cozy']).optional(),
+      outfit: z
+        .object({
+          head: z.string().nullable().optional(),
+          neck: z.string().nullable().optional(),
+          muka: z.string().nullable().optional(),
+          hoodie: z.string().nullable().optional(),
+          desk: z.string().nullable().optional(),
+          mukaSkin: z.string().nullable().optional(),
+        })
+        .optional(),
+    },
+    _meta: APP_ONLY,
+  },
+  async (args) => {
+    const { state } = loadSnapshot(DATA_DIR);
+    const patch = sanitizePrefsPatch(args, state);
+    savePrefs(DATA_DIR, patch);
+    const snap = getSnapshot();
+    return {
+      content: [{ type: 'text', text: 'updated' }],
+      structuredContent: snap,
+    };
+  }
+);
+
+server.registerTool(
+  'app_add_note',
+  {
+    title: 'Add pinned micro-note',
+    description: 'App-only handler to pin a short checkable micro-note (up to 3 active).',
+    inputSchema: {
+      text: z.string(),
+    },
+    _meta: APP_ONLY,
+  },
+  async (args) => {
+    const snap = emitCare({ action: 'add_note', text: typeof args?.text === 'string' ? args.text : '' });
+    return {
+      content: [{ type: 'text', text: snap.reaction?.text || 'pinned' }],
+      structuredContent: snap,
+    };
+  }
+);
+
+server.registerTool(
+  'app_toggle_note',
+  {
+    title: 'Toggle pinned micro-note',
+    description: 'App-only handler to check or uncheck a pinned micro-note.',
+    inputSchema: {
+      id: z.string(),
+    },
+    _meta: APP_ONLY,
+  },
+  async (args) => {
+    const snap = emitCare({ action: 'toggle_note', id: typeof args?.id === 'string' ? args.id : '' });
+    return {
+      content: [{ type: 'text', text: snap.reaction?.text || 'toggled' }],
+      structuredContent: snap,
+    };
+  }
+);
+
+server.registerTool(
+  'app_remove_note',
+  {
+    title: 'Remove pinned micro-note',
+    description: 'App-only handler to remove a pinned micro-note.',
+    inputSchema: {
+      id: z.string(),
+    },
+    _meta: APP_ONLY,
+  },
+  async (args) => {
+    const snap = emitCare({ action: 'remove_note', id: typeof args?.id === 'string' ? args.id : '' });
+    return {
+      content: [{ type: 'text', text: 'removed' }],
+      structuredContent: snap,
     };
   }
 );

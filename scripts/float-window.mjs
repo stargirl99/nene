@@ -4,15 +4,18 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadPrefs } from '../overlay/prefs.mjs';
+import { loadPrefs, savePrefs } from '../overlay/prefs.mjs';
 import { getDiaryEntry } from '../server/diary.mjs';
 import { appendEvent } from '../server/events.mjs';
 import { openFileInEditorAsync } from '../server/open-file.mjs';
 import {
   deriveSnapshot,
+  enrichTurnSteps,
   hydrateSnapshot,
   loadSnapshot,
+  pickSafePrefs,
   resolveDataDir,
+  sanitizePrefsPatch,
 } from '../server/state.mjs';
 import { readRecentEvents, turnSteps } from '../server/turn.mjs';
 
@@ -217,8 +220,9 @@ export function createFloatServer(opts = {}) {
 
   function getSnapshot() {
     const snap = hydrateSnapshot(deriveSnapshot(loadSnapshot(dataDir).state));
-    const prefs = loadPrefs(dataDir);
-    if (prefs?.outfit) snap.outfit = prefs.outfit;
+    const safePrefs = pickSafePrefs(loadPrefs(dataDir));
+    snap.prefs = safePrefs;
+    snap.outfit = safePrefs.outfit;
     return snap;
   }
 
@@ -270,8 +274,49 @@ export function createFloatServer(opts = {}) {
 
       if (req.method === 'GET' && url.pathname === '/api/turn') {
         const { state } = loadSnapshot(dataDir);
-        const steps = turnSteps(readRecentEvents(dataDir), state.activeConv);
+        const steps = enrichTurnSteps(turnSteps(readRecentEvents(dataDir), state.activeConv), state.workspacePath);
         sendJson(res, { conv: state.activeConv || '', steps });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/prefs') {
+        sendJson(res, pickSafePrefs(loadPrefs(dataDir)));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/prefs') {
+        const body = await readJsonBody(req);
+        const { state } = loadSnapshot(dataDir);
+        const patch = sanitizePrefsPatch(body, state);
+        savePrefs(dataDir, patch);
+        sendJson(res, getSnapshot());
+        return;
+      }
+
+      if (req.method === 'POST' && (url.pathname === '/api/buy' || url.pathname === '/api/buy-item')) {
+        const body = await readJsonBody(req);
+        const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
+        sendJson(res, emitCare({ action: 'buy_item', itemId }));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/notes') {
+        sendJson(res, { notes: getSnapshot().notes || [] });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/notes') {
+        const body = await readJsonBody(req);
+        const action = typeof body.action === 'string' ? body.action.trim() : '';
+        if (action === 'toggle') {
+          sendJson(res, emitCare({ action: 'toggle_note', id: typeof body.id === 'string' ? body.id : '' }));
+        } else if (action === 'remove') {
+          sendJson(res, emitCare({ action: 'remove_note', id: typeof body.id === 'string' ? body.id : '' }));
+        } else if (action === 'clear_done') {
+          sendJson(res, emitCare({ action: 'clear_done_notes' }));
+        } else {
+          sendJson(res, emitCare({ action: 'add_note', text: typeof body.text === 'string' ? body.text : '' }));
+        }
         return;
       }
 

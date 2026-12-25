@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, EVENTS_FILE, EVENTS_PREV_FILE } from '../server/events.mjs';
-import { classifyTool, reduce, reduceBatch } from '../server/reducer.mjs';
+import { STAR_REWARDS, TOOL_DAILY_CAP, classifyTool, reduce, reduceBatch } from '../server/reducer.mjs';
 import { createDefaultState, deriveSnapshot, loadSnapshot } from '../server/state.mjs';
 
 test('tool_pre edit_file transitions to coding', () => {
@@ -680,6 +680,123 @@ test('buying snacks and closet items deducts stars and guards insufficient balan
   // Buying same item again is a no-op
   const dup = reduce(bought, { v: 1, ts: 3500, kind: 'care', conv: '', care: { action: 'buy_item', itemId: 'hoodie-sage' } });
   assert.equal(dup.stats.stars, 10);
+});
+
+test('economy rebalance: tool star reward is 1 with 80/day cap and shopOnly items are purchasable at high level', () => {
+  assert.equal(STAR_REWARDS.TOOL, 1);
+  assert.equal(TOOL_DAILY_CAP, 80);
+
+  const day1 = new Date(2026, 11, 25, 14, 0, 0).getTime();
+  const day2 = new Date(2026, 11, 26, 14, 0, 0).getTime();
+  let s = createDefaultState(day1);
+  s.stats.stars = 0;
+
+  for (let i = 0; i < 95; i++) {
+    s = reduce(s, {
+      v: 1,
+      ts: day1 + i * 100,
+      kind: 'tool_pre',
+      conv: 'c1',
+      tool: 'edit_file',
+      args: { Path: 'a.ts' },
+    });
+  }
+  assert.equal(s.stats.stars, 80, 'tool stars must cap at 80 per local day');
+  assert.equal(s.stats.toolStarsToday, 80);
+
+  // Next day resets tool star cap
+  s = reduce(s, {
+    v: 1,
+    ts: day2,
+    kind: 'tool_pre',
+    conv: 'c1',
+    tool: 'edit_file',
+    args: { Path: 'a.ts' },
+  });
+  assert.equal(s.stats.stars, 81);
+  assert.equal(s.stats.toolStarsToday, 1);
+
+  // Even at level 15, shopOnly items can be purchased with stars (cozy-caretaker badge already earned)
+  s.stats.level = 15;
+  s.stats.badges = ['cozy-caretaker'];
+  s.stats.stars = 200;
+  s = reduce(s, { v: 1, ts: day2 + 100, kind: 'care', conv: '', care: { action: 'buy_item', itemId: 'desk-lamp' } });
+  assert.equal(s.stats.stars, 20);
+  assert.ok(s.stats.ownedItems.includes('desk-lamp'));
+});
+
+test('pinned micro-notes care actions manage notes, enforce daily star cap, and expose on snapshot', () => {
+  const baseTs = new Date(2026, 11, 25, 14, 0, 0).getTime();
+  let s = createDefaultState(baseTs);
+  s.stats.stars = 10;
+
+  s = reduce(s, { v: 1, ts: baseTs + 10, kind: 'care', conv: '', care: { action: 'add_note', id: 'n1', text: 'fix build' } });
+  s = reduce(s, { v: 1, ts: baseTs + 20, kind: 'care', conv: '', care: { action: 'add_note', id: 'n2', text: 'write tests' } });
+  assert.equal(s.notes.length, 2);
+
+  s = reduce(s, { v: 1, ts: baseTs + 30, kind: 'care', conv: '', care: { action: 'toggle_note', id: 'n1' } });
+  assert.equal(s.notes[0].done, true);
+  assert.equal(s.stats.stars, 15);
+  assert.equal(s.stats.notesCompleted, 1);
+
+  // Uncheck and re-check does not farm extra stars
+  s = reduce(s, { v: 1, ts: baseTs + 40, kind: 'care', conv: '', care: { action: 'toggle_note', id: 'n1' } });
+  s = reduce(s, { v: 1, ts: baseTs + 50, kind: 'care', conv: '', care: { action: 'toggle_note', id: 'n1' } });
+  assert.equal(s.stats.stars, 15);
+
+  const snap = deriveSnapshot(s, baseTs + 60);
+  assert.equal(snap.notes.length, 2);
+
+  s = reduce(s, { v: 1, ts: baseTs + 70, kind: 'care', conv: '', care: { action: 'remove_note', id: 'n2' } });
+  assert.deepEqual(
+    s.notes.map((n) => n.id),
+    ['n1']
+  );
+});
+
+test('stickers evaluate on stop, care, and checkin and award +25 stars once per sticker', () => {
+  const lateTs = new Date(2026, 11, 25, 2, 30, 0).getTime();
+  let s = createDefaultState(lateTs);
+  s.stats.stars = 0;
+
+  // 10 clean tools + stop at 2:30am unlocks both night-owl and clean-run (+50 bonus + 10 tool + 12 task = 72)
+  for (let i = 0; i < 10; i++) {
+    s = reduce(s, { v: 1, ts: lateTs + i * 100, kind: 'tool_pre', conv: 'c1', tool: 'edit_file', args: { Path: 'a.ts' } });
+  }
+  s = reduce(s, { v: 1, ts: lateTs + 2000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' });
+  assert.ok(s.stats.badges.includes('night-owl'));
+  assert.ok(s.stats.badges.includes('clean-run'));
+  const starsAfterFirst = s.stats.stars;
+  assert.equal(starsAfterFirst, 10 + 12 + 50);
+
+  // Second stop at 2:31am must not re-award night-owl or clean-run
+  s = reduce(s, { v: 1, ts: lateTs + 60_000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' });
+  assert.equal(s.stats.stars, starsAfterFirst + 14); // base 12 + streak step 2, 0 duplicate sticker bonus
+
+  // 7-day checkin unlocks seven-day-streak (+25)
+  const beforeCheckin = s.stats.stars;
+  s = reduce(s, {
+    v: 1,
+    ts: lateTs + 120_000,
+    kind: 'care',
+    conv: '',
+    care: { action: 'checkin', date: '2026-12-25', streakDays: 7 },
+  });
+  assert.ok(s.stats.badges.includes('seven-day-streak'));
+  assert.equal(s.stats.stars, beforeCheckin + 30 + 25 + 25); // 30 base + 25 streak cap + 25 sticker
+
+  // Comeback reward unlocks green-comeback (+25)
+  const beforeComeback = s.stats.stars;
+  s = reduce(s, { v: 1, ts: lateTs + 180_000, kind: 'care', conv: '', care: { action: 'reward', kind: 'comeback' } });
+  assert.ok(s.stats.badges.includes('green-comeback'));
+  assert.equal(s.stats.stars, beforeComeback + 15 + 25);
+
+  // Feeding all 6 distinct snacks unlocks snack-connoisseur (+25)
+  s.stats.stars = 100;
+  for (const snack of ['pocky', 'leaf', 'matcha', 'espresso', 'boba', 'ramen']) {
+    s = reduce(s, { v: 1, ts: lateTs + 200_000, kind: 'care', conv: '', care: { action: 'feed', snack } });
+  }
+  assert.ok(s.stats.badges.includes('snack-connoisseur'));
 });
 
 

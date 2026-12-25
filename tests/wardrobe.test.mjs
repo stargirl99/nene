@@ -3,10 +3,15 @@ import assert from 'node:assert/strict';
 
 import {
   ITEMS,
+  SHOP_ITEMS,
+  CATALOG,
   WARDROBE_PALETTES,
   resolveHoodiePalette,
   resolveSleeveColor,
   resolveSleepSleeveColor,
+  isItemUnlocked,
+  paperThemeForItem,
+  itemForPaperTheme,
   unlocked,
   newlyUnlocked,
   equip,
@@ -48,25 +53,26 @@ test('newlyUnlocked finds items crossed on level up and skips already-bought ite
   );
 });
 
-test('equip replaces items in the same slot, supports hoodie slot and owned items, and throws if locked or unknown', () => {
-  const base = { head: null, neck: null, muka: null, hoodie: null };
+test('equip replaces items in the same slot, supports hoodie/desk/mukaSkin slots and owned items, and throws if locked or unknown', () => {
+  const base = { head: null, neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null };
 
   assert.throws(() => equip(base, 'cat-ears', 2), /locked/i);
   assert.throws(() => equip(base, 'unknown-item', 20), /unknown/i);
+  assert.throws(() => equip(base, 'desk-lamp', 99), /locked/i);
 
   const boughtEarly = equip(base, 'cat-ears', 1, ['cat-ears']);
-  assert.deepEqual(boughtEarly, { head: 'cat-ears', neck: null, muka: null, hoodie: null });
+  assert.deepEqual(boughtEarly, { head: 'cat-ears', neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null });
 
   const withEars = equip(base, 'cat-ears', 5);
-  assert.deepEqual(withEars, { head: 'cat-ears', neck: null, muka: null, hoodie: null });
+  assert.deepEqual(withEars, { head: 'cat-ears', neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null });
   // Input object is not mutated.
   assert.equal(base.head, null);
 
   const withBeanie = equip(withEars, 'beanie', 5);
-  assert.deepEqual(withBeanie, { head: 'beanie', neck: null, muka: null, hoodie: null });
+  assert.deepEqual(withBeanie, { head: 'beanie', neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null });
 
   const withHoodie = equip(withBeanie, 'hoodie-sage', 5);
-  assert.deepEqual(withHoodie, { head: 'beanie', neck: null, muka: null, hoodie: 'hoodie-sage' });
+  assert.deepEqual(withHoodie, { head: 'beanie', neck: null, muka: null, hoodie: 'hoodie-sage', desk: null, mukaSkin: null });
 
   const withScarfAndBowtie = equip(equip(withHoodie, 'scarf', 7), 'muka-bowtie', 7);
   assert.deepEqual(withScarfAndBowtie, {
@@ -74,6 +80,8 @@ test('equip replaces items in the same slot, supports hoodie slot and owned item
     neck: 'scarf',
     muka: 'muka-bowtie',
     hoodie: 'hoodie-sage',
+    desk: null,
+    mukaSkin: null,
   });
 
   const withCoat = equip(withScarfAndBowtie, 'winter-coat', 12);
@@ -82,15 +90,52 @@ test('equip replaces items in the same slot, supports hoodie slot and owned item
     neck: 'winter-coat',
     muka: 'muka-bowtie',
     hoodie: 'hoodie-sage',
+    desk: null,
+    mukaSkin: null,
   });
 
-  const toggledOff = toggleEquip(withCoat, 'beanie', 12);
-  assert.deepEqual(toggledOff, {
-    head: null,
+  const withDeskAndSkin = equip(
+    equip(withCoat, 'desk-lamp', 12, ['desk-lamp', 'muka-jade']),
+    'muka-jade',
+    12,
+    ['desk-lamp', 'muka-jade']
+  );
+  assert.deepEqual(withDeskAndSkin, {
+    head: 'beanie',
     neck: 'winter-coat',
     muka: 'muka-bowtie',
     hoodie: 'hoodie-sage',
+    desk: 'desk-lamp',
+    mukaSkin: 'muka-jade',
   });
+
+  const toggledOff = toggleEquip(withDeskAndSkin, 'desk-lamp', 12, ['desk-lamp', 'muka-jade']);
+  assert.equal(toggledOff.desk, null);
+  assert.equal(toggledOff.mukaSkin, 'muka-jade');
+});
+
+test('shopOnly catalog items never unlock by level alone and support desk, mukaSkin, and theme slots', () => {
+  assert.equal(SHOP_ITEMS.length, 12);
+  assert.equal(CATALOG.length, ITEMS.length + SHOP_ITEMS.length);
+
+  // Even at level 99, shopOnly items stay locked unless owned
+  const lv99Unlocked = unlocked(99, []);
+  for (const item of SHOP_ITEMS) {
+    assert.equal(item.shopOnly, true);
+    assert.equal(isItemUnlocked(item, 99, []), false);
+    assert.equal(lv99Unlocked.includes(item.id), false);
+    assert.equal(isItemUnlocked(item, 1, [item.id]), true);
+  }
+  assert.equal(
+    newlyUnlocked(1, 99, []).some((item) => item.shopOnly),
+    false,
+    'shopOnly items must never appear in level-up newlyUnlocked'
+  );
+
+  assert.equal(paperThemeForItem('theme-matcha'), 'matcha');
+  assert.equal(paperThemeForItem('desk-lamp'), null);
+  assert.equal(itemForPaperTheme('sakura')?.id, 'theme-sakura');
+  assert.equal(itemForPaperTheme('default'), null);
 });
 
 test('WARDROBE_PALETTES provides unified parity across default, hoodie colorways, and winter-coat', () => {
