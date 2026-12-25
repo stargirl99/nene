@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ensureOverlay } from '../overlay/launcher.mjs';
 import { appendEvent, toEvent } from '../server/events.mjs';
+import { resolveFileTarget } from '../server/open-file.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,6 +53,16 @@ async function main() {
     const dataDir = resolveHookDataDir();
     const ev = toEvent(payload, Date.now());
     if (ev) {
+      if (ev.kind === 'tool_pre') {
+        try {
+          const target = resolveFileTarget(ev);
+          if (target && target.line > 1) {
+            ev.editLine = target.line;
+          }
+        } catch {
+          // edit line hint is best-effort
+        }
+      }
       appendEvent(dataDir, ev);
     }
     const isSessionStart = eventName === 'SessionStart';

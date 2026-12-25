@@ -60,6 +60,28 @@ interface RecentFileEntry {
   removed?: number;
 }
 
+interface CommandItem {
+  id: string;
+  ts: number;
+  conv?: string;
+  kind: 'command';
+  command: string;
+  status: 'running' | 'ok' | 'error';
+  exitCode?: number;
+  output?: string;
+  error?: string;
+  finishedAt?: number;
+  durationMs?: number;
+}
+
+interface SnackInfo {
+  id: string;
+  label: string;
+  cost: number;
+  energy: number;
+  affection: number;
+}
+
 interface PetSnapshot {
   now: number;
   names: { girl: string; pet: string };
@@ -76,6 +98,7 @@ interface PetSnapshot {
     xp: number;
     level: number;
     nextLevelXp: number;
+    stars?: number;
     pats: number;
     snacks: number;
     tasksCompleted: number;
@@ -83,10 +106,21 @@ interface PetSnapshot {
     errorsSurvived: number;
     streak: number;
   };
+  snacks?: SnackInfo[];
   work?: WorkItem[];
+  commands?: CommandItem[];
   recentFiles?: RecentFileEntry[];
   log: LogEntry[];
 }
+
+const SNACK_COSTS: Record<SnackId, number> = {
+  pocky: 0,
+  leaf: 4,
+  matcha: 6,
+  espresso: 10,
+  boba: 12,
+  ramen: 16,
+};
 
 const ALL_STATES: Array<{ id: MascotState | null; label: string }> = [
   { id: null, label: 'live' },
@@ -142,38 +176,51 @@ const el = {
   btnPetNene: document.getElementById('btn-pet-nene') as HTMLButtonElement,
   btnPetMuka: document.getElementById('btn-pet-muka') as HTMLButtonElement,
   statSummary: document.getElementById('stat-summary') as HTMLElement,
+  folderTabs: document.querySelector('.folder-tabs') as HTMLElement,
   tabLog: document.getElementById('tab-log') as HTMLButtonElement,
   tabWork: document.getElementById('tab-work') as HTMLButtonElement,
+  tabCommands: document.getElementById('tab-commands') as HTMLButtonElement,
   tabTurn: document.getElementById('tab-turn') as HTMLButtonElement,
   tabDiary: document.getElementById('tab-diary') as HTMLButtonElement,
   activityPane: document.getElementById('activity-pane') as HTMLElement,
   activityLog: document.getElementById('activity-log') as HTMLElement,
   workFeed: document.getElementById('work-feed') as HTMLElement,
+  commandsFeed: document.getElementById('commands-feed') as HTMLElement,
   turnFeed: document.getElementById('turn-feed') as HTMLElement,
   diaryFeed: document.getElementById('diary-feed') as HTMLElement,
 };
 
-// Mount hand-drawn SVG icons on header buttons and snack shelf
+// Mount hand-drawn SVG icons and star cost labels on header buttons and snack shelf
 el.pinBtn.innerHTML = UI_ICONS.pin;
 el.compactBtn.innerHTML = UI_ICONS.mini;
 el.previewBtn.innerHTML = UI_ICONS.poses;
-document.querySelectorAll<HTMLButtonElement>('.snack-btn').forEach((btn) => {
+const snackButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.snack-btn'));
+snackButtons.forEach((btn) => {
   const id = btn.dataset.snack as SnackId | undefined;
   if (id && SNACK_ICONS[id]) {
-    btn.innerHTML = SNACK_ICONS[id];
+    const cost = SNACK_COSTS[id] ?? 0;
+    const costLabel = cost === 0 ? 'free' : `${cost}★`;
+    btn.innerHTML = `${SNACK_ICONS[id]}<span class="snack-cost" aria-hidden="true">${costLabel}</span>`;
   }
 });
 
+type TabId = 'log' | 'work' | 'commands' | 'turn' | 'diary';
+
 let transportMode: 'none' | 'mcp' | 'http' = 'none';
-let activeTab: 'log' | 'work' | 'turn' | 'diary' = 'log';
+let activeTab: TabId = 'log';
 let selectedDiaryDate = '';
 let pinned = true;
 let pollInFlight = false;
 let lastState: MascotState = 'idle';
 let lastReactionTs = 0;
 let currentPreview: MascotState | null = null;
+let latestStars: number | null = null;
 let lastLogSignature = '';
 let lastWorkSignature = '';
+let lastCommandsSignature = '';
+let lastTurnSignature = '';
+let diaryReqSeq = 0;
+const expandedCmdIds = new Set<string>();
 
 const stage = new MascotStage(el.puppetMount, el.fxCanvas, {
   onPetNene: () => handlePet('nene'),
@@ -220,6 +267,38 @@ function bindOpenAction(elTarget: HTMLElement, req: OpenFileRequest) {
   });
 }
 
+function formatDuration(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) {
+    const secs = ms / 1000;
+    return `${secs < 10 ? secs.toFixed(1) : Math.round(secs)}s`;
+  }
+  const totalSec = Math.round(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+function syncSnackShelf(stars: number | null, snacks?: SnackInfo[]) {
+  const costMap = new Map<string, number>();
+  if (Array.isArray(snacks)) {
+    for (const s of snacks) {
+      if (s && typeof s.id === 'string' && typeof s.cost === 'number') {
+        costMap.set(s.id, s.cost);
+      }
+    }
+  }
+  for (const btn of snackButtons) {
+    const id = btn.dataset.snack as SnackId | undefined;
+    if (!id) continue;
+    const cost = costMap.has(id) ? costMap.get(id)! : (SNACK_COSTS[id] ?? 0);
+    const cantAfford = cost > 0 && stars !== null && stars < cost;
+    btn.disabled = cantAfford;
+    btn.setAttribute('aria-disabled', String(cantAfford));
+  }
+}
+
 function renderSnapshot(snap: PetSnapshot | undefined) {
   if (!snap || !snap.state) return;
 
@@ -237,14 +316,18 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
 
   if (snap.reaction && snap.reaction.ts > lastReactionTs) {
     lastReactionTs = snap.reaction.ts;
-    stage.triggerReaction(snap.reaction.kind);
+    if (!String(snap.reaction.text || '').startsWith('need ')) {
+      stage.triggerReaction(snap.reaction.kind);
+    }
   }
 
   el.stageFrame.dataset.state = snap.state;
   el.statusLine.dataset.state = snap.state;
   el.stateGlyph.textContent = STATE_GLYPH[snap.state] || '·';
-  const starSuffix = typeof snap.stats.stars === 'number' ? ` · ${snap.stats.stars} ★` : '';
+  latestStars = typeof snap.stats.stars === 'number' && Number.isFinite(snap.stats.stars) ? snap.stats.stars : null;
+  const starSuffix = latestStars !== null ? ` · ${latestStars} ★` : '';
   el.levelPill.textContent = `lv ${snap.stats.level}${starSuffix}`;
+  syncSnackShelf(latestStars, snap.snacks);
 
   const caption = snap.reaction?.text || snap.reasoning || snap.detail;
   el.captionText.textContent = caption;
@@ -322,18 +405,32 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   }
 
   const workItems = Array.isArray(snap.work)
-    ? [...snap.work].sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    ? [...snap.work].filter((w) => w.kind === 'edit' || w.kind === 'write').sort((a, b) => (b.ts || 0) - (a.ts || 0))
     : [];
   const recentFiles = Array.isArray(snap.recentFiles)
     ? [...snap.recentFiles].sort((a, b) => (b.ts || 0) - (a.ts || 0))
     : [];
   const workSig =
-    workItems.map((w) => `${w.id}:${w.exitCode ?? ''}:${w.fullPath ? 1 : 0}`).join('|') +
+    workItems.map((w) => `${w.id}:${w.fullPath ? 1 : 0}`).join('|') +
     '||' +
     recentFiles.map((f) => `${f.id}:${f.line}`).join('|');
   if (workSig !== lastWorkSignature) {
     lastWorkSignature = workSig;
     renderWorkFeed(workItems, recentFiles);
+  }
+
+  const commandItems = Array.isArray(snap.commands)
+    ? [...snap.commands].sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    : [];
+  const cmdSig = commandItems
+    .map(
+      (c) =>
+        `${c.id}:${c.status}:${c.exitCode ?? ''}:${c.durationMs ?? ''}:${c.output?.length ?? 0}:${c.error?.length ?? 0}`
+    )
+    .join('|');
+  if (cmdSig !== lastCommandsSignature) {
+    lastCommandsSignature = cmdSig;
+    renderCommandsFeed(commandItems);
   }
 }
 
@@ -472,19 +569,6 @@ function renderWorkFeed(items: WorkItem[], recentFiles: RecentFileEntry[] = []) 
         more.textContent = item.truncated ? '… [truncated]' : `… +${allLines.length - 8} lines`;
         body.appendChild(more);
       }
-    } else if (item.kind === 'command') {
-      const cmdRow = document.createElement('div');
-      cmdRow.className = 'pane-line';
-      cmdRow.textContent = item.command || '';
-      body.appendChild(cmdRow);
-      if (item.output) {
-        for (const outLine of item.output.split('\n').slice(-6)) {
-          const outRow = document.createElement('div');
-          outRow.className = 'pane-line';
-          outRow.textContent = outLine;
-          body.appendChild(outRow);
-        }
-      }
     }
     card.appendChild(body);
     if (canOpen && item.fullPath) {
@@ -499,6 +583,131 @@ function renderWorkFeed(items: WorkItem[], recentFiles: RecentFileEntry[] = []) 
     frag.appendChild(card);
   }
   el.workFeed.replaceChildren(frag);
+}
+
+function populateCommandBody(body: HTMLElement, item: CommandItem, expanded: boolean) {
+  body.textContent = '';
+  if (item.output) {
+    const lines = item.output.split('\n');
+    const visible = expanded ? lines.slice(-15) : lines.slice(-6);
+    if (!expanded && lines.length > 6) {
+      const more = document.createElement('div');
+      more.className = 'cmd-muted';
+      more.textContent = `… +${lines.length - 6} earlier lines`;
+      body.appendChild(more);
+    }
+    for (const line of visible) {
+      const row = document.createElement('div');
+      row.className = 'cmd-out-line';
+      row.textContent = line;
+      body.appendChild(row);
+    }
+  } else if (item.error) {
+    const errRow = document.createElement('div');
+    errRow.className = 'cmd-error';
+    errRow.textContent = item.error;
+    body.appendChild(errRow);
+  } else {
+    const emptyRow = document.createElement('div');
+    emptyRow.className = 'cmd-muted';
+    emptyRow.textContent = item.status === 'running' ? 'running...' : '(no output)';
+    body.appendChild(emptyRow);
+  }
+}
+
+function renderCommandsFeed(items: CommandItem[]) {
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = COPY.commandsEmpty;
+    el.commandsFeed.replaceChildren(empty);
+    return;
+  }
+
+  const activeIds = new Set(items.map((c) => c.id));
+  for (const id of Array.from(expandedCmdIds)) {
+    if (!activeIds.has(id)) expandedCmdIds.delete(id);
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const item of items) {
+    const statusKey =
+      item.status === 'running'
+        ? 'running'
+        : item.status === 'error' || (typeof item.exitCode === 'number' && item.exitCode !== 0)
+          ? 'err'
+          : 'ok';
+
+    const card = document.createElement('div');
+    card.className = 'cmd-card';
+    card.dataset.status = statusKey;
+
+    const head = document.createElement('div');
+    head.className = 'cmd-head';
+
+    const firstLine = String(item.command || '').replace(/\r\n/g, '\n').split('\n')[0].trim();
+    const cmdLine = document.createElement('span');
+    cmdLine.className = 'cmd-line';
+    cmdLine.textContent = `$ ${firstLine}`;
+    cmdLine.title = item.command || firstLine;
+
+    const meta = document.createElement('span');
+    meta.className = 'cmd-meta';
+
+    const dur = formatDuration(item.durationMs);
+    if (dur) {
+      const durEl = document.createElement('span');
+      durEl.className = 'cmd-duration';
+      durEl.textContent = dur;
+      meta.appendChild(durEl);
+    }
+
+    const badge = document.createElement('span');
+    badge.className = 'cmd-badge';
+    badge.dataset.status = statusKey;
+    badge.textContent =
+      item.status === 'running'
+        ? 'running'
+        : typeof item.exitCode === 'number'
+          ? `exit ${item.exitCode}`
+          : statusKey === 'err'
+            ? 'error'
+            : 'exit 0';
+    meta.appendChild(badge);
+
+    head.append(cmdLine, meta);
+
+    const body = document.createElement('div');
+    body.className = 'cmd-body';
+    const isExpanded = expandedCmdIds.has(item.id);
+    populateCommandBody(body, item, isExpanded);
+
+    const hasExpandable = Boolean(item.output && item.output.split('\n').length > 6);
+    if (hasExpandable) {
+      card.classList.add('is-expandable');
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
+      card.setAttribute('aria-expanded', String(isExpanded));
+      const toggle = () => {
+        const next = !expandedCmdIds.has(item.id);
+        if (next) expandedCmdIds.add(item.id);
+        else expandedCmdIds.delete(item.id);
+        card.setAttribute('aria-expanded', String(next));
+        populateCommandBody(body, item, next);
+      };
+      card.addEventListener('click', toggle);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggle();
+        }
+      });
+    }
+
+    card.append(head, body);
+    frag.appendChild(card);
+  }
+  el.commandsFeed.replaceChildren(frag);
 }
 
 function buildPreviewChips() {
@@ -592,13 +801,23 @@ async function handlePet(target: 'nene' | 'muka') {
 }
 
 async function handleFeed(snackId: string) {
-  stage.triggerReaction('snack');
   if (transportMode === 'none') {
+    stage.triggerReaction('snack');
     el.captionText.textContent = `tossed ${snackId} onto the desk!`;
     return;
   }
+  const beforeStars = latestStars;
   const snap = await callTool<PetSnapshot>('app_feed', { snack: snackId });
-  if (snap) renderSnapshot(snap);
+  if (!snap) return;
+  const rejected =
+    Boolean(snap.reaction?.text?.startsWith('need ')) &&
+    beforeStars !== null &&
+    snap.stats?.stars === beforeStars;
+  renderSnapshot(snap);
+  if (rejected && snap.reaction?.text) {
+    el.captionText.textContent = snap.reaction.text;
+    el.captionText.title = snap.reaction.text;
+  }
 }
 
 async function handlePreview(state: MascotState | null) {
@@ -719,17 +938,27 @@ function renderTurnSteps(steps: TurnStep[]) {
 
 async function loadTurnTab() {
   if (transportMode === 'none') {
-    const empty = document.createElement('div');
-    empty.className = 'log-empty';
-    empty.textContent = COPY.turnEmpty;
-    el.turnFeed.replaceChildren(empty);
+    if (lastTurnSignature !== 'offline') {
+      lastTurnSignature = 'offline';
+      const empty = document.createElement('div');
+      empty.className = 'log-empty';
+      empty.textContent = COPY.turnEmpty;
+      el.turnFeed.replaceChildren(empty);
+    }
     return;
   }
   const res = await callTool<{ steps?: TurnStep[] }>('app_get_turn');
-  renderTurnSteps(Array.isArray(res?.steps) ? res.steps : []);
+  const steps = Array.isArray(res?.steps) ? res.steps : [];
+  const sig = steps
+    .map((s) => `${s.ts}:${s.state}:${s.tool}:${s.error ? 1 : 0}:${s.work?.id ?? ''}:${s.fileTarget?.line ?? ''}`)
+    .join('|');
+  if (sig === lastTurnSignature) return;
+  lastTurnSignature = sig;
+  renderTurnSteps(steps);
 }
 
 async function loadDiaryTab(date?: string) {
+  const reqSeq = ++diaryReqSeq;
   if (transportMode === 'none') {
     const empty = document.createElement('div');
     empty.className = 'log-empty';
@@ -738,8 +967,12 @@ async function loadDiaryTab(date?: string) {
     return;
   }
   const res = await callTool<DiaryResponse>('app_get_diary', date ? { date } : {});
+  if (reqSeq !== diaryReqSeq) return;
   if (!res) {
-    el.diaryFeed.innerHTML = '<div class="log-empty">no diary entry available yet.</div>';
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = 'no diary entry available yet.';
+    el.diaryFeed.replaceChildren(empty);
     return;
   }
   selectedDiaryDate = res.date;
@@ -822,31 +1055,55 @@ el.previewBtn.addEventListener('click', () => {
 
 el.exitPreviewBtn.addEventListener('click', () => handlePreview(null));
 
-function setActiveTab(tab: 'log' | 'work' | 'turn' | 'diary') {
+const TAB_ORDER: Array<[TabId, HTMLButtonElement, HTMLElement]> = [
+  ['log', el.tabLog, el.activityPane],
+  ['work', el.tabWork, el.workFeed],
+  ['commands', el.tabCommands, el.commandsFeed],
+  ['turn', el.tabTurn, el.turnFeed],
+  ['diary', el.tabDiary, el.diaryFeed],
+];
+
+function setActiveTab(tab: TabId, focusBtn = false) {
   activeTab = tab;
-  const pairs: Array<[typeof tab, HTMLButtonElement, HTMLElement]> = [
-    ['log', el.tabLog, el.activityPane],
-    ['work', el.tabWork, el.workFeed],
-    ['turn', el.tabTurn, el.turnFeed],
-    ['diary', el.tabDiary, el.diaryFeed],
-  ];
-  for (const [id, btn, panel] of pairs) {
+  for (const [id, btn, panel] of TAB_ORDER) {
     const active = id === tab;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
     panel.hidden = !active;
+    if (active && focusBtn) btn.focus();
   }
   if (tab === 'turn') {
-    loadTurnTab();
+    void loadTurnTab();
   } else if (tab === 'diary') {
-    loadDiaryTab(selectedDiaryDate || undefined);
+    void loadDiaryTab(selectedDiaryDate || undefined);
   }
 }
 
 el.tabLog.addEventListener('click', () => setActiveTab('log'));
 el.tabWork.addEventListener('click', () => setActiveTab('work'));
+el.tabCommands.addEventListener('click', () => setActiveTab('commands'));
 el.tabTurn.addEventListener('click', () => setActiveTab('turn'));
 el.tabDiary.addEventListener('click', () => setActiveTab('diary'));
+
+el.folderTabs?.addEventListener('keydown', (e) => {
+  const idx = TAB_ORDER.findIndex(([id]) => id === activeTab);
+  if (idx === -1) return;
+  let nextIdx = -1;
+  if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TAB_ORDER.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = TAB_ORDER.length - 1;
+  if (nextIdx >= 0) {
+    e.preventDefault();
+    setActiveTab(TAB_ORDER[nextIdx][0], true);
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    void pollState();
+  }
+});
 
 buildPreviewChips();
 
@@ -867,6 +1124,14 @@ async function boot() {
   if (isLocalHttp) {
     transportMode = 'http';
     el.pinBtn.hidden = false;
+    const mq = window.matchMedia?.('(prefers-color-scheme: light)');
+    const syncLocalTheme = () => {
+      document.documentElement.dataset.theme = mq?.matches ? 'light' : 'dark';
+    };
+    if (mq) {
+      syncLocalTheme();
+      mq.addEventListener?.('change', syncLocalTheme);
+    }
     const params = new URLSearchParams(window.location.search);
     if (params.get('compact') === '1') {
       el.shell.classList.add('compact');

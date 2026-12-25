@@ -88,6 +88,20 @@ export type MascotState =
   | 'celebrating'
   | 'sleeping';
 
+export type CommandItem = {
+  id: string;
+  ts: number;
+  conv: string;
+  kind: 'command';
+  command: string;
+  status: 'running' | 'ok' | 'error';
+  exitCode?: number;
+  output?: string;
+  error?: string;
+  finishedAt?: number;
+  durationMs?: number;
+};
+
 export type PetSnapshot = {
   now: number;
   state: MascotState;
@@ -115,6 +129,7 @@ export type PetSnapshot = {
   };
   work?: Array<{
     id: string;
+    ts?: number;
     kind: string;
     file?: string;
     command?: string;
@@ -122,6 +137,7 @@ export type PetSnapshot = {
     removed?: number;
     exitCode?: number;
   }>;
+  commands?: CommandItem[];
   turnDots?: Array<{ error?: boolean }>;
   turnStartedAt?: number;
   babies?: Record<

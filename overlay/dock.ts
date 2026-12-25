@@ -39,6 +39,7 @@ interface DockSnapshot {
   reasoning?: string;
   stats: { level: number; affection: number; energy: number };
   work?: WorkItem[];
+  commands?: WorkItem[];
   recentFiles?: RecentFileItem[];
   turnDots?: TurnDot[];
   babies?: Record<string, DockBaby>;
@@ -304,33 +305,50 @@ function render() {
   } else {
     reasonEl.textContent = snap.reasoning || snap.detail || COPY.dockIdle;
 
-    const items = snap.lockedIn ? (snap.work || []).slice(0, 3) : [];
+    const merged = [...(snap.work || []), ...(snap.commands || [])].sort(
+      (a, b) => (b.ts || 0) - (a.ts || 0)
+    );
+    const items = snap.lockedIn ? merged.slice(0, 3) : [];
     const recentFiles = Array.isArray(snap.recentFiles) ? snap.recentFiles.slice(0, 3) : [];
     const frag = document.createDocumentFragment();
     if (items.length > 0) {
       for (const item of items) {
         const canOpen = (item.kind === 'edit' || item.kind === 'write') && Boolean(item.fullPath);
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'ticker-row' + (expandedWorkId === item.id ? ' active' : '') + (canOpen ? ' is-openable' : '');
-        btn.dataset.kind = item.kind;
+        const row = document.createElement('div');
+        row.className = 'ticker-row' + (expandedWorkId === item.id ? ' active' : '') + (canOpen ? ' is-openable' : '');
+        row.dataset.kind = item.kind;
+
         const baseTitle = cardTitle(item);
-        btn.textContent = canOpen ? `${baseTitle} ↗` : baseTitle;
-        btn.title = canOpen ? `open ${item.fullPath}:${item.line || 1}` : baseTitle;
-        btn.addEventListener('click', (e) => {
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'ticker-label';
+        toggleBtn.textContent = baseTitle;
+        toggleBtn.title = expandedWorkId === item.id ? 'collapse preview' : `preview ${baseTitle}`;
+        toggleBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          if (canOpen && item.fullPath) {
-            void window.mukaOverlay?.openFile?.({
-              filePath: item.fullPath,
-              line: item.line,
-              matchLine: item.matchLine,
-            });
-            return;
-          }
           expandedWorkId = expandedWorkId === item.id ? null : item.id;
           render();
         });
-        frag.appendChild(btn);
+        row.appendChild(toggleBtn);
+
+        if (canOpen && item.fullPath) {
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'ticker-open-btn';
+          openBtn.textContent = '↗';
+          openBtn.title = `open ${item.fullPath}:${item.line || 1}`;
+          openBtn.setAttribute('aria-label', `open ${item.file || 'file'}`);
+          openBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            void window.mukaOverlay?.openFile?.({
+              filePath: item.fullPath!,
+              line: item.line,
+              matchLine: item.matchLine,
+            });
+          });
+          row.appendChild(openBtn);
+        }
+        frag.appendChild(row);
       }
     } else if (recentFiles.length > 0) {
       for (const rf of recentFiles) {
@@ -357,7 +375,7 @@ function render() {
       }
     }
     tickerEl.replaceChildren(frag);
-    renderExpandedDiff(items);
+    renderExpandedDiff(merged);
   }
 
   // Turn progress dots (max 12 dots + "+N")
@@ -415,6 +433,7 @@ mascotEl.addEventListener('click', (e) => {
 focusBtn.addEventListener('click', async (e) => {
   e.stopPropagation();
   focusMode = !focusMode;
+  if (focusMode) expandedWorkId = null;
   render();
   await window.mukaOverlay?.setPrefs({ focusMode });
 });
@@ -430,6 +449,7 @@ window.mukaOverlay?.onState((snap) => {
 
 window.mukaOverlay?.onPrefsChanged((prefs) => {
   focusMode = Boolean(prefs?.focusMode);
+  if (focusMode) expandedWorkId = null;
   render();
 });
 

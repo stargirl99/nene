@@ -6,6 +6,7 @@ import { COPY } from '../ui-shared/copy.mjs';
 const REQUIRED_KEYS = [
   'logEmpty',
   'workEmpty',
+  'commandsEmpty',
   'turnEmpty',
   'diaryOffline',
   'dockFocus',

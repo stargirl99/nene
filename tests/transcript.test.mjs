@@ -5,11 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  clearTranscriptCache,
   distillReasoning,
   extractLatestReasoningFromTranscript,
   findChildReport,
   findSpawnedConversation,
   findToolOutput,
+  hydrateCommandsFromTranscript,
 } from '../server/transcript.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -235,6 +237,149 @@ test('findSpawnedConversation detects parallel swarm add workers via snake_case 
       new Set([first.conversationId, second.conversationId])
     );
     assert.equal(third, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hydrateCommandsFromTranscript attributes 3 sequential commands accurately and caches unchanged files', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-hydrate-cmds-'));
+  try {
+    clearTranscriptCache();
+    const p = path.join(dir, 'transcript.jsonl');
+    const lines = [
+      JSON.stringify({
+        type: 'GENERIC',
+        created_at: '2026-12-24T06:00:02Z',
+        content: 'Command exited with code 0.\n\nCommand output:\nfirst-output-ok',
+      }),
+      JSON.stringify({
+        type: 'GENERIC',
+        created_at: '2026-12-24T06:00:06Z',
+        content: 'Command exited with code 1.\n\nCommand output:\nsecond-output-fail API_KEY=secret999',
+      }),
+      JSON.stringify({
+        type: 'GENERIC',
+        created_at: '2026-12-24T06:00:10Z',
+        content: 'Command exited with code 0.\n\nCommand output:\nthird-output-ok',
+      }),
+    ];
+    fs.writeFileSync(p, lines.join('\n') + '\n', 'utf8');
+
+    // Newest-first order as stored in state.commands[conv]
+    const commands = [
+      {
+        id: 'c3',
+        ts: Date.parse('2026-12-24T06:00:09.200Z'),
+        finishedAt: Date.parse('2026-12-24T06:00:10.300Z'),
+        conv: 'c1',
+        kind: 'command',
+        command: 'echo third',
+        status: 'ok',
+      },
+      {
+        id: 'c2',
+        ts: Date.parse('2026-12-24T06:00:05.100Z'),
+        finishedAt: Date.parse('2026-12-24T06:00:06.200Z'),
+        conv: 'c1',
+        kind: 'command',
+        command: 'echo second',
+        status: 'error',
+      },
+      {
+        id: 'c1',
+        ts: Date.parse('2026-12-24T06:00:01.500Z'),
+        finishedAt: Date.parse('2026-12-24T06:00:02.100Z'),
+        conv: 'c1',
+        kind: 'command',
+        command: 'echo first',
+        status: 'ok',
+      },
+    ];
+
+    const hydrated = hydrateCommandsFromTranscript(p, commands);
+    assert.equal(hydrated[0].exitCode, 0);
+    assert.equal(hydrated[0].output, 'third-output-ok');
+    assert.equal(hydrated[0].status, 'ok');
+
+    assert.equal(hydrated[1].exitCode, 1);
+    assert.ok(hydrated[1].output.includes('second-output-fail'));
+    assert.ok(!hydrated[1].output.includes('secret999'));
+    assert.equal(hydrated[1].status, 'error');
+
+    assert.equal(hydrated[2].exitCode, 0);
+    assert.equal(hydrated[2].output, 'first-output-ok');
+    assert.equal(hydrated[2].status, 'ok');
+
+    // Second call with unchanged file size/mtime skips fs.openSync (cache hit)
+    let openCalls = 0;
+    const origOpenSync = fs.openSync;
+    fs.openSync = (...args) => {
+      openCalls++;
+      return origOpenSync(...args);
+    };
+    try {
+      const hydratedAgain = hydrateCommandsFromTranscript(p, commands);
+      assert.equal(openCalls, 0, 'cached transcript read should perform zero fs.openSync calls');
+      assert.equal(hydratedAgain[1].output, hydrated[1].output);
+    } finally {
+      fs.openSync = origOpenSync;
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hydrateCommandsFromTranscript reserves cached records so a newer same-second running command cannot steal them', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-same-sec-'));
+  try {
+    clearTranscriptCache();
+    const p = path.join(dir, 'transcript.jsonl');
+    fs.writeFileSync(
+      p,
+      JSON.stringify({
+        type: 'GENERIC',
+        created_at: '2026-12-24T07:00:05Z',
+        content: 'Command exited with code 0.\n\nCommand output:\ncmdA-output',
+      }) + '\n',
+      'utf8'
+    );
+
+    const cmdA = {
+      id: 'cmdA',
+      ts: Date.parse('2026-12-24T07:00:05.100Z'),
+      finishedAt: Date.parse('2026-12-24T07:00:05.400Z'),
+      conv: 'c1',
+      kind: 'command',
+      command: 'echo A',
+      status: 'ok',
+    };
+
+    // Poll 1: cmdA resolves and populates resolvedById cache
+    const poll1 = hydrateCommandsFromTranscript(p, [cmdA]);
+    assert.equal(poll1[0].exitCode, 0);
+    assert.equal(poll1[0].output, 'cmdA-output');
+
+    // Poll 2: cmdB starts in the exact same wall-clock second and is still running (no exit record yet)
+    const cmdB = {
+      id: 'cmdB',
+      ts: Date.parse('2026-12-24T07:00:05.800Z'),
+      conv: 'c1',
+      kind: 'command',
+      command: 'sleep 5',
+      status: 'running',
+    };
+    const poll2 = hydrateCommandsFromTranscript(p, [cmdB, cmdA]);
+    assert.equal(poll2[0].id, 'cmdB');
+    assert.equal(poll2[0].output, undefined, 'running cmdB must not steal cached cmdA output');
+    assert.equal(poll2[0].exitCode, undefined, 'running cmdB must not steal cached cmdA exitCode');
+    assert.equal(poll2[0].status, 'running');
+    assert.equal(poll2[1].output, 'cmdA-output');
+
+    // Also verify when cmdA is already hydrated in memory on poll 2
+    const poll2HydratedA = hydrateCommandsFromTranscript(p, [cmdB, poll1[0]]);
+    assert.equal(poll2HydratedA[0].output, undefined);
+    assert.equal(poll2HydratedA[0].status, 'running');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

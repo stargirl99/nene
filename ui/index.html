@@ -61,10 +61,12 @@
 
           <div class="care-shelf">
             <div id="snack-shelf" class="snack-shelf" role="group" aria-label="toss a snack">
-              <button class="snack-btn" type="button" data-snack="matcha" title="warm matcha (+18 energy, +8 mood)" aria-label="warm matcha"></button>
-              <button class="snack-btn" type="button" data-snack="espresso" title="late-night espresso (+30 energy, +5 mood)" aria-label="late-night espresso"></button>
-              <button class="snack-btn" type="button" data-snack="pocky" title="biscuit sticks (+12 energy, +14 mood)" aria-label="biscuit sticks"></button>
-              <button class="snack-btn" type="button" data-snack="leaf" title="crisp berry leaf (+14 energy, +18 mood)" aria-label="crisp berry leaf"></button>
+              <button class="snack-btn" type="button" data-snack="pocky" title="biscuit sticks (free · +12 energy, +14 mood)" aria-label="biscuit sticks, free"></button>
+              <button class="snack-btn" type="button" data-snack="leaf" title="crisp berry leaf (4 ★ · +14 energy, +18 mood)" aria-label="crisp berry leaf, 4 stars"></button>
+              <button class="snack-btn" type="button" data-snack="matcha" title="warm matcha (6 ★ · +18 energy, +8 mood)" aria-label="warm matcha, 6 stars"></button>
+              <button class="snack-btn" type="button" data-snack="espresso" title="late-night espresso (10 ★ · +30 energy, +5 mood)" aria-label="late-night espresso, 10 stars"></button>
+              <button class="snack-btn" type="button" data-snack="boba" title="brown sugar boba (12 ★ · +22 energy, +18 mood)" aria-label="brown sugar boba, 12 stars"></button>
+              <button class="snack-btn" type="button" data-snack="ramen" title="midnight ramen (16 ★ · +42 energy, +16 mood)" aria-label="midnight ramen, 16 stars"></button>
             </div>
             <div class="text-actions">
               <button id="btn-pet-nene" class="text-action" type="button">pet nene</button>
@@ -77,20 +79,22 @@
 
       <section class="feed-section">
         <div class="folder-tabs" role="tablist">
-          <button id="tab-log" class="folder-tab active" type="button" role="tab" aria-selected="true">activity</button>
-          <button id="tab-work" class="folder-tab" type="button" role="tab" aria-selected="false">changes</button>
-          <button id="tab-turn" class="folder-tab" type="button" role="tab" aria-selected="false">this turn</button>
-          <button id="tab-diary" class="folder-tab" type="button" role="tab" aria-selected="false">diary</button>
+          <button id="tab-log" class="folder-tab active" type="button" role="tab" aria-selected="true" aria-controls="activity-pane">activity</button>
+          <button id="tab-work" class="folder-tab" type="button" role="tab" aria-selected="false" aria-controls="work-feed">changes</button>
+          <button id="tab-commands" class="folder-tab" type="button" role="tab" aria-selected="false" aria-controls="commands-feed">commands</button>
+          <button id="tab-turn" class="folder-tab" type="button" role="tab" aria-selected="false" aria-controls="turn-feed">this turn</button>
+          <button id="tab-diary" class="folder-tab" type="button" role="tab" aria-selected="false" aria-controls="diary-feed">diary</button>
         </div>
 
         <div class="feed-body">
-          <div id="activity-pane" class="feed-pane">
+          <div id="activity-pane" class="feed-pane" role="tabpanel" aria-labelledby="tab-log">
             <div id="stat-summary" class="stat-summary">0 tasks · 0 tool calls · streak 0</div>
             <div id="activity-log" class="activity-log" role="log" aria-live="polite"></div>
           </div>
-          <div id="work-feed" class="work-feed feed-pane" hidden aria-live="polite"></div>
-          <div id="turn-feed" class="turn-feed feed-pane" hidden aria-live="polite"></div>
-          <div id="diary-feed" class="diary-feed feed-pane" hidden aria-live="polite"></div>
+          <div id="work-feed" class="work-feed feed-pane" role="tabpanel" aria-labelledby="tab-work" hidden aria-live="polite"></div>
+          <div id="commands-feed" class="commands-feed feed-pane" role="tabpanel" aria-labelledby="tab-commands" hidden aria-live="polite"></div>
+          <div id="turn-feed" class="turn-feed feed-pane" role="tabpanel" aria-labelledby="tab-turn" hidden aria-live="polite"></div>
+          <div id="diary-feed" class="diary-feed feed-pane" role="tabpanel" aria-labelledby="tab-diary" hidden aria-live="polite"></div>
         </div>
       </section>
     </main>

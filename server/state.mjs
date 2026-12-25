@@ -3,9 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { readAutoExecutionMode, resolveAwaitingApproval } from './approval.mjs';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
-import { resolveFileTarget, resolveWorkItem } from './open-file.mjs';
+import { extractFileTarget, toWorkItem } from './work-items.mjs';
 import {
   ACTIVE_TASK_STATES,
+  MAX_COMMANDS_PER_CONV,
   MAX_LOG_ENTRIES,
   MAX_RECENT_FILES,
   PET_STATES,
@@ -13,6 +14,7 @@ import {
   clamp,
   classifyTool,
   reduce,
+  reduceBatch,
   xpForLevel,
 } from './reducer.mjs';
 
@@ -22,10 +24,13 @@ import {
   findChildReport,
   findSpawnedConversation,
   findToolOutput,
+  hydrateCommandsFromTranscript,
+  hydrateSnapshot,
 } from './transcript.mjs';
 
 export {
   ACTIVE_TASK_STATES,
+  MAX_COMMANDS_PER_CONV,
   MAX_LOG_ENTRIES,
   PET_STATES,
   SNACKS,
@@ -36,6 +41,10 @@ export {
   findChildReport,
   findSpawnedConversation,
   findToolOutput,
+  hydrateCommandsFromTranscript,
+  hydrateSnapshot,
+  reduce,
+  reduceBatch,
   xpForLevel,
 };
 
@@ -74,7 +83,9 @@ export function createDefaultState(now = Date.now()) {
     babies: {},
     lastSpawnAt: {},
     work: {},
+    commands: {},
     recentFiles: [],
+    recentFilesBackfilled: false,
     turnDots: [],
     turnStartedAt: 0,
     pendingRunCmdAt: 0,
@@ -126,6 +137,67 @@ export function createDefaultState(now = Date.now()) {
 function hydrateState(parsed) {
   const base = createDefaultState();
   if (!parsed || typeof parsed !== 'object') return base;
+
+  const work = {};
+  const commands = {};
+
+  if (parsed.commands && typeof parsed.commands === 'object') {
+    for (const [conv, list] of Object.entries(parsed.commands)) {
+      if (!Array.isArray(list)) continue;
+      commands[conv] = list
+        .filter((c) => c && typeof c === 'object')
+        .map((c) => ({
+          ...c,
+          kind: 'command',
+          status:
+            c.status === 'running' || c.status === 'ok' || c.status === 'error'
+              ? c.status
+              : typeof c.exitCode === 'number'
+                ? c.exitCode === 0
+                  ? 'ok'
+                  : 'error'
+                : 'ok',
+        }))
+        .slice(0, MAX_COMMANDS_PER_CONV);
+    }
+  }
+
+  if (parsed.work && typeof parsed.work === 'object') {
+    for (const [conv, list] of Object.entries(parsed.work)) {
+      if (!Array.isArray(list)) continue;
+      const filesOnly = [];
+      const legacyCmds = [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.kind === 'command') {
+          legacyCmds.push({
+            ...item,
+            kind: 'command',
+            status:
+              item.status === 'running' || item.status === 'ok' || item.status === 'error'
+                ? item.status
+                : typeof item.exitCode === 'number'
+                  ? item.exitCode === 0
+                    ? 'ok'
+                    : 'error'
+                  : 'ok',
+          });
+        } else {
+          filesOnly.push(item);
+        }
+      }
+      if (filesOnly.length) work[conv] = filesOnly;
+      if (legacyCmds.length) {
+        const existing = Array.isArray(commands[conv]) ? commands[conv] : [];
+        const seen = new Set(existing.map((c) => c.id));
+        const merged = [...existing, ...legacyCmds.filter((c) => !seen.has(c.id))]
+          .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+          .slice(0, MAX_COMMANDS_PER_CONV);
+        commands[conv] = merged;
+      }
+    }
+  }
+
   return {
     ...base,
     ...parsed,
@@ -133,10 +205,12 @@ function hydrateState(parsed) {
     children: { ...(parsed.children || {}) },
     babies: parsed.babies && typeof parsed.babies === 'object' ? structuredClone(parsed.babies) : {},
     lastSpawnAt: { ...(parsed.lastSpawnAt || {}) },
-    work: parsed.work && typeof parsed.work === 'object' ? { ...parsed.work } : {},
+    work,
+    commands,
     recentFiles: Array.isArray(parsed.recentFiles)
       ? parsed.recentFiles.filter((f) => f && typeof f === 'object' && f.fullPath).slice(0, MAX_RECENT_FILES)
       : [],
+    recentFilesBackfilled: Boolean(parsed.recentFilesBackfilled),
     turnDots: Array.isArray(parsed.turnDots)
       ? parsed.turnDots
           .filter((d) => d && typeof d === 'object')
@@ -207,17 +281,17 @@ function replayFileFrom(filePath, startOffset, state) {
   }
 
   const chunk = slice.subarray(0, lastNl + 1).toString('utf8');
-  let nextState = state;
+  const events = [];
   for (const rawLine of chunk.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
     try {
-      const ev = JSON.parse(line);
-      nextState = reduce(nextState, ev);
+      events.push(JSON.parse(line));
     } catch {
       // skip corrupt line
     }
   }
+  const nextState = events.length ? reduceBatch(state, events) : state;
   return { state: nextState, offset: startOffset + lastNl + 1 };
 }
 
@@ -239,11 +313,18 @@ function saveSnapshotFile(dataDir, payload) {
 }
 
 function backfillRecentFilesFromTail(curPath, state) {
-  if (Array.isArray(state.recentFiles) && state.recentFiles.length > 0) return false;
+  if (state.recentFilesBackfilled) return false;
+  if (Array.isArray(state.recentFiles) && state.recentFiles.length > 0) {
+    state.recentFilesBackfilled = true;
+    return true;
+  }
   let raw = '';
   try {
     const st = fs.statSync(curPath);
-    if (!st.size) return false;
+    if (!st.size) {
+      state.recentFilesBackfilled = true;
+      return true;
+    }
     const len = Math.min(st.size, 256 * 1024);
     const start = st.size - len;
     const buf = Buffer.alloc(len);
@@ -274,9 +355,9 @@ function backfillRecentFilesFromTail(curPath, state) {
     }
     if (!ev || ev.kind !== 'tool_pre') continue;
     if (state.activeConv && ev.conv && ev.conv !== state.activeConv) continue;
-    const target = resolveFileTarget(ev);
+    const target = extractFileTarget(ev);
     if (!target || !target.fullPath) continue;
-    const work = resolveWorkItem(ev);
+    const work = toWorkItem(ev);
     const info = classifyTool(ev.tool || '', ev.args || {});
     const kind =
       work?.kind === 'edit' || work?.kind === 'write'
@@ -287,13 +368,17 @@ function backfillRecentFilesFromTail(curPath, state) {
     const key = `${kind}:${target.fullPath}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const line =
+      typeof ev.editLine === 'number' && Number.isFinite(ev.editLine) && ev.editLine > 1 && (target.line || 1) <= 1
+        ? Math.floor(ev.editLine)
+        : target.line || 1;
     collected.push({
       id: `${ev.ts || i}-${kind}-${target.file}`,
       ts: typeof ev.ts === 'number' ? ev.ts : 0,
       kind,
       file: target.file,
       fullPath: target.fullPath,
-      line: target.line || 1,
+      line,
       ...(target.endLine ? { endLine: target.endLine } : {}),
       ...(target.matchLine ? { matchLine: target.matchLine } : {}),
       ...(typeof work?.added === 'number' ? { added: work.added } : {}),
@@ -301,8 +386,10 @@ function backfillRecentFilesFromTail(curPath, state) {
     });
   }
 
-  if (!collected.length) return false;
-  state.recentFiles = collected;
+  state.recentFilesBackfilled = true;
+  if (collected.length) {
+    state.recentFiles = collected;
+  }
   return true;
 }
 
@@ -350,7 +437,18 @@ export function loadSnapshot(dataDir) {
 
   if (cursor > curSize || ((inoChanged || birthChanged) && fs.existsSync(prevPath))) {
     rotated = true;
-    const prevRes = replayFileFrom(prevPath, cursor, state);
+    let prevStart = cursor;
+    if (savedIno) {
+      try {
+        const prevStat = fs.statSync(prevPath, { bigint: true });
+        if (String(prevStat.ino) !== savedIno) {
+          prevStart = 0;
+        }
+      } catch {
+        prevStart = 0;
+      }
+    }
+    const prevRes = replayFileFrom(prevPath, prevStart, state);
     state = prevRes.state;
     const curRes = replayFileFrom(curPath, 0, state);
     state = curRes.state;
@@ -499,7 +597,13 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
       nextLevelXp,
     },
     snacks: Object.values(SNACKS),
-    work: Array.isArray(state.work?.[state.activeConv || '']) ? state.work[state.activeConv || ''] : [],
+    work: (Array.isArray(state.work?.[state.activeConv || '']) ? state.work[state.activeConv || ''] : []).filter(
+      (w) => w && w.kind !== 'command'
+    ),
+    commands: (Array.isArray(state.commands?.[state.activeConv || ''])
+      ? [...state.commands[state.activeConv || '']]
+      : []
+    ).sort((a, b) => (b.ts || 0) - (a.ts || 0)),
     recentFiles: Array.isArray(state.recentFiles) ? state.recentFiles : [],
     turnDots: Array.isArray(state.turnDots) ? state.turnDots : [],
     turnStartedAt: state.turnStartedAt || 0,

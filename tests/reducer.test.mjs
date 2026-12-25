@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, EVENTS_FILE, EVENTS_PREV_FILE } from '../server/events.mjs';
-import { classifyTool, reduce } from '../server/reducer.mjs';
-import { createDefaultState, loadSnapshot } from '../server/state.mjs';
+import { classifyTool, reduce, reduceBatch } from '../server/reducer.mjs';
+import { createDefaultState, deriveSnapshot, loadSnapshot } from '../server/state.mjs';
 
 test('tool_pre edit_file transitions to coding', () => {
   const s0 = createDefaultState(1000);
@@ -198,7 +198,7 @@ test('loadSnapshot replays events.jsonl and survives rotation', () => {
   }
 });
 
-test('work buffer keeps last 5 per conversation', () => {
+test('work and commands buffers stay isolated with independent caps and lifecycle', () => {
   let s = createDefaultState(1000);
   for (let i = 1; i <= 7; i++) {
     s = reduce(s, {
@@ -208,6 +208,25 @@ test('work buffer keeps last 5 per conversation', () => {
       conv: 'c1',
       tool: 'edit_file',
       args: { Path: `src/f${i}.ts`, Target: 'a', Replacement: `b${i}` },
+    });
+  }
+  // 6 commands in c1 must NOT evict edits in s.work.c1
+  for (let i = 1; i <= 6; i++) {
+    s = reduce(s, {
+      v: 1,
+      ts: 2000 + i * 200,
+      kind: 'tool_pre',
+      conv: 'c1',
+      tool: 'run_command',
+      args: { CommandLine: `echo run-${i}` },
+    });
+    s = reduce(s, {
+      v: 1,
+      ts: 2000 + i * 200 + 80,
+      kind: 'tool_post',
+      conv: 'c1',
+      tool: 'run_command',
+      ...(i === 6 ? { error: 'Process exited with code 2' } : {}),
     });
   }
   s = reduce(s, {
@@ -221,8 +240,143 @@ test('work buffer keeps last 5 per conversation', () => {
   assert.equal(s.work.c1.length, 5);
   assert.equal(s.work.c1[0].file, 'src/f7.ts');
   assert.equal(s.work.c1[4].file, 'src/f3.ts');
-  assert.equal(s.work.c2.length, 1);
-  assert.equal(s.work.c2[0].kind, 'command');
+  assert.equal(s.work.c2, undefined);
+  assert.equal(s.commands.c1.length, 6);
+  assert.equal(s.commands.c1[0].status, 'error');
+  assert.equal(s.commands.c1[0].exitCode, 2);
+  assert.equal(s.commands.c1[0].durationMs, 80);
+  assert.equal(s.commands.c1[1].status, 'ok');
+  assert.equal(s.commands.c1[1].durationMs, 80);
+  assert.equal(s.commands.c2.length, 1);
+  assert.equal(s.commands.c2[0].kind, 'command');
+  assert.equal(s.commands.c2[0].status, 'running');
+
+  // stop settles running command
+  s = reduce(s, { v: 1, ts: 9500, kind: 'stop', conv: 'c2', reason: 'NO_TOOL_CALL' });
+  assert.equal(s.commands.c2[0].status, 'ok');
+  assert.equal(s.commands.c2[0].durationMs, 500);
+
+  // Cap at 15 commands per conversation
+  for (let i = 1; i <= 18; i++) {
+    s = reduce(s, {
+      v: 1,
+      ts: 10000 + i * 10,
+      kind: 'tool_pre',
+      conv: 'c1',
+      tool: 'run_command',
+      args: { CommandLine: `cmd-${i}` },
+    });
+  }
+  assert.equal(s.commands.c1.length, 15);
+  assert.equal(s.commands.c1[0].command, 'cmd-18');
+  assert.equal(s.commands.c1[14].command, 'cmd-4');
+});
+
+test('hydrateState migrates legacy command items out of work into commands and recentFilesBackfilled runs once', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-migrate-'));
+  try {
+    const legacyState = createDefaultState(1000);
+    legacyState.activeConv = 'c1';
+    legacyState.work.c1 = [
+      { id: 'cmd-1', ts: 1200, conv: 'c1', kind: 'command', command: 'npm test', exitCode: 0 },
+      { id: 'edit-1', ts: 1100, conv: 'c1', kind: 'edit', file: 'a.ts', added: 1, removed: 0, diff: [] },
+    ];
+    fs.writeFileSync(
+      path.join(dir, 'pet-state.json'),
+      JSON.stringify({ cursor: 0, ino: '', birthtimeMs: 0, state: legacyState }),
+      'utf8'
+    );
+    appendEvent(dir, { v: 1, ts: 1300, kind: 'tool_pre', conv: 'c1', tool: 'run_command', args: { CommandLine: 'echo hi' } });
+
+    const loaded = loadSnapshot(dir);
+    assert.equal(loaded.state.work.c1.length, 1);
+    assert.equal(loaded.state.work.c1[0].kind, 'edit');
+    assert.equal(loaded.state.commands.c1.length, 2);
+    assert.equal(loaded.state.recentFilesBackfilled, true);
+
+    const snap = deriveSnapshot(loaded.state, 1400);
+    assert.equal(snap.work.every((w) => w.kind !== 'command'), true);
+    assert.equal(snap.commands.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('boba and ramen snacks deduct stars when affordable and reject when stars < cost', () => {
+  let s = createDefaultState(1000);
+  s.stats.stars = 20;
+  s = reduce(s, { v: 1, ts: 1100, kind: 'care', conv: '', care: { action: 'feed', snack: 'boba' } });
+  assert.equal(s.stats.stars, 8);
+  assert.equal(s.reaction?.kind, 'snack');
+
+  // ramen costs 16, only 8 stars left -> rejected
+  s = reduce(s, { v: 1, ts: 1200, kind: 'care', conv: '', care: { action: 'feed', snack: 'ramen' } });
+  assert.equal(s.stats.stars, 8);
+  assert.match(s.reaction?.text || '', /^need 16 stars/);
+
+  // grant stars and retry ramen
+  s.stats.stars = 16;
+  s = reduce(s, { v: 1, ts: 1300, kind: 'care', conv: '', care: { action: 'feed', snack: 'ramen' } });
+  assert.equal(s.stats.stars, 0);
+  assert.equal(s.reaction?.kind, 'snack');
+});
+
+test('reduceBatch matches sequential reduce and commands LRU preserves activeConv and skips children', () => {
+  const events = [
+    { v: 1, ts: 1000, kind: 'invoke', conv: 'root', inv: 0, prompt: 'start' },
+    { v: 1, ts: 1100, kind: 'tool_pre', conv: 'root', tool: 'run_command', args: { CommandLine: 'npm test' } },
+    { v: 1, ts: 1200, kind: 'tool_post', conv: 'root', tool: 'run_command' },
+  ];
+  for (let i = 1; i <= 15; i++) {
+    events.push({
+      v: 1,
+      ts: 1200 + i * 200,
+      kind: 'tool_pre',
+      conv: `side${i}`,
+      tool: 'run_command',
+      args: { CommandLine: `echo ${i}` },
+    });
+  }
+  events.push(
+    { v: 1, ts: 8000, kind: 'tool_pre', conv: 'root', tool: 'invoke_subagent', args: { Role: 'Helper' } },
+    { v: 1, ts: 8500, kind: 'tool_pre', conv: 'child1', tool: 'run_command', args: { CommandLine: 'echo child' } }
+  );
+
+  const s0 = createDefaultState(900);
+  let seq = s0;
+  for (const ev of events) seq = reduce(seq, ev);
+  const batch = reduceBatch(s0, events);
+
+  assert.deepEqual(batch, seq);
+  assert.ok(Array.isArray(batch.commands.root) && batch.commands.root.length === 1);
+  assert.equal(batch.commands.child1, undefined);
+  assert.ok(Object.keys(batch.commands).length <= 12);
+});
+
+test('loadSnapshot replays prevPath from offset 0 when prevPath inode differs from savedIno', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-double-rot-'));
+  try {
+    appendEvent(dir, { v: 1, ts: 1000, kind: 'tool_pre', conv: 'c1', tool: 'read_file', args: { Path: 'a.ts' } });
+    const first = loadSnapshot(dir);
+    assert.equal(first.state.stats.toolsObserved, 1);
+
+    // Simulate double rotation: savedIno points to an older file now gone, prevPath is a brand-new file with events at offset 0.
+    const curPath = path.join(dir, EVENTS_FILE);
+    const prevPath = path.join(dir, EVENTS_PREV_FILE);
+    fs.unlinkSync(curPath);
+    fs.writeFileSync(
+      prevPath,
+      JSON.stringify({ v: 1, ts: 2000, kind: 'tool_pre', conv: 'c1', tool: 'edit_file', args: { Path: 'b.ts', Target: 'a', Replacement: 'b' } }) + '\n',
+      'utf8'
+    );
+    appendEvent(dir, { v: 1, ts: 3000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' });
+
+    const second = loadSnapshot(dir);
+    assert.equal(second.state.stats.toolsObserved, 2);
+    assert.equal(second.state.stats.tasksCompleted, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('reducer redacts secrets in command detail, prompt, error, and note', () => {

@@ -1,11 +1,13 @@
 import { getItem } from '../overlay/wardrobe.mjs';
-import { resolveFileTarget, resolveWorkItem } from './open-file.mjs';
 import { redact } from './redact.mjs';
+import { extractFileTarget, toWorkItem } from './work-items.mjs';
 
 export const MAX_LOG_ENTRIES = 28;
 export const MAX_WORK_PER_CONV = 5;
+export const MAX_COMMANDS_PER_CONV = 15;
 export const MAX_RECENT_FILES = 20;
 export const MAX_WORK_CONVS = 12;
+export const MAX_COMMAND_CONVS = 12;
 export const MAX_TRACKED_CONVS = 32;
 export const CONV_IDLE_SWITCH_MS = 20 * 1000;
 export const SUBAGENT_WINDOW_MS = 60 * 1000;
@@ -615,13 +617,30 @@ function reduceCare(next, ev) {
   return next;
 }
 
-export function reduce(state, ev) {
-  if (!ev || typeof ev !== 'object') return state;
-  const next = structuredClone(state);
+const EXIT_CODE_ERR_RE = /exit(?:ed)?\s+(?:with\s+)?(?:code\s+)?(\d+)/i;
+
+function applyEditLine(obj, ev) {
+  if (!obj || typeof obj !== 'object') return obj;
+  const hint = ev?.editLine;
+  if (typeof hint === 'number' && Number.isFinite(hint) && hint > 1 && (obj.line || 1) <= 1) {
+    return { ...obj, line: Math.floor(hint) };
+  }
+  return obj;
+}
+
+function parseExitCodeFromError(errText) {
+  if (!errText) return undefined;
+  const m = String(errText).match(EXIT_CODE_ERR_RE);
+  return m ? Number(m[1]) : undefined;
+}
+
+function reduceInPlace(next, ev) {
+  if (!ev || typeof ev !== 'object') return next;
   next.children = next.children || {};
   next.babies = next.babies || {};
   next.lastSpawnAt = next.lastSpawnAt || {};
   next.work = next.work || {};
+  next.commands = next.commands || {};
   next.turnDots = Array.isArray(next.turnDots) ? next.turnDots : [];
 
   if (ev.kind === 'care') {
@@ -775,8 +794,8 @@ export function reduce(state, ev) {
         next.pendingRunCmdAt = ts;
       }
     }
-    const workItem = resolveWorkItem(ev);
-    const fileTarget = resolveFileTarget(ev);
+    const workItem = applyEditLine(toWorkItem(ev), ev);
+    const fileTarget = applyEditLine(extractFileTarget(ev), ev);
     if (fileTarget) {
       nextFile = fileTarget;
       logFileTarget = fileTarget;
@@ -803,14 +822,33 @@ export function reduce(state, ev) {
     }
     if (workItem) {
       const key = conv || '';
-      const list = Array.isArray(next.work[key]) ? next.work[key] : [];
-      // Refresh insertion order for LRU eviction and never evict activeConv.
-      delete next.work[key];
-      next.work[key] = [workItem, ...list].slice(0, MAX_WORK_PER_CONV);
-      const keys = Object.keys(next.work);
-      if (keys.length > MAX_WORK_CONVS) {
-        const victim = keys.find((k) => k !== next.activeConv);
-        if (victim !== undefined) delete next.work[victim];
+      if (workItem.kind === 'command') {
+        const cmdItem = {
+          id: workItem.id,
+          ts,
+          conv: key,
+          kind: 'command',
+          command: workItem.command,
+          status: 'running',
+        };
+        const cmdList = Array.isArray(next.commands[key]) ? next.commands[key] : [];
+        delete next.commands[key];
+        next.commands[key] = [cmdItem, ...cmdList].slice(0, MAX_COMMANDS_PER_CONV);
+        const cmdKeys = Object.keys(next.commands);
+        if (cmdKeys.length > MAX_COMMAND_CONVS) {
+          const victim = cmdKeys.find((k) => k !== next.activeConv);
+          if (victim !== undefined) delete next.commands[victim];
+        }
+      } else {
+        const list = Array.isArray(next.work[key]) ? next.work[key] : [];
+        // Refresh insertion order for LRU eviction and never evict activeConv.
+        delete next.work[key];
+        next.work[key] = [workItem, ...list].slice(0, MAX_WORK_PER_CONV);
+        const keys = Object.keys(next.work);
+        if (keys.length > MAX_WORK_CONVS) {
+          const victim = keys.find((k) => k !== next.activeConv);
+          if (victim !== undefined) delete next.work[victim];
+        }
       }
     }
     logEvent = 'PreToolUse';
@@ -818,8 +856,26 @@ export function reduce(state, ev) {
   } else if (ev.kind === 'tool_post') {
     const toolName = ev.tool || '';
     const errText = typeof ev.error === 'string' ? ev.error.trim() : '';
-    if (ownsLive && String(toolName).toLowerCase().includes('run_command')) {
+    const isRunCmd = String(toolName).toLowerCase().includes('run_command');
+    if (ownsLive && isRunCmd) {
       next.pendingRunCmdAt = 0;
+    }
+    if (isRunCmd) {
+      const key = conv || '';
+      const cmds = next.commands[key];
+      if (Array.isArray(cmds) && cmds.length > 0) {
+        const targetCmd = cmds.find((c) => c && c.status === 'running') || (!cmds[0]?.finishedAt ? cmds[0] : null);
+        if (targetCmd) {
+          targetCmd.finishedAt = ts;
+          targetCmd.durationMs = Math.max(0, ts - (targetCmd.ts || ts));
+          targetCmd.status = errText ? 'error' : 'ok';
+          if (errText) {
+            targetCmd.error = redact(errText).text.slice(0, 400);
+            const code = parseExitCodeFromError(errText);
+            if (typeof code === 'number') targetCmd.exitCode = code;
+          }
+        }
+      }
     }
     if (errText) {
       const safeErr = redact(errText).text;
@@ -845,6 +901,20 @@ export function reduce(state, ev) {
     }
     const reason = String(ev.reason || '');
     const errText = typeof ev.error === 'string' ? ev.error.trim() : '';
+    const isErrStop = reason === 'ERROR' || Boolean(errText);
+    const stopCmds = next.commands[conv || ''];
+    if (Array.isArray(stopCmds)) {
+      for (const cmd of stopCmds) {
+        if (cmd && cmd.status === 'running') {
+          cmd.finishedAt = ts;
+          cmd.durationMs = Math.max(0, ts - (cmd.ts || ts));
+          cmd.status = isErrStop ? 'error' : 'ok';
+          if (isErrStop && errText && !cmd.error) {
+            cmd.error = redact(errText).text.slice(0, 400);
+          }
+        }
+      }
+    }
     if (reason === 'ERROR' || errText) {
       const safeErr = errText ? redact(errText).text : '';
       nextState = 'error';
@@ -901,5 +971,22 @@ export function reduce(state, ev) {
     }
   }
 
+  return next;
+}
+
+export function reduce(state, ev) {
+  if (!ev || typeof ev !== 'object') return state;
+  const next = structuredClone(state);
+  return reduceInPlace(next, ev);
+}
+
+export function reduceBatch(state, events) {
+  if (!Array.isArray(events) || events.length === 0) return state;
+  const next = structuredClone(state);
+  for (const ev of events) {
+    if (ev && typeof ev === 'object') {
+      reduceInPlace(next, ev);
+    }
+  }
   return next;
 }

@@ -29,6 +29,11 @@ export function mountRecapPill(host: HTMLElement): RecapPillHandle {
 
   el.classList.add('recap-pill', 'interactive');
   el.hidden = true;
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute('role', 'button');
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('title', 'click or press enter to dismiss');
+  }
 
   let isVisible = false;
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -81,6 +86,14 @@ export function mountRecapPill(host: HTMLElement): RecapPillHandle {
   el.addEventListener('click', (e) => {
     e.stopPropagation();
     hide();
+  });
+
+  el.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      hide();
+    }
   });
 
   return {

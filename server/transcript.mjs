@@ -2,7 +2,184 @@ import fs from 'node:fs';
 import { redact } from './redact.mjs';
 
 const TAIL_BYTES = 64 * 1024;
+const COMMANDS_TAIL_BYTES = 128 * 1024;
+const MAX_CACHED_TRANSCRIPTS = 16;
+const MAX_RESOLVED_PER_TRANSCRIPT = 64;
 const EXIT_RE = /Command exited with code (\d+)/;
+
+const transcriptCommandCache = new Map();
+
+function floorSecMs(ms) {
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) * 1000 : 0;
+}
+
+function parseExitRecord(rec) {
+  if (rec?.type !== 'GENERIC' || typeof rec.content !== 'string' || typeof rec.created_at !== 'string') {
+    return null;
+  }
+  const recMs = Date.parse(rec.created_at);
+  if (Number.isNaN(recMs)) return null;
+  const match = rec.content.match(EXIT_RE);
+  if (!match) return null;
+
+  const exitCode = Number(match[1]);
+  const marker = 'Command output:';
+  const idx = rec.content.indexOf(marker);
+  let rawOut = idx >= 0 ? rec.content.slice(idx + marker.length) : '';
+  rawOut = rawOut.replace(/^\r?\n/, '').replace(/\r\n/g, '\n');
+
+  const redacted = redact(rawOut).text;
+  const outLines = redacted ? redacted.split('\n') : [];
+  while (outLines.length && outLines[outLines.length - 1] === '') {
+    outLines.pop();
+  }
+  const output = outLines.slice(-15).join('\n');
+  const summaryOutput = outLines.slice(-400).join('\n');
+  return { recMs, exitCode, output, summaryOutput };
+}
+
+export function clearTranscriptCache() {
+  transcriptCommandCache.clear();
+}
+
+export function hydrateCommandsFromTranscript(transcriptPath, commands) {
+  if (!transcriptPath || typeof transcriptPath !== 'string' || !Array.isArray(commands) || commands.length === 0) {
+    return Array.isArray(commands) ? commands : [];
+  }
+
+  const needsHydration = commands.some((cmd) => cmd && typeof cmd.output !== 'string');
+  if (!needsHydration) return commands;
+
+  let stat;
+  try {
+    stat = fs.statSync(transcriptPath);
+  } catch {
+    return commands;
+  }
+  if (!stat.isFile() || stat.size === 0) return commands;
+
+  let entry = transcriptCommandCache.get(transcriptPath);
+  if (!entry || entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs) {
+    const lines = readTailLines(transcriptPath, COMMANDS_TAIL_BYTES);
+    const records = [];
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      try {
+        const parsed = parseExitRecord(JSON.parse(line));
+        if (parsed) records.push(parsed);
+      } catch {
+        // skip corrupt line
+      }
+    }
+    const prevResolved = entry ? entry.resolvedById : new Map();
+    entry = {
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      records,
+      resolvedById: prevResolved,
+    };
+    transcriptCommandCache.delete(transcriptPath);
+    transcriptCommandCache.set(transcriptPath, entry);
+    if (transcriptCommandCache.size > MAX_CACHED_TRANSCRIPTS) {
+      const oldestKey = transcriptCommandCache.keys().next().value;
+      if (oldestKey !== undefined) transcriptCommandCache.delete(oldestKey);
+    }
+  }
+
+  const { records, resolvedById } = entry;
+  const usedRecordIndices = new Set();
+  const hydratedByIndex = new Array(commands.length);
+
+  const reserveCachedRecord = (cached) => {
+    if (!cached) return;
+    for (let r = 0; r < records.length; r++) {
+      if (usedRecordIndices.has(r)) continue;
+      const rec = records[r];
+      if (rec.recMs === cached.recMs && rec.exitCode === cached.exitCode && rec.output === cached.output) {
+        usedRecordIndices.add(r);
+        break;
+      }
+    }
+  };
+
+  // Scan chronologically (oldest -> newest) so each command claims only its own exit record.
+  for (let i = commands.length - 1; i >= 0; i--) {
+    const cmd = commands[i];
+    if (!cmd || typeof cmd !== 'object') {
+      hydratedByIndex[i] = cmd;
+      continue;
+    }
+
+    const cached = cmd.id ? resolvedById.get(cmd.id) : null;
+    if (typeof cmd.output === 'string') {
+      reserveCachedRecord(cached);
+      hydratedByIndex[i] = cmd;
+      continue;
+    }
+
+    if (cached) {
+      reserveCachedRecord(cached);
+      hydratedByIndex[i] = {
+        ...cmd,
+        exitCode: cached.exitCode,
+        output: cached.output,
+        status: cached.exitCode === 0 ? 'ok' : 'error',
+      };
+      continue;
+    }
+
+    const minMs = floorSecMs(cmd.ts);
+    const nextNewer = i > 0 ? commands[i - 1] : null;
+    const finishCap = typeof cmd.finishedAt === 'number' && cmd.finishedAt > 0 ? cmd.finishedAt + 2500 : Infinity;
+    const nextCap = nextNewer && typeof nextNewer.ts === 'number' && nextNewer.ts > 0 ? nextNewer.ts : Infinity;
+    const maxMs = Math.max(minMs, Math.min(finishCap, nextCap));
+
+    let matchedIdx = -1;
+    for (let r = 0; r < records.length; r++) {
+      if (usedRecordIndices.has(r)) continue;
+      const rec = records[r];
+      if (rec.recMs < minMs) continue;
+      if (rec.recMs > maxMs) break;
+      matchedIdx = r;
+      break;
+    }
+
+    if (matchedIdx >= 0) {
+      usedRecordIndices.add(matchedIdx);
+      const rec = records[matchedIdx];
+      if (cmd.id) {
+        resolvedById.set(cmd.id, { recMs: rec.recMs, exitCode: rec.exitCode, output: rec.output });
+        if (resolvedById.size > MAX_RESOLVED_PER_TRANSCRIPT) {
+          const oldestId = resolvedById.keys().next().value;
+          if (oldestId !== undefined) resolvedById.delete(oldestId);
+        }
+      }
+      hydratedByIndex[i] = {
+        ...cmd,
+        exitCode: rec.exitCode,
+        output: rec.output,
+        status: rec.exitCode === 0 ? 'ok' : 'error',
+      };
+    } else {
+      hydratedByIndex[i] = cmd;
+    }
+  }
+
+  return hydratedByIndex;
+}
+
+export function hydrateSnapshot(snap) {
+  if (!snap || typeof snap !== 'object' || !snap.transcriptPath) return snap;
+  if (snap.lockedIn && !snap.isPreview) {
+    const thought = extractLatestReasoningFromTranscript(snap.transcriptPath, snap.turnStartedAt);
+    if (thought) snap.reasoning = thought;
+  }
+  if (Array.isArray(snap.commands) && snap.commands.length) {
+    snap.commands = hydrateCommandsFromTranscript(snap.transcriptPath, snap.commands);
+  }
+  return snap;
+}
 
 function readTailLines(transcriptPath, maxBytes = TAIL_BYTES) {
   if (!transcriptPath || typeof transcriptPath !== 'string') return [];
@@ -189,7 +366,8 @@ export function findSpawnedConversation(transcriptPath, sinceIso, excludeIds = n
   const lines = readTailLines(transcriptPath, SPAWN_TAIL_BYTES);
   if (!lines.length) return null;
 
-  const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  const rawSinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  const sinceMs = !Number.isNaN(rawSinceMs) && rawSinceMs > 0 ? floorSecMs(rawSinceMs) : rawSinceMs;
   const parsed = [];
   for (const raw of lines) {
     const line = raw.trim();
@@ -246,7 +424,8 @@ export function findChildReport(transcriptPath, childId, sinceIso) {
   const lines = readTailLines(transcriptPath, REPORT_TAIL_BYTES);
   if (!lines.length) return false;
 
-  const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  const rawSinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  const sinceMs = !Number.isNaN(rawSinceMs) && rawSinceMs > 0 ? floorSecMs(rawSinceMs) : rawSinceMs;
   const needle = `sender=${childId}`;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i].trim();

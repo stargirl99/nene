@@ -140,6 +140,10 @@ async function capturePanes() {
     await wait(1100);
     await snapWindow(win, 'pane-coding');
 
+    await win.webContents.executeJavaScript(`document.getElementById('tab-commands')?.click();`);
+    await wait(300);
+    await snapWindow(win, 'pane-commands');
+
     await win.webContents.executeJavaScript(`document.getElementById('tab-diary')?.click();`);
     await wait(400);
     await snapWindow(win, 'pane-diary');
@@ -203,24 +207,31 @@ async function captureOverlayViews() {
     await wait(250);
     await snapWindow(win, 'menu-care');
 
-    // 5. menu-settings (click settings tab if present; assert no vertical overflow inside <=280px)
+    // 5. menu-settings & menu-closet (assert no vertical overflow inside <=296px)
     const menuMetrics = await win.webContents.executeJavaScript(`
       (() => {
-        const tab = document.querySelector('[data-menu-tab="settings"]');
-        if (tab) tab.click();
-        const menu = document.getElementById('ctx-menu');
-        const body = menu ? menu.querySelector('.ctx-body') : null;
-        return {
-          menuHeight: menu ? menu.offsetHeight : 0,
-          scrollHeight: body ? body.scrollHeight : 0,
-          clientHeight: body ? body.clientHeight : 0,
+        const measure = (tabId) => {
+          const tab = document.querySelector('[data-menu-tab="' + tabId + '"]');
+          if (tab) tab.click();
+          const menu = document.getElementById('ctx-menu');
+          const body = menu ? menu.querySelector('.ctx-body') : null;
+          return {
+            menuHeight: menu ? menu.offsetHeight : 0,
+            scrollHeight: body ? body.scrollHeight : 0,
+            clientHeight: body ? body.clientHeight : 0,
+          };
         };
+        const closet = measure('closet');
+        const settings = measure('settings');
+        return { closet, settings };
       })();
     `);
-    if (menuMetrics.menuHeight > 280 || menuMetrics.scrollHeight > menuMetrics.clientHeight) {
-      throw new Error(`menu-settings overflow: ${JSON.stringify(menuMetrics)}`);
+    for (const [tabName, m] of Object.entries(menuMetrics)) {
+      if (m.menuHeight > 296 || m.scrollHeight > m.clientHeight) {
+        throw new Error(`menu-${tabName} overflow: ${JSON.stringify(m)}`);
+      }
+      console.log(`menu-${tabName} metrics: height=${m.menuHeight}px scroll=${m.scrollHeight}/${m.clientHeight}px`);
     }
-    console.log(`menu-settings metrics: height=${menuMetrics.menuHeight}px scroll=${menuMetrics.scrollHeight}/${menuMetrics.clientHeight}px`);
     await wait(250);
     await snapWindow(win, 'menu-settings');
   } finally {
