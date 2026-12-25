@@ -142,6 +142,7 @@ test('inspect and nap-card abort when nene starts walking', () => {
   const insp = dir1.step(lockedCtx, { pose: 'type', behavior: 'lock-in', pos: { x: 500, y: 776 } }, { x: 460, y: 772 }, 1000);
   assert.equal(insp.reason, 'inspect');
   assert.equal(insp.mode, 'target');
+  assert.deepEqual(insp.target, { x: cardRect.x + 24, y: cardRect.y - 11 });
 
   const abortedInsp = dir1.step(lockedCtx, { pose: 'walk', behavior: 'lock-in', pos: { x: 520, y: 776 } }, { x: 460, y: 772 }, 1500);
   assert.equal(abortedInsp.reason, 'default');
@@ -153,7 +154,7 @@ test('inspect and nap-card abort when nene starts walking', () => {
   const napCard = dir2.step(lockedCtx, { pose: 'type', behavior: 'lock-in', pos: { x: 500, y: 776 } }, { x: 460, y: 772 }, 22000);
   assert.equal(napCard.reason, 'nap-card');
   assert.equal(napCard.mode, 'curl');
-  assert.deepEqual(napCard.target, { x: cardRect.x + cardRect.width / 2, y: cardRect.y - 6 });
+  assert.deepEqual(napCard.target, { x: cardRect.x + cardRect.width / 2, y: cardRect.y - 11 });
 
   const abortedNap = dir2.step(lockedCtx, { pose: 'run', behavior: 'lock-in', pos: { x: 520, y: 776 } }, { x: 460, y: 772 }, 23000);
   assert.equal(abortedNap.reason, 'default');

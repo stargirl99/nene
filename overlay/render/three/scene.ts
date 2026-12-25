@@ -19,9 +19,10 @@ export function targetFps(c: {
   lockedIn: boolean;
   interacting: boolean;
   moving: boolean;
+  settling?: boolean;
 }): 0 | 12 | 30 {
   if (!c.visible) return 0;
-  if (c.lockedIn || c.interacting || c.moving) return 30;
+  if (c.lockedIn || c.interacting || c.moving || c.settling) return 30;
   return 12;
 }
 

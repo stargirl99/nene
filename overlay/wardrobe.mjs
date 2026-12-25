@@ -1,3 +1,10 @@
+export {
+  WARDROBE_PALETTES,
+  resolveHoodiePalette,
+  resolveSleeveColor,
+  resolveSleepSleeveColor,
+} from '../ui-shared/wardrobe-palettes.mjs';
+
 export const ITEMS = [
   { id: 'scarf', label: 'Scarf', slot: 'neck', level: 2, price: 35 },
   { id: 'cat-ears', label: 'Cat ears', slot: 'head', level: 3, price: 50 },

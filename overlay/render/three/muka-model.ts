@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Vec } from '../../actor/types.ts';
+import type { MukaMode, Vec } from '../../actor/types.ts';
 import { createMukaFaceDecal, type MukaFaceExpr } from './face.ts';
 import { addOutline, PALETTE, toon } from './materials.ts';
 import { toWorld } from './scene.ts';
@@ -9,15 +9,23 @@ export interface MukaExtras {
   wrench: boolean;
   scoreboard: string | null;
   bowtie: boolean;
+  hatching?: boolean;
+}
+
+export interface MukaGait {
+  speed: number;
+  t: number;
+  mode?: MukaMode;
 }
 
 export interface MukaRig {
   root: THREE.Group;
   hitSpheres: THREE.Mesh[];
   hasPoints(): boolean;
+  getLegScale(): number;
   update(
     points: Vec[],
-    gait: { speed: number; t: number },
+    gait: MukaGait,
     expr: MukaFaceExpr,
     extras: MukaExtras
   ): void;
@@ -29,14 +37,6 @@ const BODY_COUNT = 6;
 const LEG_INSTANCES = BODY_COUNT * 2;
 // Foreground layer sits in front of Nene's ~[-38, +38] z-envelope so Muka never clips into her.
 const MUKA_Z_BASE = 46;
-
-function makeAntennaCurve(side: -1 | 1, sway: number, scale: number): THREE.CatmullRomCurve3 {
-  return new THREE.CatmullRomCurve3([
-    new THREE.Vector3(side * 3.2 * scale, 7.5 * scale, 1.5 * scale),
-    new THREE.Vector3((side * 7 + sway * 1.4) * scale, 13.5 * scale, 3 * scale),
-    new THREE.Vector3((side * 10.5 + sway * 2.5) * scale, 15 * scale, 4 * scale),
-  ]);
-}
 
 function makeScoreboardTexture(text: string): THREE.Texture {
   if (typeof document === 'undefined') {
@@ -84,13 +84,46 @@ export function buildMuka(scale = 1): MukaRig {
   );
   const hitSpheres: THREE.Mesh[] = [];
 
+  // Subtle ground contact shadow blob beneath Muka
+  const shadowMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x090a10,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+    })
+  );
+  const contactShadow = new THREE.Mesh(track(new THREE.CircleGeometry(15 * scale, 16)), shadowMat);
+  contactShadow.scale.set(1.5, 0.45, 1);
+  contactShadow.position.set(0, 0, MUKA_Z_BASE - 6);
+  contactShadow.visible = false;
+  root.add(contactShadow);
+
+  // Glossy dorsal specular dot material
+  const glossMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xfff4de,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    })
+  );
+  const glossGeo = track(new THREE.CircleGeometry(2.1 * scale, 10));
+
   // Head segment (r = 9.2 * scale)
   const headGroup = new THREE.Group();
+  headGroup.name = 'muka_head_group';
   const headMesh = addOutline(
     new THREE.Mesh(track(new THREE.SphereGeometry(9.2 * scale, 16, 14)), toon(PALETTE.mukaHead)),
     1.2 * scale
   );
+  headMesh.scale.set(1.06, 0.95, 0.96);
   headGroup.add(headMesh);
+
+  const headGloss = new THREE.Mesh(glossGeo, glossMat);
+  headGloss.scale.set(1.3, 0.72, 1);
+  headGloss.position.set(-2.4 * scale, 5.4 * scale, 7.6 * scale);
+  headGroup.add(headGloss);
 
   const face = createMukaFaceDecal();
   face.mesh.scale.setScalar(scale);
@@ -101,17 +134,38 @@ export function buildMuka(scale = 1): MukaRig {
   headGroup.add(headHit);
   hitSpheres.push(headHit);
 
-  // Antennae (rebuilt at most once every 2 frames from spring values)
+  // Zero-alloc 2-joint tapered capsule antennae (base -> tip pivot + amber bobble)
   const antMat = toon(PALETTE.mukaLegs);
-  const initCurveL = makeAntennaCurve(-1, 0, scale);
-  const initCurveR = makeAntennaCurve(1, 0, scale);
-  const antL = new THREE.Mesh(new THREE.TubeGeometry(initCurveL, 8, 1.0 * scale, 6, false), antMat);
-  const antR = new THREE.Mesh(new THREE.TubeGeometry(initCurveR, 8, 1.0 * scale, 6, false), antMat);
-  const tipL = new THREE.Mesh(track(new THREE.SphereGeometry(1.9 * scale, 8, 8)), toon(PALETTE.amber));
-  const tipR = new THREE.Mesh(track(new THREE.SphereGeometry(1.9 * scale, 8, 8)), toon(PALETTE.amber));
-  tipL.position.copy(initCurveL.getPoint(1));
-  tipR.position.copy(initCurveR.getPoint(1));
-  headGroup.add(antL, antR, tipL, tipR);
+  const antBaseGeo = track(new THREE.CapsuleGeometry(0.95 * scale, 4.4 * scale, 4, 8));
+  const antTipGeo = track(new THREE.CapsuleGeometry(0.72 * scale, 3.8 * scale, 4, 8));
+  const antBobbleGeo = track(new THREE.SphereGeometry(1.9 * scale, 8, 8));
+  const antBobbleMat = toon(PALETTE.amber);
+
+  const buildAntenna = (side: -1 | 1) => {
+    const basePivot = new THREE.Group();
+    basePivot.position.set(side * 3.4 * scale, 7.2 * scale, 1.8 * scale);
+    basePivot.rotation.z = -side * 0.36;
+
+    const baseSeg = addOutline(new THREE.Mesh(antBaseGeo, antMat), 0.45 * scale);
+    baseSeg.position.set(0, 3.0 * scale, 0);
+    basePivot.add(baseSeg);
+
+    const tipPivot = new THREE.Group();
+    tipPivot.position.set(0, 5.6 * scale, 0.6 * scale);
+    tipPivot.rotation.z = -side * 0.28;
+    const tipSeg = addOutline(new THREE.Mesh(antTipGeo, antMat), 0.38 * scale);
+    tipSeg.position.set(0, 2.5 * scale, 0);
+    const bobble = new THREE.Mesh(antBobbleGeo, antBobbleMat);
+    bobble.position.set(0, 5.0 * scale, 0.4 * scale);
+    tipPivot.add(tipSeg, bobble);
+    basePivot.add(tipPivot);
+
+    headGroup.add(basePivot);
+    return { basePivot, tipPivot };
+  };
+
+  const antRigL = buildAntenna(-1);
+  const antRigR = buildAntenna(1);
 
   // Wrench prop
   const wrench = new THREE.Group();
@@ -130,7 +184,7 @@ export function buildMuka(scale = 1): MukaRig {
   wrench.visible = false;
   headGroup.add(wrench);
 
-  // Bowtie (P6 wardrobe)
+  // Bowtie (wardrobe)
   const bowtie = new THREE.Group();
   const bowL = addOutline(
     new THREE.Mesh(track(new THREE.ConeGeometry(3.6 * scale, 5.5 * scale, 4)), toon(PALETTE.terracotta)),
@@ -149,7 +203,24 @@ export function buildMuka(scale = 1): MukaRig {
   bowtie.visible = false;
   headGroup.add(bowtie);
 
-  // Mini scoreboard held above head (P6 streak/error counter)
+  // Half-sphere eggshell prop for hatching baby Mukas
+  const eggshell = new THREE.Group();
+  eggshell.name = 'muka_eggshell';
+  const shellGeo = track(
+    new THREE.SphereGeometry(12.2 * scale, 14, 10, 0, Math.PI * 2, Math.PI * 0.48, Math.PI * 0.52)
+  );
+  const shellMat = track(toon(PALETTE.cream, { side: THREE.DoubleSide }));
+  const shellMesh = addOutline(new THREE.Mesh(shellGeo, shellMat), 0.8 * scale);
+  const rimGeo = track(new THREE.TorusGeometry(12.0 * scale, 1.1 * scale, 6, 16));
+  const rimMesh = new THREE.Mesh(rimGeo, toon(PALETTE.terracotta));
+  rimMesh.rotation.x = Math.PI / 2;
+  rimMesh.position.y = 0.4 * scale;
+  eggshell.add(shellMesh, rimMesh);
+  eggshell.position.set(0, -1.5 * scale, 1.5 * scale);
+  eggshell.visible = false;
+  headGroup.add(eggshell);
+
+  // Mini scoreboard held above head
   const scoreMat = track(new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   const scorePlane = new THREE.Mesh(track(new THREE.PlaneGeometry(38 * scale, 15 * scale)), scoreMat);
   scorePlane.position.set(0, 22 * scale, 4 * scale);
@@ -160,7 +231,7 @@ export function buildMuka(scale = 1): MukaRig {
 
   root.add(headGroup);
 
-  // 6 body segments tapering 8.2 -> 6.0 with amber torus stripes
+  // 6 oblate pill body segments tapering 8.2 -> 6.0 with amber torus stripes + glossy dorsal dot
   const segGroups: THREE.Group[] = [];
   for (let i = 0; i < BODY_COUNT; i++) {
     const r = (8.2 - (i * 2.2) / (BODY_COUNT - 1)) * scale;
@@ -170,12 +241,21 @@ export function buildMuka(scale = 1): MukaRig {
       new THREE.Mesh(track(new THREE.SphereGeometry(r, 14, 12)), toon(color)),
       1.1 * scale
     );
+    sphere.scale.set(1.08, 0.92, 0.96);
+
     const stripe = new THREE.Mesh(
-      track(new THREE.TorusGeometry(r * 0.96, 1.0 * scale, 6, 16)),
+      track(new THREE.TorusGeometry(r * 0.95, 0.95 * scale, 6, 16)),
       toon(PALETTE.amber)
     );
     stripe.rotation.y = Math.PI / 2;
-    g.add(sphere, stripe);
+    stripe.scale.set(1, 0.92, 1);
+
+    const spec = new THREE.Mesh(glossGeo, glossMat);
+    const sRatio = 0.85 - i * 0.06;
+    spec.scale.set(sRatio * 1.1, sRatio * 0.65, 1);
+    spec.position.set(0, r * 0.48, r * 0.78);
+
+    g.add(sphere, stripe, spec);
 
     const segHit = new THREE.Mesh(track(new THREE.SphereGeometry(12 * scale, 8, 8)), hitMat);
     segHit.name = `muka_hit_${i + 1}`;
@@ -186,43 +266,82 @@ export function buildMuka(scale = 1): MukaRig {
     root.add(g);
   }
 
-  // Instanced legs (12 thighs + 12 shins)
-  const thighGeo = track(new THREE.CylinderGeometry(1.1 * scale, 1.0 * scale, 6 * scale, 6));
-  const shinGeo = track(new THREE.CylinderGeometry(1.0 * scale, 0.8 * scale, 5 * scale, 6));
+  // Instanced capsule legs (12 thighs + 12 shins + shaded underside outline passes)
+  const thighGeo = track(new THREE.CapsuleGeometry(1.05 * scale, 4.0 * scale, 4, 8));
+  const shinGeo = track(new THREE.CapsuleGeometry(0.9 * scale, 3.4 * scale, 4, 8));
   const legMat = toon(PALETTE.mukaLegs);
+  const legOutlineMat = track(
+    new THREE.MeshBasicMaterial({ color: new THREE.Color('#2B1D16') })
+  );
   const thighMesh = track(new THREE.InstancedMesh(thighGeo, legMat, LEG_INSTANCES));
   const shinMesh = track(new THREE.InstancedMesh(shinGeo, legMat, LEG_INSTANCES));
-  root.add(thighMesh, shinMesh);
+  const thighShadeMesh = track(new THREE.InstancedMesh(thighGeo, legOutlineMat, LEG_INSTANCES));
+  const shinShadeMesh = track(new THREE.InstancedMesh(shinGeo, legOutlineMat, LEG_INSTANCES));
+  root.add(thighShadeMesh, shinShadeMesh, thighMesh, shinMesh);
 
-  const springL = new Spring(130, 10);
-  const springR = new Spring(130, 10);
+  const springL = new Spring(135, 10);
+  const springR = new Spring(135, 10);
+  const tipSpringL = new Spring(95, 9);
+  const tipSpringR = new Spring(95, 9);
   const dummy = new THREE.Object3D();
-  let frameCounter = 0;
+  const shadeDummy = new THREE.Object3D();
   let lastT = 0;
   let legPhase = 0;
   let smoothAmp = 6;
+  let legLenScale = 1;
+  let smoothHeadYaw = 0;
+  let smoothHeadBank = 0;
+  let prevHeadWorld: { x: number; y: number } | null = null;
+  let prevVx = 0;
   let validPoints = false;
 
   return {
     root,
     hitSpheres,
     hasPoints: () => validPoints,
+    getLegScale: () => legLenScale,
 
     update(points, gait, expr, extras) {
       if (!points || points.length < 7) return;
       validPoints = true;
       const dt = Math.min(0.1, Math.max(0.001, gait.t - lastT || 1 / 60));
       lastT = gait.t;
-      frameCounter++;
 
-      // Head position & subtle orientation
+      // Head position, velocity-driven yaw/bank (+-18 deg), and acceleration-driven antennae
       const wHead = toWorld(points[0]);
-      headGroup.position.set(wHead.x, wHead.y, MUKA_Z_BASE + 2);
-      headGroup.rotation.z = Math.sin(gait.t * 3) * 5 * DEG2RAD;
+      const wSeg1 = toWorld(points[1]);
+      const vx = prevHeadWorld ? (wHead.x - prevHeadWorld.x) / dt : 0;
+      const ax = (vx - prevVx) / dt;
+      prevHeadWorld = { x: wHead.x, y: wHead.y };
+      prevVx = vx;
+
+      const moveDirX = Math.abs(vx) > 6 ? Math.sign(vx) : Math.sign(wHead.x - wSeg1.x) || 1;
+      const velFactor = Math.min(1, Math.abs(vx) / 140);
+      const maxYaw = 18 * DEG2RAD;
+      const targetYaw = moveDirX * (0.35 + 0.65 * velFactor) * maxYaw;
+      const targetBank = Math.max(-maxYaw, Math.min(maxYaw, -vx * 0.0012)) + Math.sin(gait.t * 3) * 4.5 * DEG2RAD;
+      const headLerp = Math.min(1, dt * 10);
+      smoothHeadYaw += (targetYaw - smoothHeadYaw) * headLerp;
+      smoothHeadBank += (targetBank - smoothHeadBank) * headLerp;
+
+      headGroup.position.set(wHead.x, wHead.y, MUKA_Z_BASE + 1.5);
+      headGroup.rotation.set(0, smoothHeadYaw, smoothHeadBank);
       face.set(expr);
+
+      // Update contact shadow under body center
+      let sumX = wHead.x;
+      let minY = wHead.y;
+      for (let i = 1; i < 7; i++) {
+        const wp = toWorld(points[i]);
+        sumX += wp.x;
+        if (wp.y < minY) minY = wp.y;
+      }
+      contactShadow.visible = true;
+      contactShadow.position.set(sumX / 7, minY - 7 * scale, MUKA_Z_BASE - 6);
 
       wrench.visible = Boolean(extras.wrench);
       bowtie.visible = Boolean(extras.bowtie);
+      eggshell.visible = Boolean(extras.hatching);
 
       if (extras.scoreboard) {
         scorePlane.visible = true;
@@ -237,35 +356,36 @@ export function buildMuka(scale = 1): MukaRig {
         scorePlane.visible = false;
       }
 
-      // Antennae springs rebuilt at most once every 2 frames
-      const swayL = springL.step(Math.sin(gait.t * 4.5) * 1.4, dt);
-      const swayR = springR.step(-Math.sin(gait.t * 4.5 + 0.5) * 1.4, dt);
-      if (frameCounter % 2 === 0) {
-        const cL = makeAntennaCurve(-1, swayL, scale);
-        const cR = makeAntennaCurve(1, swayR, scale);
-        antL.geometry.dispose();
-        antL.geometry = new THREE.TubeGeometry(cL, 8, 1.0 * scale, 6, false);
-        antR.geometry.dispose();
-        antR.geometry = new THREE.TubeGeometry(cR, 8, 1.0 * scale, 6, false);
-        const endL = cL.getPoint(1);
-        const endR = cR.getPoint(1);
-        tipL.position.copy(endL);
-        tipR.position.copy(endR);
-      }
+      // Zero-alloc articulated spring antennae driven by head acceleration + curiosity wave
+      const accelTilt = Math.max(-0.35, Math.min(0.35, -ax * 0.00035 - vx * 0.0009));
+      const curiosity = gait.mode === 'curl' ? 0.1 : 0.24;
+      const swayL = springL.step(accelTilt + Math.sin(gait.t * 4.5) * curiosity, dt);
+      const swayR = springR.step(accelTilt - Math.sin(gait.t * 4.5 + 0.5) * curiosity, dt);
+      const tipL = tipSpringL.step(swayL * 1.15, dt);
+      const tipR = tipSpringR.step(swayR * 1.15, dt);
+
+      antRigL.basePivot.rotation.z = 0.36 + swayL;
+      antRigL.tipPivot.rotation.z = 0.28 + tipL * 0.65;
+      antRigR.basePivot.rotation.z = -0.36 + swayR;
+      antRigR.tipPivot.rotation.z = -0.28 + tipR * 0.65;
+
+      // Smooth leg tuck to 0.55x in curl mode
+      const targetLegScale = gait.mode === 'curl' ? 0.55 : 1.0;
+      legLenScale += (targetLegScale - legLenScale) * Math.min(1, dt * 10);
 
       // Integrate leg phase smoothly by speed so legs never teleport when starting or stopping.
       const speedNorm = Math.max(0, Math.min(1, (gait.speed - 4) / 70));
-      const legHz = 3.2 + speedNorm * 11.5;
-      const targetAmp = 5 + speedNorm * 18;
+      const legHz = gait.mode === 'curl' ? 1.8 : 3.2 + speedNorm * 11.5;
+      const targetAmp = gait.mode === 'curl' ? 3 : 5 + speedNorm * 18;
       smoothAmp += (targetAmp - smoothAmp) * Math.min(1, dt * 10);
       legPhase += dt * legHz;
 
-      // Body segments + instanced legs
+      // Body segments (monotonic Z layering eliminates curl z-fighting) + instanced capsule legs
       for (let i = 0; i < BODY_COUNT; i++) {
         const ptIdx = i + 1;
         const wCur = toWorld(points[ptIdx]);
         const wPrev = toWorld(points[ptIdx - 1]);
-        const z = MUKA_Z_BASE + Math.sin(ptIdx * 0.6) * 2;
+        const z = MUKA_Z_BASE - ptIdx * 0.75;
         const g = segGroups[i];
         g.position.set(wCur.x, wCur.y, z);
 
@@ -276,49 +396,62 @@ export function buildMuka(scale = 1): MukaRig {
         const perpX = -Math.sin(ang);
         const perpY = Math.cos(ang);
 
+        const thighLen = 3 * scale * legLenScale;
+        const kneeDist = 5.6 * scale * legLenScale;
+        const shinLen = 2.4 * scale * legLenScale;
+
         for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
           const side = sideIdx === 0 ? 1 : -1;
           const instIdx = i * 2 + sideIdx;
           const swingDeg = 35 + Math.sin(legPhase - ptIdx * 0.9 + sideIdx * Math.PI) * smoothAmp;
           const legAngle = ang + side * (Math.PI / 2 - swingDeg * DEG2RAD);
 
-          const hipX = wCur.x + perpX * side * r * 0.72;
-          const hipY = wCur.y + perpY * side * r * 0.72;
+          const hipX = wCur.x + perpX * side * r * 0.7;
+          const hipY = wCur.y + perpY * side * r * 0.7;
 
-          dummy.position.set(
-            hipX + Math.cos(legAngle) * 3 * scale,
-            hipY + Math.sin(legAngle) * 3 * scale,
-            z - 1
-          );
+          const tx = hipX + Math.cos(legAngle) * thighLen;
+          const ty = hipY + Math.sin(legAngle) * thighLen;
+          dummy.position.set(tx, ty, z - 0.8);
           dummy.rotation.set(0, 0, legAngle - Math.PI / 2);
+          dummy.scale.set(1, legLenScale, 1);
           dummy.updateMatrix();
           thighMesh.setMatrixAt(instIdx, dummy.matrix);
 
-          const kneeX = hipX + Math.cos(legAngle) * 6 * scale;
-          const kneeY = hipY + Math.sin(legAngle) * 6 * scale;
+          shadeDummy.position.set(tx, ty - 0.35 * scale, z - 1.35);
+          shadeDummy.rotation.set(0, 0, legAngle - Math.PI / 2);
+          shadeDummy.scale.set(1.32, legLenScale * 1.12, 1.1);
+          shadeDummy.updateMatrix();
+          thighShadeMesh.setMatrixAt(instIdx, shadeDummy.matrix);
+
+          const kneeX = hipX + Math.cos(legAngle) * kneeDist;
+          const kneeY = hipY + Math.sin(legAngle) * kneeDist;
           const shinAngle = legAngle - side * 0.45;
-          dummy.position.set(
-            kneeX + Math.cos(shinAngle) * 2.5 * scale,
-            kneeY + Math.sin(shinAngle) * 2.5 * scale,
-            z - 1
-          );
+          const sx = kneeX + Math.cos(shinAngle) * shinLen;
+          const sy = kneeY + Math.sin(shinAngle) * shinLen;
+          dummy.position.set(sx, sy, z - 0.8);
           dummy.rotation.set(0, 0, shinAngle - Math.PI / 2);
+          dummy.scale.set(1, legLenScale, 1);
           dummy.updateMatrix();
           shinMesh.setMatrixAt(instIdx, dummy.matrix);
+
+          shadeDummy.position.set(sx, sy - 0.35 * scale, z - 1.35);
+          shadeDummy.rotation.set(0, 0, shinAngle - Math.PI / 2);
+          shadeDummy.scale.set(1.32, legLenScale * 1.12, 1.1);
+          shadeDummy.updateMatrix();
+          shinShadeMesh.setMatrixAt(instIdx, shadeDummy.matrix);
         }
       }
 
       thighMesh.instanceMatrix.needsUpdate = true;
       shinMesh.instanceMatrix.needsUpdate = true;
+      thighShadeMesh.instanceMatrix.needsUpdate = true;
+      shinShadeMesh.instanceMatrix.needsUpdate = true;
     },
 
     dispose() {
       face.dispose();
-      antL.geometry.dispose();
-      antR.geometry.dispose();
       if (scoreTex) scoreTex.dispose();
       for (const d of disposables) d.dispose();
     },
   };
 }
-

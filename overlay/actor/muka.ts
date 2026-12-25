@@ -101,10 +101,10 @@ export function mukaStep(
     }
     const out: Vec[] = new Array(SEGMENT_COUNT);
     for (let i = 0; i < SEGMENT_COUNT; i++) {
-      const ang = (i / (SEGMENT_COUNT - 1)) * Math.PI * 1.6 + 0.4;
-      const r = 9.5 - i * 0.55;
+      const ang = i * 0.85;
+      const r = 12.5 - i * 1.25;
       const tx = center.x + Math.cos(ang) * r;
-      const ty = center.y + Math.sin(ang) * r * 0.72;
+      const ty = center.y + Math.sin(ang) * r * 0.76;
       out[i] = {
         x: cur[i].x + (tx - cur[i].x) * lerp,
         y: cur[i].y + (ty - cur[i].y) * lerp,

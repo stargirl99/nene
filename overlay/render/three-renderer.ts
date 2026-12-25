@@ -17,6 +17,9 @@ interface BabyRigEntry {
 }
 
 function babyChainPoints(baby: BabyActor, t: number): Vec[] {
+  if (Array.isArray(baby.points) && baby.points.length >= 7) {
+    return baby.points;
+  }
   const pts: Vec[] = [];
   const step = 4.6;
   const dir = baby.facing >= 0 ? -1 : 1;
@@ -44,6 +47,8 @@ export class ThreeRenderer implements Renderer {
   private animator: AnimatorHandle | null = null;
   private babyRigs = new Map<string, BabyRigEntry>();
   private babyLabelsEl: HTMLElement | null = null;
+  private babyPillPool = new Map<string, HTMLSpanElement>();
+  private overflowPillEl: HTMLSpanElement | null = null;
   private babies: BabyActor[] = [];
   private babyOverflow = 0;
   private scoreboardText: string | null = null;
@@ -62,6 +67,8 @@ export class ThreeRenderer implements Renderer {
   private renderAccum = 1;
   private prevPos: Vec | null = null;
   private prevMukaHead: Vec | null = null;
+  private smoothOffsetX = 0;
+  private smoothOffsetY = 0;
   private hasDrawn = false;
   private fallenBack = false;
 
@@ -85,6 +92,8 @@ export class ThreeRenderer implements Renderer {
       entry.bandGeo.dispose();
     }
     this.babyRigs.clear();
+    this.babyPillPool.clear();
+    this.overflowPillEl = null;
     this.babyLabelsEl = null;
     this.nene?.dispose();
     this.muka?.dispose();
@@ -95,6 +104,8 @@ export class ThreeRenderer implements Renderer {
     this.sceneHandle = null;
     this.canvas = null;
     this.hasDrawn = false;
+    this.smoothOffsetX = 0;
+    this.smoothOffsetY = 0;
     if (this.host) {
       this.host.innerHTML = '';
     }
@@ -207,10 +218,17 @@ export class ThreeRenderer implements Renderer {
   private syncBabies(): void {
     if (!this.sceneHandle) return;
     const activeIds = new Set<string>();
+    const doc =
+      this.babyLabelsEl?.ownerDocument ||
+      this.host?.ownerDocument ||
+      (typeof document !== 'undefined' ? document : null);
 
+    let lastOnScreen: BabyActor | null = null;
     for (const baby of this.babies) {
       if (baby.phase === 'away' || baby.phase === 'home') continue;
       activeIds.add(baby.id);
+      lastOnScreen = baby;
+
       let entry = this.babyRigs.get(baby.id);
       if (!entry) {
         const rig = buildMuka(0.45);
@@ -232,16 +250,38 @@ export class ThreeRenderer implements Renderer {
       const pts = babyChainPoints(baby, this.elapsed);
       const expr: MukaFaceExpr =
         baby.state === 'error' ? 'dizzy' : baby.phase === 'returning' ? 'happy' : 'default';
-      entry.rig.update(pts, { speed: baby.phase === 'hatch' ? 4 : 90, t: this.elapsed }, expr, {
-        wrench: false,
-        scoreboard: null,
-        bowtie: false,
-      });
+      entry.rig.update(
+        pts,
+        { speed: baby.phase === 'hatch' ? 4 : 90, t: this.elapsed, mode: 'follow' },
+        expr,
+        {
+          wrench: false,
+          scoreboard: null,
+          bowtie: false,
+          hatching: baby.phase === 'hatch',
+        }
+      );
 
       const wPos = toWorld(baby.pos);
       entry.scroll.visible = Boolean(baby.carryingScroll);
       if (baby.carryingScroll) {
         entry.scroll.position.set(wPos.x, wPos.y + 10, 52);
+      }
+
+      // Update pooled baby label DOM span in place
+      if (this.babyLabelsEl && doc) {
+        let pill = this.babyPillPool.get(baby.id);
+        if (!pill) {
+          pill = doc.createElement('span') as HTMLSpanElement;
+          pill.className = 'baby-pill';
+          this.babyLabelsEl.appendChild(pill);
+          this.babyPillPool.set(baby.id, pill);
+        }
+        const label = truncateBabyLabel(baby.label);
+        if (pill.textContent !== label) {
+          pill.textContent = label;
+        }
+        pill.style.transform = `translate3d(${Math.round(baby.pos.x)}px, ${Math.round(baby.pos.y - 24)}px, 0) translateX(-50%)`;
       }
     }
 
@@ -256,24 +296,28 @@ export class ThreeRenderer implements Renderer {
       }
     }
 
-    if (this.babyLabelsEl) {
-      this.babyLabelsEl.textContent = '';
-      let lastOnScreen: BabyActor | null = null;
-      for (const baby of this.babies) {
-        if (baby.phase === 'away' || baby.phase === 'home') continue;
-        lastOnScreen = baby;
-        const pill = document.createElement('span');
-        pill.className = 'baby-pill';
-        pill.textContent = truncateBabyLabel(baby.label);
-        pill.style.transform = `translate3d(${Math.round(baby.pos.x)}px, ${Math.round(baby.pos.y - 24)}px, 0) translateX(-50%)`;
-        this.babyLabelsEl.appendChild(pill);
+    for (const [id, pill] of this.babyPillPool.entries()) {
+      if (!activeIds.has(id)) {
+        pill.remove();
+        this.babyPillPool.delete(id);
       }
+    }
+
+    if (this.babyLabelsEl && doc) {
       if (this.babyOverflow > 0 && lastOnScreen) {
-        const badge = document.createElement('span');
-        badge.className = 'baby-pill baby-overflow';
-        badge.textContent = `+${this.babyOverflow}`;
-        badge.style.transform = `translate3d(${Math.round(lastOnScreen.pos.x + 28)}px, ${Math.round(lastOnScreen.pos.y - 40)}px, 0) translateX(-50%)`;
-        this.babyLabelsEl.appendChild(badge);
+        if (!this.overflowPillEl) {
+          this.overflowPillEl = doc.createElement('span') as HTMLSpanElement;
+          this.overflowPillEl.className = 'baby-pill baby-overflow';
+          this.babyLabelsEl.appendChild(this.overflowPillEl);
+        }
+        const txt = `+${this.babyOverflow}`;
+        if (this.overflowPillEl.textContent !== txt) {
+          this.overflowPillEl.textContent = txt;
+        }
+        this.overflowPillEl.style.display = '';
+        this.overflowPillEl.style.transform = `translate3d(${Math.round(lastOnScreen.pos.x + 28)}px, ${Math.round(lastOnScreen.pos.y - 40)}px, 0) translateX(-50%)`;
+      } else if (this.overflowPillEl) {
+        this.overflowPillEl.style.display = 'none';
       }
     }
   }
@@ -311,6 +355,7 @@ export class ThreeRenderer implements Renderer {
       lockedIn: Boolean(snap.lockedIn),
       interacting: frame.pose === 'held',
       moving,
+      settling: this.animator.isSettling(),
     });
     if (fps === 0) return;
 
@@ -323,15 +368,23 @@ export class ThreeRenderer implements Renderer {
     const renderDt = Math.min(0.1, this.renderAccum);
     this.renderAccum %= interval;
 
-    const wPos = toWorld(frame.pos);
-    let nx = wPos.x;
-    let ny = wPos.y;
-    if (frame.pose === 'climb') {
-      nx += frame.rotation > 0 ? -ACTOR_BOX.halfW : ACTOR_BOX.halfW;
-    } else if (frame.pose === 'hang') {
-      ny -= 108;
+    // Smooth climb/hang root offset transitions (~0.14s settle); snap on first frame or teleport.
+    const targetOffsetX =
+      frame.pose === 'climb' ? (frame.rotation > 0 ? -ACTOR_BOX.halfW : ACTOR_BOX.halfW) : 0;
+    // -122 keeps head crown & ahoge cleanly below the ceiling edge (y = 0) during ceiling hang.
+    const targetOffsetY = frame.pose === 'hang' ? -122 : 0;
+
+    if (!this.hasDrawn || movedDist > 80) {
+      this.smoothOffsetX = targetOffsetX;
+      this.smoothOffsetY = targetOffsetY;
+    } else {
+      const offLerp = 1 - Math.exp(-renderDt / 0.045);
+      this.smoothOffsetX += (targetOffsetX - this.smoothOffsetX) * offLerp;
+      this.smoothOffsetY += (targetOffsetY - this.smoothOffsetY) * offLerp;
     }
-    this.nene.root.position.set(nx, ny, 0);
+
+    const wPos = toWorld(frame.pos);
+    this.nene.root.position.set(wPos.x + this.smoothOffsetX, wPos.y + this.smoothOffsetY, 0);
     this.prevPos = { x: frame.pos.x, y: frame.pos.y };
     this.hasDrawn = true;
 
@@ -358,7 +411,7 @@ export class ThreeRenderer implements Renderer {
 
     this.muka.update(
       frame.muka.points,
-      { speed: mukaSpeed, t: this.elapsed },
+      { speed: mukaSpeed, t: this.elapsed, mode: mMode },
       mukaExpr,
       {
         wrench: snap.state === 'running' || Boolean(this.mukaOverride?.wrench),

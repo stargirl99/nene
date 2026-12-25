@@ -5,6 +5,7 @@ import { ThreeRenderer } from '../overlay/render/three-renderer.ts';
 
 function makeFakeHost() {
   const listeners = new Map();
+  let createdSpans = 0;
   const canvas = {
     className: '',
     style: {},
@@ -18,20 +19,46 @@ function makeFakeHost() {
       listeners.get(type)?.(evt);
     },
   };
+  const labelsDiv = {
+    className: '',
+    textContent: '',
+    children: [],
+    style: {},
+    ownerDocument: null,
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+  };
+  const ownerDocument = {
+    createElement(tag) {
+      if (tag === 'canvas') return canvas;
+      if (tag === 'div') return labelsDiv;
+      createdSpans++;
+      const span = {
+        tagName: tag,
+        className: '',
+        textContent: '',
+        style: {},
+        remove() {
+          const idx = labelsDiv.children.indexOf(span);
+          if (idx >= 0) labelsDiv.children.splice(idx, 1);
+        },
+      };
+      return span;
+    },
+  };
+  labelsDiv.ownerDocument = ownerDocument;
   const host = {
     innerHTML: '',
     style: {},
     children: [],
-    append(node) {
-      this.children.push(node);
+    append(...nodes) {
+      this.children.push(...nodes);
     },
-    ownerDocument: {
-      createElement() {
-        return canvas;
-      },
-    },
+    ownerDocument,
   };
-  return { host, canvas };
+  return { host, canvas, labelsDiv, getCreatedSpans: () => createdSpans };
 }
 
 function makeFakeSceneFactory() {
@@ -247,4 +274,45 @@ test('flustered pose renders at 30fps and hidden draw does not advance rig', () 
   assert.ok(fake.getRenderCalls() >= 26, `expected >= 26 renders for flustered 30fps, got ${fake.getRenderCalls()}`);
   r.destroy();
 });
+
+test('ThreeRenderer pools baby label DOM spans without per-frame recreation and wakes 30fps on squish', () => {
+  const { host, getCreatedSpans } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const r = new ThreeRenderer({ createSceneFn: fake.createSceneFn });
+  r.mount(host);
+  r.resize(1280, 800);
+  r.setVisible(true);
+
+  const baby = {
+    id: 'b1',
+    label: 'helper-1',
+    phase: 'out',
+    state: 'coding',
+    phaseT: 0.2,
+    exitSide: 1,
+    pos: { x: 450, y: 600 },
+    facing: 1,
+    points: Array.from({ length: 7 }, (_, i) => ({ x: 450 - i * 6, y: 600 })),
+    carryingScroll: false,
+  };
+  r.setBabies([baby], 2);
+
+  for (let i = 0; i < 30; i++) {
+    baby.pos.x += 1;
+    r.draw(makeFrame(400, 600), makeSnap({ lockedIn: false }), 1 / 30);
+  }
+  // 1 pill for b1 + 1 overflow pill, reused across all 30 frames
+  assert.equal(getCreatedSpans(), 2, `expected pooled baby spans (2 total), created ${getCreatedSpans()}`);
+
+  // Clear babies, settle to idle, then triggerSquish -> should wake 30fps while settling
+  r.setBabies([], 0);
+  for (let i = 0; i < 15; i++) r.draw(makeFrame(400, 600), makeSnap({ lockedIn: false }), 1 / 30);
+  const beforeSquish = fake.getRenderCalls();
+  r.triggerSquish(0.18);
+  for (let i = 0; i < 20; i++) r.draw(makeFrame(400, 600), makeSnap({ lockedIn: false }), 1 / 60);
+  const squishRenders = fake.getRenderCalls() - beforeSquish;
+  assert.ok(squishRenders >= 8, `expected 30fps spring wake during squish (>= 8 renders in 0.33s), got ${squishRenders}`);
+  r.destroy();
+});
+
 

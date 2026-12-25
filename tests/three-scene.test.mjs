@@ -7,10 +7,12 @@ test('toWorld flips screen y downward into orthographic world coordinates', () =
   assert.deepEqual(toWorld({ x: 0, y: 0 }), { x: 0, y: 0 });
 });
 
-test('targetFps returns 0 hidden, 30 active/interacting/moving, and 12 idle', () => {
+test('targetFps returns 0 hidden, 30 active/interacting/moving/settling, and 12 idle', () => {
   assert.equal(targetFps({ visible: false, lockedIn: true, interacting: true, moving: true }), 0);
   assert.equal(targetFps({ visible: true, lockedIn: true, interacting: false, moving: false }), 30);
   assert.equal(targetFps({ visible: true, lockedIn: false, interacting: true, moving: false }), 30);
   assert.equal(targetFps({ visible: true, lockedIn: false, interacting: false, moving: true }), 30);
+  assert.equal(targetFps({ visible: true, lockedIn: false, interacting: false, moving: false, settling: true }), 30);
+  assert.equal(targetFps({ visible: true, lockedIn: false, interacting: false, moving: false, settling: false }), 12);
   assert.equal(targetFps({ visible: true, lockedIn: false, interacting: false, moving: false }), 12);
 });
