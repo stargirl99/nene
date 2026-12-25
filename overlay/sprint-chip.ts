@@ -1,16 +1,23 @@
 import type { Vec } from './actor/types.ts';
 
+export type SprintChipPhase = 'focus' | 'break' | 'offer-break';
+
 export interface SprintChipHandle {
-  update(text: string | null, anchor: Vec): void;
+  update(text: string | null, anchor: Vec, phase?: SprintChipPhase): void;
+}
+
+export interface SprintChipOptions {
+  onClick?: () => void;
 }
 
 const IDLE_OPACITY = '0.55';
 const HOVER_OPACITY = '1';
 
-export function mountSprintChip(host: HTMLElement): SprintChipHandle {
+export function mountSprintChip(host: HTMLElement, opts?: SprintChipOptions): SprintChipHandle {
   const doc = host.ownerDocument ?? document;
-  const el = doc.createElement('div');
-  el.className = 'sprint-chip';
+  const el = doc.createElement('button');
+  el.type = 'button';
+  el.className = 'sprint-chip interactive';
   el.hidden = true;
   el.setAttribute('aria-live', 'off');
   el.style.display = 'none';
@@ -22,11 +29,15 @@ export function mountSprintChip(host: HTMLElement): SprintChipHandle {
   el.addEventListener('mouseleave', () => {
     el.style.opacity = IDLE_OPACITY;
   });
+  el.addEventListener('click', (e) => {
+    e?.stopPropagation?.();
+    opts?.onClick?.();
+  });
 
   host.appendChild(el);
 
   return {
-    update(text: string | null, anchor: Vec) {
+    update(text: string | null, anchor: Vec, phase: SprintChipPhase = 'focus') {
       if (!text) {
         el.hidden = true;
         el.style.display = 'none';
@@ -34,6 +45,13 @@ export function mountSprintChip(host: HTMLElement): SprintChipHandle {
       }
       el.hidden = false;
       el.style.display = '';
+      el.setAttribute('data-phase', phase);
+      el.title =
+        phase === 'offer-break'
+          ? 'click for 5m break'
+          : phase === 'break'
+            ? 'click to end break'
+            : 'focus sprint';
       if (el.textContent !== text) {
         el.textContent = text;
       }

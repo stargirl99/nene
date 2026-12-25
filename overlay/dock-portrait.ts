@@ -1,10 +1,13 @@
 import { resolveHoodiePalette } from '../ui-shared/wardrobe-palettes.mjs';
+import { resolveMukaSkinPalette } from './render/types.ts';
 
 export interface DockPortraitOutfit {
   head?: string | null;
   neck?: string | null;
   muka?: string | null;
   hoodie?: string | null;
+  desk?: string | null;
+  mukaSkin?: string | null;
   coat?: boolean;
   blanket?: boolean;
   headphones?: boolean;
@@ -177,20 +180,20 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
         <!-- Expressive mini Muka with tiny legs, dorsal stripes, blush, and reactive faces -->
         <g id="dk-muka" transform="translate(96, 122)">
           <!-- Tiny legs -->
-          <path d="M13 10 L15 14 M17 9 L20 13 M5 11 L7 15 M9 11 L11 15 M-2 9 L0 13"
+          <path id="dk-muka-legs" d="M13 10 L15 14 M17 9 L20 13 M5 11 L7 15 M9 11 L11 15 M-2 9 L0 13"
                 fill="none" stroke="#DDA968" stroke-width="1.7" stroke-linecap="round"/>
-          <!-- Body segments + dorsal amber stripes + gloss -->
-          <circle cx="14" cy="4" r="6" fill="#6F4634" stroke="#141620" stroke-width="1.6"/>
-          <path d="M11 0 Q14 -2 17 0" fill="none" stroke="#E2AE68" stroke-width="1.4" stroke-linecap="round"/>
-          <circle cx="6" cy="5" r="7" fill="#7F513D" stroke="#141620" stroke-width="1.6"/>
-          <path d="M3 0.5 Q6 -1.5 9 0.5" fill="none" stroke="#E2AE68" stroke-width="1.5" stroke-linecap="round"/>
+          <!-- Body segments + dorsal stripes + gloss -->
+          <circle id="dk-muka-seg-dark" cx="14" cy="4" r="6" fill="#6F4634" stroke="#141620" stroke-width="1.6"/>
+          <path id="dk-muka-stripe-1" d="M11 0 Q14 -2 17 0" fill="none" stroke="#E2AE68" stroke-width="1.4" stroke-linecap="round"/>
+          <circle id="dk-muka-seg-body" cx="6" cy="5" r="7" fill="#7F513D" stroke="#141620" stroke-width="1.6"/>
+          <path id="dk-muka-stripe-2" d="M3 0.5 Q6 -1.5 9 0.5" fill="none" stroke="#E2AE68" stroke-width="1.5" stroke-linecap="round"/>
           <ellipse cx="5" cy="1.8" rx="1.8" ry="0.9" fill="#FFF4DE" opacity="0.52"/>
           <!-- Head + antennae with bobbles -->
-          <path d="M-5 -5 Q-8 -11 -11 -10" fill="none" stroke="#DDA968" stroke-width="1.7" stroke-linecap="round"/>
-          <circle cx="-11" cy="-10" r="1.6" fill="#E8B973"/>
-          <path d="M0 -5 Q3 -11 6 -10" fill="none" stroke="#DDA968" stroke-width="1.7" stroke-linecap="round"/>
-          <circle cx="6" cy="-10" r="1.6" fill="#E8B973"/>
-          <circle cx="-3" cy="2" r="8" fill="#8C5B44" stroke="#141620" stroke-width="1.8"/>
+          <path id="dk-muka-ant-l" d="M-5 -5 Q-8 -11 -11 -10" fill="none" stroke="#DDA968" stroke-width="1.7" stroke-linecap="round"/>
+          <circle id="dk-muka-tip-l" cx="-11" cy="-10" r="1.6" fill="#E8B973"/>
+          <path id="dk-muka-ant-r" d="M0 -5 Q3 -11 6 -10" fill="none" stroke="#DDA968" stroke-width="1.7" stroke-linecap="round"/>
+          <circle id="dk-muka-tip-r" cx="6" cy="-10" r="1.6" fill="#E8B973"/>
+          <circle id="dk-muka-seg-head" cx="-3" cy="2" r="8" fill="#8C5B44" stroke="#141620" stroke-width="1.8"/>
           <ellipse cx="-5.4" cy="-2.2" rx="2.0" ry="1.0" fill="#FFF4DE" opacity="0.5"/>
           <!-- Muka blush -->
           <ellipse cx="-7.2" cy="4.2" rx="1.6" ry="0.9" fill="#E08478" opacity="0.78"/>
@@ -354,6 +357,18 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
 
     const hasBowtie = o?.muka === 'muka-bowtie' || o?.muka === 'bowtie';
     mukaBowtie.setAttribute('visibility', hasBowtie ? 'visible' : 'hidden');
+
+    const mPal = resolveMukaSkinPalette(o);
+    svg.querySelector('#dk-muka-seg-head')?.setAttribute('fill', mPal.head);
+    svg.querySelector('#dk-muka-seg-body')?.setAttribute('fill', mPal.body);
+    svg.querySelector('#dk-muka-seg-dark')?.setAttribute('fill', mPal.dark);
+    svg.querySelector('#dk-muka-stripe-1')?.setAttribute('stroke', mPal.stripe);
+    svg.querySelector('#dk-muka-stripe-2')?.setAttribute('stroke', mPal.stripe);
+    svg.querySelector('#dk-muka-legs')?.setAttribute('stroke', mPal.legs);
+    svg.querySelector('#dk-muka-ant-l')?.setAttribute('stroke', mPal.legs);
+    svg.querySelector('#dk-muka-ant-r')?.setAttribute('stroke', mPal.legs);
+    svg.querySelector('#dk-muka-tip-l')?.setAttribute('fill', mPal.tip);
+    svg.querySelector('#dk-muka-tip-r')?.setAttribute('fill', mPal.tip);
     applyState(currentState);
   }
 

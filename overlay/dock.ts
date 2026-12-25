@@ -1,8 +1,11 @@
 import { cardTitle, collapseDiff } from '../server/work-items.mjs';
 import { COPY } from '../ui-shared/copy.mjs';
 import { STATE_GLYPH, UI_ICONS, type MascotStateId } from '../ui-shared/icons.ts';
+import { narrateDetail, type NarrationMode } from './actor/lines.ts';
+import type { MicroNote } from './actor/types.ts';
 import { STATE_LABELS } from './bubble-copy.ts';
 import { mountDockPortrait, type DockPortraitOutfit } from './dock-portrait.ts';
+import { formatLongRunningBadge } from './momentum.mjs';
 import {
   formatFileLabel,
   type OpenFileRequest,
@@ -38,9 +41,13 @@ interface DockSnapshot {
   awaitingApproval?: boolean;
   detail: string;
   reasoning?: string;
+  tool?: string;
   stats: { level: number; affection: number; energy: number };
   work?: WorkItem[];
   commands?: WorkItem[];
+  notes?: MicroNote[];
+  longRunningMs?: number;
+  gitDirtyCount?: number;
   recentFiles?: RecentFileItem[];
   turnDots?: TurnDot[];
   babies?: Record<string, DockBaby>;
@@ -50,6 +57,8 @@ interface DockPrefs {
   focusMode: boolean;
   dockEnabled: boolean;
   outfit?: DockPortraitOutfit;
+  paperTheme?: string;
+  narration?: NarrationMode;
 }
 
 interface DockApi {
@@ -63,6 +72,8 @@ interface DockApi {
   onPrefsChanged: (cb: (prefs: DockPrefs) => void) => () => void;
   onDockEnter: (cb: () => void) => () => void;
   onDockExit: (cb: () => void) => () => void;
+  onGitDirty?: (cb: (payload: { count: number }) => void) => () => void;
+  onDockPulse?: (cb: (payload: { kind: string; ts: number }) => void) => () => void;
 }
 
 declare global {
@@ -82,13 +93,39 @@ const tickerEl = document.getElementById('dock-ticker') as HTMLElement;
 const expandEl = document.getElementById('dock-expand') as HTMLElement;
 const dotsEl = document.getElementById('dock-dots') as HTMLElement;
 const babiesEl = document.getElementById('dock-babies') as HTMLElement;
+const footerEl = dotsEl.parentElement as HTMLElement;
+const pillsEl = document.createElement('div');
+pillsEl.className = 'dock-pills';
+footerEl.insertBefore(pillsEl, babiesEl);
 
 focusBtn.innerHTML = UI_ICONS.focus;
 
 let focusMode = false;
+let narrationMode: NarrationMode = 'dev';
+let gitDirtyCount = 0;
 let latestSnap: DockSnapshot | null = null;
 let expandedWorkId: string | null = null;
 let dockExitTimer: number | null = null;
+let pulseTimer: number | null = null;
+
+function applyPaperTheme(theme?: string) {
+  const clean = typeof theme === 'string' && theme.trim() ? theme.trim() : 'default';
+  if (clean === 'default') {
+    delete document.documentElement.dataset.paper;
+  } else {
+    document.documentElement.dataset.paper = clean;
+  }
+}
+
+function triggerDockPulse() {
+  if (focusMode) return;
+  cardEl.classList.add('is-pulsing');
+  if (pulseTimer !== null) window.clearTimeout(pulseTimer);
+  pulseTimer = window.setTimeout(() => {
+    pulseTimer = null;
+    cardEl.classList.remove('is-pulsing');
+  }, 3600);
+}
 
 const portrait = mountDockPortrait(mascotEl);
 window.addEventListener('beforeunload', () => portrait.destroy());
@@ -182,8 +219,10 @@ function render() {
   if (!snap) return;
 
   const stateKey = (snap.state || 'idle') as MascotStateId;
+  const longBadge = !focusMode ? formatLongRunningBadge(snap.longRunningMs ?? 0) : '';
   cardEl.dataset.state = stateKey;
   cardEl.dataset.approval = snap.awaitingApproval ? 'true' : 'false';
+  cardEl.dataset.longRunning = longBadge ? 'true' : 'false';
   glyphEl.textContent = STATE_GLYPH[stateKey] || '·';
   tagEl.textContent = snap.awaitingApproval
     ? COPY.approvalHead
@@ -199,7 +238,11 @@ function render() {
     cardEl.classList.remove('showing-diff');
     expandEl.hidden = true;
   } else {
-    reasonEl.textContent = snap.reasoning || snap.detail || COPY.dockIdle;
+    const rawReason = snap.reasoning || snap.detail || COPY.dockIdle;
+    reasonEl.textContent =
+      narrationMode === 'cozy'
+        ? narrateDetail('cozy', stateKey, rawReason, snap.tool || '')
+        : rawReason;
 
     const merged = [...(snap.work || []), ...(snap.commands || [])].sort(
       (a, b) => (b.ts || 0) - (a.ts || 0)
@@ -292,6 +335,43 @@ function render() {
   }
   dotsEl.replaceChildren(dFrag);
 
+  // Compact footer badges: long-running command, git uncommitted count, and micro-notes summary
+  const pFrag = document.createDocumentFragment();
+  if (!focusMode) {
+    if (longBadge) {
+      const lrEl = document.createElement('span');
+      lrEl.className = 'dock-pill dock-long-badge';
+      lrEl.textContent = longBadge;
+      lrEl.title = 'long-running command in progress';
+      pFrag.appendChild(lrEl);
+    }
+    const dirtyCount =
+      typeof snap.gitDirtyCount === 'number' && Number.isFinite(snap.gitDirtyCount)
+        ? snap.gitDirtyCount
+        : gitDirtyCount;
+    if (dirtyCount > 0) {
+      const dirtyEl = document.createElement('span');
+      dirtyEl.className = 'dock-pill dock-dirty-pill';
+      dirtyEl.textContent = `${dirtyCount} uncommitted`;
+      dirtyEl.title = `${dirtyCount} uncommitted git changes`;
+      pFrag.appendChild(dirtyEl);
+    }
+    const notes = Array.isArray(snap.notes) ? snap.notes : [];
+    if (notes.length > 0) {
+      const openNotes = notes.filter((n) => n && !n.done);
+      const doneCount = notes.length - openNotes.length;
+      const notesEl = document.createElement('span');
+      notesEl.className = 'dock-pill dock-notes-pill';
+      notesEl.textContent =
+        openNotes.length > 0
+          ? `${openNotes.length} todo`
+          : `${doneCount}/${notes.length} done`;
+      notesEl.title = notes.map((n) => `${n.done ? '[x]' : '[ ]'} ${n.text}`).join('\n');
+      pFrag.appendChild(notesEl);
+    }
+  }
+  pillsEl.replaceChildren(pFrag);
+
   // Away baby Mukas (max 6 icons with state dot + "+N")
   const awayBabies = Object.values(snap.babies || {}).filter(
     (b) => b && b.phase !== 'home'
@@ -340,11 +420,26 @@ expandEl.addEventListener('click', (e) => {
 
 window.mukaOverlay?.onState((snap) => {
   latestSnap = snap;
+  if (typeof snap.gitDirtyCount === 'number' && Number.isFinite(snap.gitDirtyCount)) {
+    gitDirtyCount = Math.max(0, Math.floor(snap.gitDirtyCount));
+  }
   render();
+});
+
+window.mukaOverlay?.onGitDirty?.((payload) => {
+  const n = Number(payload?.count);
+  gitDirtyCount = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  render();
+});
+
+window.mukaOverlay?.onDockPulse?.(() => {
+  triggerDockPulse();
 });
 
 window.mukaOverlay?.onPrefsChanged((prefs) => {
   focusMode = Boolean(prefs?.focusMode);
+  narrationMode = prefs?.narration === 'cozy' ? 'cozy' : 'dev';
+  applyPaperTheme(prefs?.paperTheme);
   if (focusMode) expandedWorkId = null;
   portrait.setOutfit(prefs?.outfit);
   render();
@@ -377,6 +472,8 @@ window.mukaOverlay?.onDockExit(() => {
 window.mukaOverlay?.getPrefs().then((p) => {
   if (p) {
     focusMode = Boolean(p.focusMode);
+    narrationMode = p.narration === 'cozy' ? 'cozy' : 'dev';
+    applyPaperTheme(p.paperTheme);
     portrait.setOutfit(p.outfit);
     render();
   }

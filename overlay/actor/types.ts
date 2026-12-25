@@ -14,7 +14,8 @@ export type ActorEvent =
   | { kind: 'perch'; gentle: boolean }
   | { kind: 'cling' }
   | { kind: 'muka-nudge' }
-  | { kind: 'muka-munched' };
+  | { kind: 'muka-munched' }
+  | { kind: 'muka-toy-bat' };
 
 export type SurfaceKind = 'floor' | 'wall-left' | 'wall-right' | 'ceiling' | 'ledge';
 
@@ -73,6 +74,7 @@ export type MukaHints = {
   cardId: string | null;
   shake: boolean;
   leafAt: Vec | null;
+  toyAt?: Vec | null;
 };
 
 export type MascotState =
@@ -88,6 +90,13 @@ export type MascotState =
   | 'celebrating'
   | 'sleeping';
 
+export type MicroNote = {
+  id: string;
+  text: string;
+  done: boolean;
+  ts: number;
+};
+
 export type CommandItem = {
   id: string;
   ts: number;
@@ -98,6 +107,9 @@ export type CommandItem = {
   exitCode?: number;
   output?: string;
   error?: string;
+  errorLocation?: { file: string; line: number } | null;
+  errorLoc?: { file: string; line: number } | null;
+  errorDigest?: string | null;
   finishedAt?: number;
   durationMs?: number;
 };
@@ -138,6 +150,9 @@ export type PetSnapshot = {
     exitCode?: number;
   }>;
   commands?: CommandItem[];
+  notes?: MicroNote[];
+  longRunningMs?: number;
+  gitDirtyCount?: number;
   turnDots?: Array<{ error?: boolean }>;
   turnStartedAt?: number;
   babies?: Record<

@@ -4,7 +4,7 @@ import type { ActorEvent, BrainCtx, MukaMode, PoseId, Vec } from './types.ts';
 export type MukaIntent = {
   mode: MukaMode;
   target: Vec | null;
-  reason: 'spin' | 'chase' | 'munch' | 'nudge' | 'nap-card' | 'inspect' | 'default';
+  reason: 'spin' | 'toy' | 'chase' | 'munch' | 'nudge' | 'nap-card' | 'inspect' | 'default';
 };
 
 export interface MukaDirectorHandle {
@@ -35,6 +35,7 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
 
   let chaseUntil = -Infinity;
   let chaseTarget: Vec | null = null;
+  let lastToyBatAt = -Infinity;
 
   let lastLeafKey: string | null = null;
   let munchReachedAt: number | null = null;
@@ -123,6 +124,21 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
           spinCenter = { x: mukaHead.x, y: mukaHead.y };
         }
         return { mode: 'spin', target: { ...spinCenter }, reason: 'spin' };
+      }
+
+      // 1b. toy chase & bat reflex (preempted immediately when lockedIn)
+      if (hints?.toyAt && !c.snap.lockedIn) {
+        const toy = hints.toyAt;
+        const target = {
+          x: clamp(toy.x, 12, c.bounds.w - 12),
+          y: clamp(toy.y, floorY - 88, floorY - 4),
+        };
+        const dist = Math.hypot(mukaHead.x - toy.x, mukaHead.y - toy.y);
+        if (dist <= 20 && now - lastToyBatAt >= 450) {
+          lastToyBatAt = now;
+          events.push({ kind: 'muka-toy-bat' });
+        }
+        return { mode: 'target', target, reason: 'toy' };
       }
 
       // 2. chase

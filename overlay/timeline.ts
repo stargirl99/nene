@@ -2,6 +2,7 @@ import { cardTitle } from '../server/work-items.mjs';
 import { COPY } from '../ui-shared/copy.mjs';
 import {
   formatFileLabel,
+  type ErrorLocation,
   type FileTarget,
   type OpenFileRequest,
 } from './work-card-helpers.ts';
@@ -24,8 +25,35 @@ export interface TimelineStep {
     preview?: string;
     command?: string;
     output?: string;
+    exitCode?: number;
+    errorLocation?: ErrorLocation | null;
+    errorLoc?: ErrorLocation | null;
+    errorDigest?: string | null;
   } | null;
   error?: string;
+  errorLocation?: ErrorLocation | null;
+  errorLoc?: ErrorLocation | null;
+  errorDigest?: string | null;
+}
+
+function copyText(text: string): void {
+  if (!text) return;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {});
+    return;
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  } catch {
+    // ignore clipboard fallback failure
+  }
 }
 
 export interface TimelineOptions {
@@ -171,6 +199,67 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
         });
         openRow.appendChild(openBtn);
         row.appendChild(openRow);
+      }
+
+      const isErrStep =
+        Boolean(step.error) ||
+        step.state === 'error' ||
+        (step.work?.kind === 'command' && typeof step.work.exitCode === 'number' && step.work.exitCode !== 0);
+      const errDigest = step.errorDigest ?? step.work?.errorDigest ?? null;
+      const errLoc =
+        step.errorLocation ??
+        step.errorLoc ??
+        step.work?.errorLocation ??
+        step.work?.errorLoc ??
+        null;
+
+      if (isErrStep && !options.streamSafe) {
+        if (errDigest) {
+          const digestEl = document.createElement('div');
+          digestEl.className = 'timeline-digest';
+          digestEl.textContent = errDigest;
+          row.appendChild(digestEl);
+        }
+        const errRow = document.createElement('div');
+        errRow.className = 'timeline-err-row';
+        if (errLoc && errLoc.file && options.onOpenFile) {
+          const jumpBtn = document.createElement('button');
+          jumpBtn.type = 'button';
+          jumpBtn.className = 'timeline-err-btn';
+          jumpBtn.textContent = 'jump to error ↗';
+          jumpBtn.title = `open ${errLoc.file}:${errLoc.line || 1}`;
+          jumpBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            options.onOpenFile?.({ filePath: errLoc.file, line: errLoc.line });
+          });
+          errRow.appendChild(jumpBtn);
+        }
+        const copyPayload = [
+          step.work?.command ? `$ ${step.work.command}` : '',
+          step.error || '',
+          step.work?.output || '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (copyPayload) {
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'timeline-err-btn';
+          copyBtn.textContent = 'copy';
+          copyBtn.title = 'copy error output';
+          copyBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            copyText(copyPayload);
+            copyBtn.textContent = 'copied';
+            window.setTimeout(() => {
+              copyBtn.textContent = 'copy';
+            }, 1400);
+          });
+          errRow.appendChild(copyBtn);
+        }
+        if (errRow.childElementCount > 0) {
+          row.appendChild(errRow);
+        }
       }
 
       if (idx === expandedIndex) {

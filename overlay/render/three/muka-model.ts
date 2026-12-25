@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { MukaMode, Vec } from '../../actor/types.ts';
+import { resolveMukaSkinPalette } from '../types.ts';
 import { createMukaFaceDecal, type MukaFaceExpr } from './face.ts';
 import { addOutline, PALETTE, toon } from './materials.ts';
 import { toWorld } from './scene.ts';
@@ -23,6 +24,7 @@ export interface MukaRig {
   hitSpheres: THREE.Mesh[];
   hasPoints(): boolean;
   getLegScale(): number;
+  setSkin(skinId?: string | null): void;
   update(
     points: Vec[],
     gait: MukaGait,
@@ -110,13 +112,22 @@ export function buildMuka(scale = 1): MukaRig {
   );
   const glossGeo = track(new THREE.CircleGeometry(2.1 * scale, 10));
 
+  // Per-rig uncached toon materials so setSkin() recolors cleanly without mutating shared cache.
+  const headMat = track(toon(PALETTE.mukaHead, {}));
+  const bodyEvenMat = track(toon(PALETTE.mukaBody, {}));
+  const bodyOddMat = track(toon(PALETTE.mukaDark, {}));
+  const stripeMat = track(toon(PALETTE.amber, {}));
+  const legMat = track(toon(PALETTE.mukaLegs, {}));
+  const antBobbleMat = track(toon(PALETTE.amber, {}));
+
   // Head segment (r = 9.2 * scale)
   const headGroup = new THREE.Group();
   headGroup.name = 'muka_head_group';
   const headMesh = addOutline(
-    new THREE.Mesh(track(new THREE.SphereGeometry(9.2 * scale, 16, 14)), toon(PALETTE.mukaHead)),
+    new THREE.Mesh(track(new THREE.SphereGeometry(9.2 * scale, 16, 14)), headMat),
     1.2 * scale
   );
+  headMesh.name = 'muka_head_mesh';
   headMesh.scale.set(1.06, 0.95, 0.96);
   headGroup.add(headMesh);
 
@@ -134,26 +145,24 @@ export function buildMuka(scale = 1): MukaRig {
   headGroup.add(headHit);
   hitSpheres.push(headHit);
 
-  // Zero-alloc 2-joint tapered capsule antennae (base -> tip pivot + amber bobble)
-  const antMat = toon(PALETTE.mukaLegs);
+  // Zero-alloc 2-joint tapered capsule antennae (base -> tip pivot + bobble)
   const antBaseGeo = track(new THREE.CapsuleGeometry(0.95 * scale, 4.4 * scale, 4, 8));
   const antTipGeo = track(new THREE.CapsuleGeometry(0.72 * scale, 3.8 * scale, 4, 8));
   const antBobbleGeo = track(new THREE.SphereGeometry(1.9 * scale, 8, 8));
-  const antBobbleMat = toon(PALETTE.amber);
 
   const buildAntenna = (side: -1 | 1) => {
     const basePivot = new THREE.Group();
     basePivot.position.set(side * 3.4 * scale, 7.2 * scale, 1.8 * scale);
     basePivot.rotation.z = -side * 0.36;
 
-    const baseSeg = addOutline(new THREE.Mesh(antBaseGeo, antMat), 0.45 * scale);
+    const baseSeg = addOutline(new THREE.Mesh(antBaseGeo, legMat), 0.45 * scale);
     baseSeg.position.set(0, 3.0 * scale, 0);
     basePivot.add(baseSeg);
 
     const tipPivot = new THREE.Group();
     tipPivot.position.set(0, 5.6 * scale, 0.6 * scale);
     tipPivot.rotation.z = -side * 0.28;
-    const tipSeg = addOutline(new THREE.Mesh(antTipGeo, antMat), 0.38 * scale);
+    const tipSeg = addOutline(new THREE.Mesh(antTipGeo, legMat), 0.38 * scale);
     tipSeg.position.set(0, 2.5 * scale, 0);
     const bobble = new THREE.Mesh(antBobbleGeo, antBobbleMat);
     bobble.position.set(0, 5.0 * scale, 0.4 * scale);
@@ -231,21 +240,21 @@ export function buildMuka(scale = 1): MukaRig {
 
   root.add(headGroup);
 
-  // 6 oblate pill body segments tapering 8.2 -> 6.0 with amber torus stripes + glossy dorsal dot
+  // 6 oblate pill body segments tapering 8.2 -> 6.0 with torus stripes + glossy dorsal dot
   const segGroups: THREE.Group[] = [];
   for (let i = 0; i < BODY_COUNT; i++) {
     const r = (8.2 - (i * 2.2) / (BODY_COUNT - 1)) * scale;
     const g = new THREE.Group();
-    const color = i % 2 === 0 ? PALETTE.mukaBody : PALETTE.mukaDark;
+    const segMat = i % 2 === 0 ? bodyEvenMat : bodyOddMat;
     const sphere = addOutline(
-      new THREE.Mesh(track(new THREE.SphereGeometry(r, 14, 12)), toon(color)),
+      new THREE.Mesh(track(new THREE.SphereGeometry(r, 14, 12)), segMat),
       1.1 * scale
     );
     sphere.scale.set(1.08, 0.92, 0.96);
 
     const stripe = new THREE.Mesh(
       track(new THREE.TorusGeometry(r * 0.95, 0.95 * scale, 6, 16)),
-      toon(PALETTE.amber)
+      stripeMat
     );
     stripe.rotation.y = Math.PI / 2;
     stripe.scale.set(1, 0.92, 1);
@@ -269,7 +278,6 @@ export function buildMuka(scale = 1): MukaRig {
   // Instanced capsule legs (12 thighs + 12 shins + shaded underside outline passes)
   const thighGeo = track(new THREE.CapsuleGeometry(1.05 * scale, 4.0 * scale, 4, 8));
   const shinGeo = track(new THREE.CapsuleGeometry(0.9 * scale, 3.4 * scale, 4, 8));
-  const legMat = toon(PALETTE.mukaLegs);
   const legOutlineMat = track(
     new THREE.MeshBasicMaterial({ color: new THREE.Color('#2B1D16') })
   );
@@ -300,6 +308,15 @@ export function buildMuka(scale = 1): MukaRig {
     hitSpheres,
     hasPoints: () => validPoints,
     getLegScale: () => legLenScale,
+    setSkin(skinId?: string | null) {
+      const pal = resolveMukaSkinPalette({ mukaSkin: skinId ?? null });
+      headMat.color.set(pal.head);
+      bodyEvenMat.color.set(pal.body);
+      bodyOddMat.color.set(pal.dark);
+      stripeMat.color.set(pal.stripe);
+      legMat.color.set(pal.legs);
+      antBobbleMat.color.set(pal.tip);
+    },
 
     update(points, gait, expr, extras) {
       if (!points || points.length < 7) return;

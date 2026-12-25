@@ -38,3 +38,18 @@ test('trimCardIds enforces max 3 newest cards', () => {
   });
 });
 
+test('formatHeaderMeta handles failed command items with error digest and location metadata', () => {
+  const cmd = formatHeaderMeta({
+    id: 'cmd-err',
+    ts: 2,
+    conv: 'c',
+    kind: 'command',
+    command: 'npm test',
+    exitCode: 1,
+    errorDigest: 'a test assertion failed',
+    errorLocation: { file: '/repo/tests/foo.test.mjs', line: 12 },
+  });
+  assert.equal(cmd.label, '$ npm test');
+  assert.equal(cmd.badge, 'exit 1');
+});
+

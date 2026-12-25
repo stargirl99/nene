@@ -171,3 +171,50 @@ test('default follows mukaModeForState', () => {
   );
   assert.deepEqual(thinking, { mode: 'head', target: null, reason: 'default' });
 });
+
+test('toy chase triggers bat reflex with cooldown and is preempted immediately by lockedIn', () => {
+  const dir = createMukaDirector(() => 0.5);
+  const nene = { pose: 'stand', behavior: 'wander', pos: { x: 500, y: 776 } };
+  const toyAt = { x: 600, y: 760 };
+
+  // Chasing distant toy -> reason: 'toy', no bat event yet
+  const far = dir.step(
+    makeCtx({ muka: { cardRect: null, cardId: null, shake: false, leafAt: null, toyAt } }),
+    nene,
+    { x: 520, y: 760 },
+    1000
+  );
+  assert.equal(far.reason, 'toy');
+  assert.equal(far.mode, 'target');
+  assert.deepEqual(dir.drainEvents(), []);
+
+  // Reaches within 20px -> emits muka-toy-bat once, respects 450ms cooldown
+  dir.step(
+    makeCtx({ muka: { cardRect: null, cardId: null, shake: false, leafAt: null, toyAt } }),
+    nene,
+    { x: 590, y: 760 },
+    1100
+  );
+  assert.deepEqual(dir.drainEvents(), [{ kind: 'muka-toy-bat' }]);
+
+  dir.step(
+    makeCtx({ muka: { cardRect: null, cardId: null, shake: false, leafAt: null, toyAt } }),
+    nene,
+    { x: 590, y: 760 },
+    1300
+  );
+  assert.deepEqual(dir.drainEvents(), []);
+
+  // LockedIn immediately preempts toy chase
+  const locked = dir.step(
+    makeCtx({
+      snap: { ...makeCtx().snap, state: 'coding', lockedIn: true },
+      muka: { cardRect: null, cardId: null, shake: false, leafAt: null, toyAt },
+    }),
+    { pose: 'type', behavior: 'lock-in', pos: { x: 500, y: 776 } },
+    { x: 590, y: 760 },
+    1600
+  );
+  assert.equal(locked.reason, 'default');
+  assert.deepEqual(dir.drainEvents(), []);
+});

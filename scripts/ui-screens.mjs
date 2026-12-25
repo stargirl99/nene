@@ -207,7 +207,7 @@ async function captureOverlayViews() {
     await wait(250);
     await snapWindow(win, 'menu-care');
 
-    // 5. menu-settings & menu-closet (assert no vertical overflow inside <=296px)
+    // 5. menu-care, menu-closet & menu-settings (assert no vertical overflow inside <=296px)
     const menuMetrics = await win.webContents.executeJavaScript(`
       (() => {
         const measure = (tabId) => {
@@ -221,9 +221,10 @@ async function captureOverlayViews() {
             clientHeight: body ? body.clientHeight : 0,
           };
         };
+        const care = measure('care');
         const closet = measure('closet');
         const settings = measure('settings');
-        return { closet, settings };
+        return { care, closet, settings };
       })();
     `);
     for (const [tabName, m] of Object.entries(menuMetrics)) {

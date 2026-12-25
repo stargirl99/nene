@@ -66,7 +66,9 @@ button:focus-visible {
   border-color: var(--sage);
 }
 
-.dock-card[data-approval="true"] {
+.dock-card[data-approval="true"],
+.dock-card[data-long-running="true"],
+.dock-card.is-pulsing {
   border-color: var(--amber);
   animation: dock-approval-pulse 1.2s ease-in-out infinite;
 }
@@ -383,10 +385,48 @@ button:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding-top: 4px;
   margin-top: 4px;
   border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.dock-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dock-pill {
+  padding: 0 5px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-3);
+  font-family: var(--font-pixel);
+  font-size: 9px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 112px;
+}
+
+.dock-long-badge {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+  color: var(--amber);
+}
+
+.dock-dirty-pill {
+  color: var(--ink-2);
+}
+
+.dock-notes-pill {
+  border-color: color-mix(in srgb, var(--sage) 35%, var(--line));
+  color: var(--sage);
 }
 
 .dock-dots {

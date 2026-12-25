@@ -6,7 +6,7 @@ import {
 import { truncateBabyLabel, type BabyActor } from '../actor/babies.ts';
 import { ACTOR_BOX, type ActorFrame, type PetSnapshot, type Vec } from '../actor/types.ts';
 import { headLook } from './look.ts';
-import type { Renderer, RendererOutfit } from './types.ts';
+import { resolveMukaSkinPalette, type Renderer, type RendererOutfit } from './types.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -80,6 +80,8 @@ export class SvgRenderer implements Renderer {
   private ovOutfitCatEars!: SVGGElement;
   private ovOutfitBeanie!: SVGGElement;
   private ovOutfitStarPin!: SVGGElement;
+  private ovDeskGroup!: SVGGElement;
+  private ovDeskProps: Record<string, SVGGElement> = {};
   private ovProps: Record<string, SVGGElement> = {};
 
   private outfit: RendererOutfit | null = null;
@@ -136,6 +138,32 @@ export class SvgRenderer implements Renderer {
           </linearGradient>
         </defs>
         <ellipse id="ov-shadow" cx="75" cy="156" rx="28" ry="5" fill="#090A10" opacity="0.45"/>
+        <g id="ov-desk-props">
+          <g id="ov-desk-cushion" visibility="hidden" transform="translate(8, 138)">
+            <ellipse cx="16" cy="16" rx="16" ry="7" fill="#C97A5C" stroke="#141620" stroke-width="2"/>
+            <path d="M2 15 Q16 21 30 15" fill="none" stroke="#D9A45B" stroke-width="1.6" stroke-linecap="round"/>
+            <circle cx="16" cy="14" r="2" fill="#EAE0D0" stroke="#141620" stroke-width="1"/>
+          </g>
+          <g id="ov-desk-lamp" visibility="hidden" transform="translate(6, 114)">
+            <ellipse cx="14" cy="40" rx="10" ry="3.5" fill="#232632" stroke="#141620" stroke-width="1.8"/>
+            <path d="M12 39 L10 18 L18 14" fill="none" stroke="#C89E60" stroke-width="2.6" stroke-linecap="round"/>
+            <path d="M12 10 L26 10 L30 22 L8 22 Z" fill="#D9A45B" stroke="#141620" stroke-width="1.8" stroke-linejoin="round"/>
+            <circle cx="19" cy="23" r="3.2" fill="#FFE8B6"/>
+          </g>
+          <g id="ov-desk-fern" visibility="hidden" transform="translate(8, 118)">
+            <path d="M10 24 L24 24 L22 37 L12 37 Z" fill="#C97A5C" stroke="#141620" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M17 24 C10 18, 6 12, 8 6 C14 10, 16 16, 17 24 Z" fill="#7EA88C" stroke="#141620" stroke-width="1.5"/>
+            <path d="M17 24 C24 18, 28 12, 26 6 C20 10, 18 16, 17 24 Z" fill="#7EA88C" stroke="#141620" stroke-width="1.5"/>
+            <path d="M17 24 C16 15, 17 8, 17 3 C20 9, 20 16, 17 24 Z" fill="#6B9A7B" stroke="#141620" stroke-width="1.4"/>
+          </g>
+          <g id="ov-desk-kettle" visibility="hidden" transform="translate(6, 122)">
+            <path d="M12 14 L24 14 L27 33 L9 33 Z" fill="#89A3C7" stroke="#141620" stroke-width="1.9" stroke-linejoin="round"/>
+            <rect x="11" y="11" width="14" height="3.5" rx="1.5" fill="#232632" stroke="#141620" stroke-width="1.4"/>
+            <circle cx="18" cy="9" r="2.2" fill="#D9A45B" stroke="#141620" stroke-width="1.2"/>
+            <path d="M25 18 C32 18, 32 28, 26 28" fill="none" stroke="#232632" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M10 27 C5 25, 4 19, 2 16" fill="none" stroke="#89A3C7" stroke-width="2.4" stroke-linecap="round"/>
+          </g>
+        </g>
         <g id="ov-flip">
           <g id="ov-body-root">
             <g id="ov-leg-l">
@@ -443,8 +471,8 @@ export class SvgRenderer implements Renderer {
     this.mukaSvg.innerHTML = `
       <defs>
         <linearGradient id="ov-muka-seg" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#966248"/>
-          <stop offset="100%" stop-color="#583626"/>
+          <stop id="ov-muka-top" offset="0%" stop-color="#966248"/>
+          <stop id="ov-muka-bot" offset="100%" stop-color="#583626"/>
         </linearGradient>
       </defs>
       <g id="muka-hit-group" class="muka-hit interactive">
@@ -535,6 +563,10 @@ export class SvgRenderer implements Renderer {
     this.ovOutfitCatEars = this.neneSvg.querySelector('#ov-outfit-cat-ears') as SVGGElement;
     this.ovOutfitBeanie = this.neneSvg.querySelector('#ov-outfit-beanie') as SVGGElement;
     this.ovOutfitStarPin = this.neneSvg.querySelector('#ov-outfit-star-pin') as SVGGElement;
+    this.ovDeskGroup = this.neneSvg.querySelector('#ov-desk-props') as SVGGElement;
+    for (const dk of ['desk-cushion', 'desk-lamp', 'desk-fern', 'desk-kettle']) {
+      this.ovDeskProps[dk] = this.neneSvg.querySelector(`#ov-${dk}`) as SVGGElement;
+    }
 
     for (const k of [
       'walk', 'stretch', 'lean', 'hang', 'fall', 'peek', 'knock', 'sip', 'think', 'read',
@@ -665,6 +697,20 @@ export class SvgRenderer implements Renderer {
       const hasBowtie = o?.muka === 'muka-bowtie' || o?.muka === 'bowtie';
       this.mukaBowtie.setAttribute('visibility', hasBowtie ? 'visible' : 'hidden');
     }
+
+    for (const [dk, el] of Object.entries(this.ovDeskProps)) {
+      el?.setAttribute('visibility', o?.desk === dk ? 'visible' : 'hidden');
+    }
+
+    const mPal = resolveMukaSkinPalette(o);
+    this.mukaSvg?.querySelector('#ov-muka-top')?.setAttribute('stop-color', mPal.gradTop);
+    this.mukaSvg?.querySelector('#ov-muka-bot')?.setAttribute('stop-color', mPal.gradBot);
+    for (const st of this.mukaStripes) st.setAttribute('stroke', mPal.stripe);
+    for (const lg of this.mukaLegs) lg.setAttribute('stroke', mPal.legs);
+    this.mukaAL?.setAttribute('stroke', mPal.legs);
+    this.mukaAR?.setAttribute('stroke', mPal.legs);
+    this.mukaTL?.setAttribute('fill', mPal.tip);
+    this.mukaTR?.setAttribute('fill', mPal.tip);
   }
 
   public resize(w: number, h: number): void {
@@ -947,6 +993,9 @@ export class SvgRenderer implements Renderer {
         ? `translate3d(${nx}px, ${ny}px, 0) rotate(${frame.rotation}deg)${knockScale}`
         : `translate3d(${nx}px, ${ny}px, 0)${knockScale}`;
 
+    if (this.ovDeskGroup) {
+      this.ovDeskGroup.setAttribute('visibility', grounded ? 'visible' : 'hidden');
+    }
     this.drawMuka(frame, snap, t, safeDt);
     this.drawBabies(t);
   }

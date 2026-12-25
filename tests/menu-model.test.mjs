@@ -1,18 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildMenuModel, nextFocusIndex } from '../overlay/menu-model.ts';
+import {
+  buildMenuModel,
+  closetCategoryForSlot,
+  nextFocusIndex,
+  paperThemeForItem,
+} from '../overlay/menu-model.ts';
 
 function sampleState(overrides = {}) {
   return {
     level: 5,
-    outfit: { head: 'beanie', neck: 'scarf', muka: null },
+    outfit: { head: 'beanie', neck: 'scarf', muka: null, hoodie: null, desk: null, mukaSkin: null },
+    paperTheme: 'default',
     renderer: 'svg',
     webglUnavailable: false,
     voice: true,
     foley: true,
+    ambient: 'off',
     roam: true,
     bubble: true,
+    seasonal: true,
+    narration: 'dev',
     nudges: true,
     focus: false,
     dock: true,
@@ -20,21 +29,24 @@ function sampleState(overrides = {}) {
     streamBg: 'transparent',
     autostart: true,
     sprintActive: false,
+    sprintPreset: 25,
+    sprintPhase: 'focus',
+    sprintBreakOffer: false,
     ...overrides,
   };
 }
 
-test('buildMenuModel produces care, closet, and settings tabs with lowercase labels and row limits', () => {
+test('buildMenuModel produces care, closet, and settings tabs with lowercase labels and controls', () => {
   const model = buildMenuModel(sampleState());
   assert.deepEqual(Object.keys(model), ['care', 'closet', 'settings']);
 
-  assert.ok(model.care.length <= 9, `care has ${model.care.length} items`);
-  assert.ok(model.closet.length <= 9, `closet has ${model.closet.length} items`);
+  assert.equal(model.care.length, 11);
+  assert.ok(model.closet.length >= 9);
 
   const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss']);
   const settingsControls = model.settings.filter((i) => !footerIds.has(i.id));
   const settingsFooter = model.settings.filter((i) => footerIds.has(i.id));
-  assert.equal(settingsControls.length, 10);
+  assert.equal(settingsControls.length, 13);
   assert.deepEqual(
     settingsFooter.map((i) => i.id),
     ['calibrate', 'drop-floor', 'dismiss']
@@ -43,6 +55,25 @@ test('buildMenuModel produces care, closet, and settings tabs with lowercase lab
   const voiceIdx = settingsControls.findIndex((i) => i.id === 'voice');
   const foleyItem = settingsControls[voiceIdx + 1];
   assert.deepEqual(foleyItem, { kind: 'toggle', id: 'foley', label: 'foley', on: true });
+
+  const ambientItem = settingsControls.find((i) => i.id === 'ambient');
+  assert.equal(ambientItem?.kind, 'segmented');
+  assert.equal(ambientItem?.value, 'off');
+  assert.deepEqual(
+    ambientItem?.options.map((o) => o.value),
+    ['off', 'rain', 'brown', 'room']
+  );
+
+  const narrationItem = settingsControls.find((i) => i.id === 'narration');
+  assert.equal(narrationItem?.kind, 'segmented');
+  assert.equal(narrationItem?.value, 'dev');
+  assert.deepEqual(
+    narrationItem?.options.map((o) => o.value),
+    ['dev', 'cozy']
+  );
+
+  const seasonalItem = settingsControls.find((i) => i.id === 'seasonal');
+  assert.deepEqual(seasonalItem, { kind: 'toggle', id: 'seasonal', label: 'seasonal fx', on: true });
 
   for (const items of Object.values(model)) {
     for (const item of items) {
@@ -89,15 +120,53 @@ test('buildMenuModel reflects wardrobe locks, equipped state, stream control, an
   assert.equal(foleyOff?.on, false);
 });
 
-test('menu care tab shows focus sprint when inactive and end sprint when active', () => {
-  const idle = buildMenuModel(sampleState({ sprintActive: false }));
-  assert.equal(idle.care.length, 9);
-  const startItem = idle.care.find((i) => i.id === 'sprint');
-  assert.deepEqual(startItem, { kind: 'action', id: 'sprint', label: 'focus sprint' });
+test('menu care tab includes toss toy, 15/25/50m sprint preset, break offer, and phase labels', () => {
+  const idle = buildMenuModel(sampleState({ sprintActive: false, sprintPreset: 50 }));
+  assert.equal(idle.care.length, 11);
+  assert.deepEqual(
+    idle.care.find((i) => i.id === 'toss-toy'),
+    { kind: 'action', id: 'toss-toy', label: 'toss toy' }
+  );
+  assert.deepEqual(
+    idle.care.find((i) => i.id === 'sprint'),
+    { kind: 'action', id: 'sprint', label: 'focus sprint' }
+  );
+  const preset = idle.care.find((i) => i.id === 'sprint-preset');
+  assert.equal(preset?.kind, 'segmented');
+  assert.equal(preset?.value, '50');
+  assert.deepEqual(
+    preset?.options.map((o) => o.label),
+    ['15m', '25m', '50m']
+  );
 
-  const active = buildMenuModel(sampleState({ sprintActive: true }));
-  const endItem = active.care.find((i) => i.id === 'sprint');
-  assert.deepEqual(endItem, { kind: 'action', id: 'sprint', label: 'end sprint' });
+  const breakOffer = buildMenuModel(sampleState({ sprintActive: false, sprintBreakOffer: true }));
+  assert.deepEqual(
+    breakOffer.care.find((i) => i.id === 'sprint'),
+    { kind: 'action', id: 'sprint', label: '5m break' }
+  );
+
+  const activeFocus = buildMenuModel(sampleState({ sprintActive: true, sprintPhase: 'focus' }));
+  assert.deepEqual(
+    activeFocus.care.find((i) => i.id === 'sprint'),
+    { kind: 'action', id: 'sprint', label: 'end sprint' }
+  );
+
+  const activeBreak = buildMenuModel(sampleState({ sprintActive: true, sprintPhase: 'break' }));
+  assert.deepEqual(
+    activeBreak.care.find((i) => i.id === 'sprint'),
+    { kind: 'action', id: 'sprint', label: 'end break' }
+  );
+});
+
+test('closet category and paper theme mapping handle new wardrobe slots cleanly', () => {
+  assert.equal(closetCategoryForSlot('head'), 'nene');
+  assert.equal(closetCategoryForSlot('hoodie'), 'nene');
+  assert.equal(closetCategoryForSlot('desk'), 'desk');
+  assert.equal(closetCategoryForSlot('muka'), 'muka');
+  assert.equal(closetCategoryForSlot('mukaSkin'), 'muka');
+  assert.equal(closetCategoryForSlot('theme'), 'paper');
+  assert.equal(paperThemeForItem('theme-matcha'), 'matcha');
+  assert.equal(paperThemeForItem('theme-sakura', 'sakura'), 'sakura');
 });
 
 test('stars balance controls snack affordability and early closet purchases', () => {
