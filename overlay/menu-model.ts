@@ -68,6 +68,7 @@ type CatalogItem = {
   level?: number;
   price: number;
   shopOnly?: boolean;
+  paperTheme?: string;
   paper?: string;
 };
 
@@ -166,7 +167,7 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
     const locked = !unlockedByLevelOrBuy && !canBuy;
     const equipped =
       item.slot === 'theme'
-        ? paperTheme === paperThemeForItem(item.id, item.paper)
+        ? paperTheme === paperThemeForItem(item.id, item.paperTheme ?? item.paper)
         : outfit[item.slot as 'head' | 'neck' | 'muka' | 'hoodie' | 'desk' | 'mukaSkin'] === item.id;
     const activeLabel =
       item.slot === 'theme' ? 'active' : item.slot === 'desk' ? 'placed' : 'wearing';

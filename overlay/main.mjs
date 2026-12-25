@@ -13,6 +13,8 @@ import {
 import { readAutoExecutionMode } from '../server/approval.mjs';
 import {
   defaultLocalDate,
+  isDiaryGitCommitCommand,
+  isDiaryTestCommand,
   listDiaryDates,
   loadDiaryDay,
   loadTodayDiary,
@@ -137,6 +139,7 @@ let lastSentJson = '';
 let lastToastAt = 0;
 let lastLoopToastAt = 0;
 let lastLongRunningMs = 0;
+let lastAgentGitCommitAt = 0;
 let activeRootCmd = null;
 let toastIcon = null;
 let uiaApproval = false;
@@ -380,6 +383,18 @@ function syncGitWatcher(ws) {
   stopGitWatch = watchGit(nextWs, (gitEv) => {
     broadcast('muka:git-event', gitEv);
     emitMomentum(momentum.onGit(gitEv));
+    if (gitEv?.kind === 'commit' || gitEv?.kind === 'initial') {
+      const now = Date.now();
+      const agentCommitInFlight = isDiaryGitCommitCommand(activeRootCmd?.command);
+      if (!agentCommitInFlight && now - lastAgentGitCommitAt > 10_000) {
+        recordDiaryEvent(dataDir, {
+          v: 1,
+          ts: typeof gitEv.ts === 'number' ? gitEv.ts : now,
+          kind: 'git',
+          gitKind: gitEv.kind,
+        });
+      }
+    }
     gitDirtyPoller?.check(false);
   });
   gitDirtyPoller.check(true);
@@ -617,6 +632,15 @@ function pollCommandOutput(cmdInfo) {
       if (summary) {
         broadcast('muka:test-summary', summary);
         emitMomentum(momentum.onTestSummary(summary));
+        if (!isDiaryTestCommand(cmdInfo.item?.command)) {
+          recordDiaryEvent(dataDir, {
+            v: 1,
+            ts: Date.now(),
+            kind: 'test_summary',
+            passed: summary.passed,
+            failed: summary.failed,
+          });
+        }
       }
       pushState(true);
       return;
@@ -768,6 +792,9 @@ function handleEvent(ev) {
       if (item.kind === 'command') {
         const startedAt = ev.ts || Date.now();
         const ws = ev.ws || currentState.workspacePath || '';
+        if (isDiaryGitCommitCommand(item.command)) {
+          lastAgentGitCommitAt = Date.now();
+        }
         activeRootCmd = { startedAt, command: item.command || '', conv: convKey };
         const queue = pendingCommands.get(convKey) || [];
         queue.push({
@@ -809,6 +836,9 @@ function handleEvent(ev) {
       const errText = typeof ev.error === 'string' ? ev.error.trim() : '';
       const startedAt = pending?.startedAt || activeRootCmd?.startedAt || 0;
       const cmdLabel = pending?.item?.command || activeRootCmd?.command || '';
+      if (isDiaryGitCommitCommand(cmdLabel)) {
+        lastAgentGitCommitAt = Date.now();
+      }
       activeRootCmd = null;
       lastLongRunningMs = 0;
       if (startedAt > 0) {
@@ -1772,6 +1802,7 @@ function emitCareAndPush(care) {
   pendingLocalCare.push({ ts, action: care?.action || '', addedAt: ts });
   if (pendingLocalCare.length > 32) pendingLocalCare.shift();
   appendEvent(dataDir, ev);
+  recordDiaryEvent(dataDir, ev);
   currentState = reduce(currentState, ev);
   scheduleSnapshotSync();
   const snap = buildLiveSnapshot();

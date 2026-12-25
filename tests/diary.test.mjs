@@ -7,6 +7,8 @@ import path from 'node:path';
 import {
   createEmptyDiaryDay,
   foldDiary,
+  isDiaryGitCommitCommand,
+  isDiaryTestCommand,
   renderDiary,
   renderStandupRecap,
   topFiles,
@@ -354,5 +356,30 @@ test('listDiaryRange returns 7 chronological days with zero-fill and streak calc
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('foldDiary accepts direct git commit, test_summary, and sprint reward events', () => {
+  const localDate = () => '2026-12-25';
+  let day = createEmptyDiaryDay('2026-12-25');
+  const t0 = new Date(2026, 11, 25, 11, 0, 0).getTime();
+
+  day = foldDiary(day, { v: 1, ts: t0, kind: 'git', gitKind: 'commit' }, localDate);
+  day = foldDiary(day, { v: 1, ts: t0 + 1000, kind: 'git', gitKind: 'initial' }, localDate);
+  day = foldDiary(day, { v: 1, ts: t0 + 2000, kind: 'test_summary', passed: 12, failed: 0 }, localDate);
+  day = foldDiary(day, { v: 1, ts: t0 + 3000, kind: 'test_summary', passed: 10, failed: 2 }, localDate);
+  day = foldDiary(
+    day,
+    { v: 1, ts: t0 + 4000, kind: 'care', care: { action: 'reward', kind: 'sprint' } },
+    localDate
+  );
+
+  assert.equal(day.commits, 2);
+  assert.equal(day.testsPassed, 1);
+  assert.equal(day.testsFailed, 1);
+  assert.equal(day.sprints, 1);
+  assert.equal(isDiaryTestCommand('npm test'), true);
+  assert.equal(isDiaryTestCommand('node scripts/custom-runner.mjs'), false);
+  assert.equal(isDiaryGitCommitCommand('git commit -m "ok"'), true);
+  assert.equal(isDiaryGitCommitCommand('git status'), false);
 });
 

@@ -43,6 +43,14 @@ export function createEmptyDiaryDay(date = defaultLocalDate()) {
   };
 }
 
+export function isDiaryTestCommand(cmd) {
+  return typeof cmd === 'string' && TEST_CMD_RE.test(cmd);
+}
+
+export function isDiaryGitCommitCommand(cmd) {
+  return typeof cmd === 'string' && GIT_COMMIT_RE.test(cmd);
+}
+
 function classifyDiaryCommand(args, fallbackCmd = '') {
   const raw =
     (args && typeof args === 'object' ? args.CommandLine || args.command || '' : '') || fallbackCmd || '';
@@ -109,9 +117,17 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
 
   if (ev.kind === 'git') {
     const gKind = String(ev.gitKind || ev.action || ev.event || '').toLowerCase();
-    if (gKind === 'commit') {
+    if (gKind === 'commit' || gKind === 'initial') {
       base.commits += 1;
     }
+    return base;
+  }
+
+  if (ev.kind === 'test_summary') {
+    const failed = Number(ev.failed || 0);
+    const passed = Number(ev.passed || 0);
+    if (failed > 0) base.testsFailed += 1;
+    else if (passed > 0) base.testsPassed += 1;
     return base;
   }
 

@@ -193,6 +193,54 @@ test('stars balance controls snack affordability and early closet purchases', ()
   assert.equal(sageOwned?.hint, 'hoodie');
 });
 
+test('buildMenuModel renders all 12 shopOnly items and enforces shopOnly + star balance + active theme', () => {
+  const highLvBroke = buildMenuModel(sampleState({ level: 20, stars: 0, ownedItems: [] }));
+  const shopIds = [
+    'desk-cushion',
+    'desk-lamp',
+    'desk-fern',
+    'desk-kettle',
+    'muka-jade',
+    'muka-indigo',
+    'muka-sakura',
+    'muka-amber',
+    'theme-ivory',
+    'theme-matcha',
+    'theme-midnight',
+    'theme-sakura',
+  ];
+  assert.equal(highLvBroke.closet.length, 21);
+  for (const id of shopIds) {
+    const sw = highLvBroke.closet.find((i) => i.id === id);
+    assert.ok(sw, `missing shop item ${id}`);
+    assert.equal(sw.locked, true, `${id} must stay locked even at level 20 when unowned and stars=0`);
+    assert.equal(sw.buyable, false);
+    assert.ok(sw.icon.length > 0, `${id} must have a wardrobe SVG icon`);
+  }
+
+  const rich = buildMenuModel(sampleState({ level: 1, stars: 400, ownedItems: [] }));
+  for (const id of shopIds) {
+    const sw = rich.closet.find((i) => i.id === id);
+    assert.equal(sw?.locked, false);
+    assert.equal(sw?.buyable, true);
+  }
+
+  const equipped = buildMenuModel(
+    sampleState({
+      level: 1,
+      stars: 0,
+      ownedItems: ['desk-lamp', 'muka-jade', 'theme-matcha'],
+      outfit: { head: null, neck: null, muka: null, hoodie: null, desk: 'desk-lamp', mukaSkin: 'muka-jade' },
+      paperTheme: 'matcha',
+    })
+  );
+  assert.equal(equipped.closet.find((i) => i.id === 'desk-lamp')?.equipped, true);
+  assert.equal(equipped.closet.find((i) => i.id === 'muka-jade')?.equipped, true);
+  assert.equal(equipped.closet.find((i) => i.id === 'theme-matcha')?.equipped, true);
+  assert.equal(equipped.closet.find((i) => i.id === 'theme-matcha')?.hint, 'active');
+  assert.equal(equipped.closet.find((i) => i.id === 'theme-sakura')?.locked, true);
+});
+
 test('nextFocusIndex skips locked swatches and wraps Home/End cleanly', () => {
   const items = [
     { kind: 'swatch', id: 'a', label: 'a', icon: '', equipped: false, locked: false, hint: '' },
