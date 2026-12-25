@@ -285,10 +285,10 @@ export function buildNene(): NeneRig {
     new THREE.Vector2(19.5, 24),
     new THREE.Vector2(13, 28),
   ];
-  // Per-rig cloned hoodie/sleeve materials so colorway and coat switches never mutate shared toon cache.
-  const hoodieMat = track(toon(PALETTE.hoodie).clone());
-  const hoodieDarkMat = track(toon(PALETTE.hoodieDark).clone());
-  const sleeveMat = track(toon(PALETTE.hoodie).clone());
+  // Uncached per-rig toon materials preserve Fresnel rim shader without mutating shared cache.
+  const hoodieMat = track(toon(PALETTE.hoodie, {}));
+  const hoodieDarkMat = track(toon(PALETTE.hoodieDark, {}));
+  const sleeveMat = track(toon(PALETTE.hoodie, {}));
 
   const hoodieGroup = new THREE.Group();
   hoodieGroup.name = 'nene_hoodie';

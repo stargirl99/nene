@@ -67,7 +67,7 @@ function attachFresnelRim(mat: THREE.MeshToonMaterial, strength = 0.28): void {
         .replace(
           '#include <opaque_fragment>',
           `vec3 rimN = normalize( normal );
-vec3 rimV = normalize( vViewPosition );
+vec3 rimV = geometryViewDir;
 float rimFresnel = pow( 1.0 - max( dot( rimN, rimV ), 0.0 ), 3.0 );
 vec3 rimCol = mix( uRimFillColor, uRimKeyColor, smoothstep( -0.25, 0.75, rimN.y * 0.7 - rimN.x * 0.5 ) );
 outgoingLight += rimCol * rimFresnel * uRimStrength;

@@ -194,3 +194,33 @@ test('props and muka dispose InstancedMesh and non-cached materials cleanly', ()
   assert.equal(instDisposed, 4, 'Muka thigh/shin and outline InstancedMeshes must be disposed');
   assert.equal(shellMatDisposed, 1, 'Muka eggshell DoubleSide toon material must be disposed');
 });
+
+test('all Nene toon materials retain orthographic-safe Fresnel rim shader (including hoodie and sleeves)', () => {
+  const nene = buildNene();
+  const hoodieBody = nene.root.getObjectByName('hoodie_body');
+  assert.ok(hoodieBody && hoodieBody.material?.isMeshToonMaterial);
+
+  let toonCount = 0;
+  nene.root.traverse((obj) => {
+    if (obj.isMesh && obj.material?.isMeshToonMaterial) {
+      toonCount++;
+      assert.match(
+        obj.material.customProgramCacheKey(),
+        /^muka-toon-fresnel-/,
+        `expected Fresnel rim cache key on ${obj.name || 'toon mesh'}`
+      );
+      const fakeShader = {
+        uniforms: {},
+        fragmentShader: 'uniform float opacity;\n#include <opaque_fragment>',
+      };
+      obj.material.onBeforeCompile(fakeShader, {});
+      assert.ok(
+        fakeShader.fragmentShader.includes('vec3 rimV = geometryViewDir;'),
+        'Fresnel rim shader must use orthographic-safe geometryViewDir'
+      );
+    }
+  });
+  assert.ok(toonCount >= 10, `expected >= 10 toon meshes on Nene, found ${toonCount}`);
+  nene.dispose();
+});
+
