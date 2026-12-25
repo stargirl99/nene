@@ -8,6 +8,7 @@ import { getDiaryEntry } from './diary.mjs';
 import { appendEvent } from './events.mjs';
 import { openFileInEditor } from './open-file.mjs';
 import { ensureOverlay } from '../overlay/launcher.mjs';
+import { loadPrefs } from '../overlay/prefs.mjs';
 import {
   SNACKS,
   deriveSnapshot,
@@ -56,7 +57,10 @@ function readAppHtml() {
 
 function getSnapshot() {
   const { state } = loadSnapshot(DATA_DIR);
-  return hydrateSnapshot(deriveSnapshot(state));
+  const snap = hydrateSnapshot(deriveSnapshot(state));
+  const prefs = loadPrefs(DATA_DIR);
+  if (prefs?.outfit) snap.outfit = prefs.outfit;
+  return snap;
 }
 
 const SNACK_KEYS = Object.keys(SNACKS);

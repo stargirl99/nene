@@ -23,10 +23,9 @@ import { watchEvents } from '../server/event-watcher.mjs';
 import { diaryStreakDays, pickMemoryLine } from '../server/memory.mjs';
 import { isSpawnToolEvent, reduce } from '../server/reducer.mjs';
 import { openFileInEditorAsync } from '../server/open-file.mjs';
-import { deriveSnapshot, loadSnapshot, resolveDataDir } from '../server/state.mjs';
+import { deriveSnapshot, hydrateSnapshot, loadSnapshot, resolveDataDir } from '../server/state.mjs';
 import { parseTestSummary } from '../server/test-summary.mjs';
 import {
-  extractLatestReasoningFromTranscript,
   findSpawnedConversation,
   findToolOutput,
 } from '../server/transcript.mjs';
@@ -181,22 +180,7 @@ function buildLiveSnapshot() {
     uiaApproval,
     autoExecMode,
   });
-  if (snap.transcriptPath) {
-    if (snap.lockedIn && !snap.isPreview) {
-      const freshThought = extractLatestReasoningFromTranscript(snap.transcriptPath, snap.turnStartedAt);
-      if (freshThought) {
-        snap.reasoning = freshThought;
-      }
-    }
-    if (Array.isArray(snap.work) && snap.work.length) {
-      snap.work = snap.work.map((item) => {
-        if (item.kind !== 'command' || typeof item.exitCode === 'number') return item;
-        const found = findToolOutput(snap.transcriptPath, new Date(item.ts).toISOString());
-        return found ? { ...item, exitCode: found.exitCode, output: found.output } : item;
-      });
-    }
-  }
-  return snap;
+  return hydrateSnapshot(snap);
 }
 
 function broadcast(channel, payload) {

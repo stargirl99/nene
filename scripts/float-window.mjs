@@ -4,11 +4,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadPrefs } from '../overlay/prefs.mjs';
 import { getDiaryEntry } from '../server/diary.mjs';
 import { appendEvent } from '../server/events.mjs';
 import { openFileInEditorAsync } from '../server/open-file.mjs';
 import {
   deriveSnapshot,
+  hydrateSnapshot,
   loadSnapshot,
   resolveDataDir,
 } from '../server/state.mjs';
@@ -213,6 +215,13 @@ export function createFloatServer(opts = {}) {
   const win32Fn = opts.applyWin32Window || applyWin32Window;
   const onPing = typeof opts.onPing === 'function' ? opts.onPing : null;
 
+  function getSnapshot() {
+    const snap = hydrateSnapshot(deriveSnapshot(loadSnapshot(dataDir).state));
+    const prefs = loadPrefs(dataDir);
+    if (prefs?.outfit) snap.outfit = prefs.outfit;
+    return snap;
+  }
+
   function emitCare(care) {
     appendEvent(dataDir, {
       v: 1,
@@ -221,7 +230,7 @@ export function createFloatServer(opts = {}) {
       conv: '',
       care,
     });
-    return deriveSnapshot(loadSnapshot(dataDir).state);
+    return getSnapshot();
   }
 
   const server = http.createServer(async (req, res) => {
@@ -249,7 +258,7 @@ export function createFloatServer(opts = {}) {
 
       if (req.method === 'GET' && url.pathname === '/api/state') {
         if (onPing) onPing();
-        sendJson(res, deriveSnapshot(loadSnapshot(dataDir).state));
+        sendJson(res, getSnapshot());
         return;
       }
 

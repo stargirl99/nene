@@ -19,7 +19,7 @@ import {
   tickMeter,
   type SnackId,
 } from '../ui-shared/icons.ts';
-import { MascotStage, type MascotState } from './mascot';
+import { MascotStage, type MascotOutfit, type MascotState } from './mascot';
 
 interface TurnStep {
   ts: number;
@@ -107,6 +107,7 @@ interface PetSnapshot {
     streak: number;
   };
   snacks?: SnackInfo[];
+  outfit?: MascotOutfit | null;
   work?: WorkItem[];
   commands?: CommandItem[];
   recentFiles?: RecentFileEntry[];
@@ -219,6 +220,7 @@ let lastLogSignature = '';
 let lastWorkSignature = '';
 let lastCommandsSignature = '';
 let lastTurnSignature = '';
+let lastOutfitSignature = '';
 let diaryReqSeq = 0;
 const expandedCmdIds = new Set<string>();
 
@@ -307,6 +309,13 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   currentPreview = snap.isPreview ? snap.state : null;
 
   stage.setState(snap.state);
+  if (snap.outfit !== undefined) {
+    const outfitSig = JSON.stringify(snap.outfit ?? null);
+    if (outfitSig !== lastOutfitSignature) {
+      lastOutfitSignature = outfitSig;
+      stage.setOutfit(snap.outfit);
+    }
+  }
 
   if (snap.state === 'error' && prevState !== 'error') {
     el.stageFrame.classList.remove('shake');
