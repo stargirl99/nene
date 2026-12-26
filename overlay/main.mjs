@@ -70,6 +70,7 @@ import { createDockWindow } from './dock-window.mjs';
 import { focusAntigravity, setFocusTracker } from './focus.mjs';
 import { createGitDirtyPoller, watchGit } from './git-watch.mjs';
 import { createMomentum, longRunningMs } from './momentum.mjs';
+import { trackToDipRect, uiaScaleForScan } from './platform/coords.mjs';
 import { DEFAULT_PREFS, loadPrefs, mergePrefs, savePrefs } from './prefs.mjs';
 import {
   createPresenceDebouncer,
@@ -1529,21 +1530,6 @@ function positionDockForCursor(animate = false) {
   dockMoveTimer.unref();
 }
 
-function trackToDipRect(info) {
-  if (!info || !info.found || info.minimized) return null;
-  if (info.width < 260 || info.height < 180) return null;
-  const physRect = { x: info.left, y: info.top, width: info.width, height: info.height };
-  // Pass null so Electron resolves DPI from the display containing physRect across mixed-DPI monitors.
-  const dipRect =
-    typeof screen.screenToDipRect === 'function' ? screen.screenToDipRect(null, physRect) : physRect;
-  return {
-    x: Math.round(dipRect.x),
-    y: Math.round(dipRect.y),
-    width: Math.max(300, Math.round(dipRect.width)),
-    height: Math.max(220, Math.round(dipRect.height)),
-  };
-}
-
 function clearPendingTransfer() {
   if (transferTimer) {
     clearTimeout(transferTimer);
@@ -1559,7 +1545,7 @@ function finishWindowTransfer(overrideInfo = null) {
   const target = overrideInfo || tr?.targetInfo;
   if (!win || win.isDestroyed() || !target || !target.found || target.minimized) return;
 
-  const toRect = trackToDipRect(target) || tr?.toRect;
+  const toRect = trackToDipRect(target, screen, process.platform) || tr?.toRect;
   if (!toRect) return;
 
   // Reset cross-window UIA memory so stale IDE tabs/panels never leak onto Antigravity App.
@@ -1605,7 +1591,7 @@ function finishWindowTransfer(overrideInfo = null) {
 
 function startWindowTransfer(info) {
   if (!win || win.isDestroyed() || !info || !info.found || info.minimized) return false;
-  const toRect = trackToDipRect(info);
+  const toRect = trackToDipRect(info, screen, process.platform);
   if (!toRect) return false;
 
   if (pendingTransfer) {
@@ -1661,7 +1647,7 @@ function startWindowTransfer(info) {
 
 function syncStageBounds(info) {
   if (!win || win.isDestroyed() || !info || !info.found || info.minimized) return;
-  const targetBounds = trackToDipRect(info);
+  const targetBounds = trackToDipRect(info, screen, process.platform);
   if (!targetBounds) return;
 
   if (info.hwnd) activeStageHwnd = info.hwnd;
@@ -2032,23 +2018,7 @@ function handleUiaScan(scan) {
   if (!scan?.win) return;
   if (!lastTrack?.focused || lastTrack?.minimized) return;
   if (scan.hwnd && activeStageHwnd && scan.hwnd !== activeStageHwnd) return;
-  let scale = 1;
-  try {
-    const physRect = {
-      x: Math.round(scan.win.x),
-      y: Math.round(scan.win.y),
-      width: Math.max(1, Math.round(scan.win.width)),
-      height: Math.max(1, Math.round(scan.win.height)),
-    };
-    const dipRect =
-      process.platform === 'win32' && typeof screen.screenToDipRect === 'function'
-        ? screen.screenToDipRect(null, physRect)
-        : physRect;
-    const display = screen.getDisplayMatching(dipRect);
-    scale = display?.scaleFactor || 1;
-  } catch {
-    scale = 1;
-  }
+  const scale = uiaScaleForScan(scan, screen, process.platform);
   const targetKind = scan.kind === 'app' || activeStageKind === 'app' ? 'app' : 'ide';
   const raw = classifyUia(scan.els, scan.win, DEFAULT_UIA_RULES, scale, { targetKind });
   const named = layoutMemory(raw);
