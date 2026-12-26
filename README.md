@@ -1,61 +1,106 @@
 # Nene & Muka (`muka-pet`)
 
-> **Beta (`0.9.0-beta.1`):** This project is in active beta. Expect rough edges, layout quirks across unusual monitor/DPI setups, and occasional bugs. Windows 10/11 is the primary supported platform (UI Automation window tracking uses PowerShell/Win32).
+> **Beta (`0.9.0-beta.1`):** Active beta targeting **Windows 10/11** for both **Antigravity IDE** and **Antigravity App**. Window tracking, UI Automation pane scanning, and focus helpers use PowerShell/Win32; the core MCP server, event reducer, and test suite run cross-platform on Node.js.
 
-An Antigravity companion plugin and transparent desktop shimeji overlay featuring **Nene**, a late-night coder, and **Muka**, her articulated desk centipede. Both react in real time to Antigravity lifecycle hooks — thinking, reading, editing, running commands, spawning subagents, hitting errors, and waiting for command approvals.
+An offline Antigravity companion plugin and transparent desktop shimeji overlay featuring **Nene**, a late-night coder, and **Muka**, her articulated desk centipede. Driven by Antigravity lifecycle hooks and local transcript/swarm watchers, both react in real time to thinking, reading, editing, running commands, `/swarm` workers, subagents, errors, and command approval prompts.
 
 ---
 
 ## Previews
 
-| Side Pane (Activity) | Side Pane (Session Diary) |
+| Side Pane — Activity, Context & Telemetry | Side Pane — Session Diary & Model Breakdown |
 | :---: | :---: |
-| ![Side pane activity view](docs/previews/pane-coding.png) | ![Side pane ruled notebook diary](docs/previews/pane-diary.png) |
+| ![Side pane activity view with context ribbon, model gauge, API value ledger, and swarm roster](docs/previews/pane-coding.png) | ![Side pane ruled notebook diary with per-model API value breakdown](docs/previews/pane-diary.png) |
 
-| In-Window Overlay & Live Diff Card | Outside Dock Widget |
+| In-Window Overlay, Swarm Copies & Diff Card | 3D Three.js Cel-Shaded Rig & Layered Wardrobe |
 | :---: | :---: |
-| ![In-window overlay with paper speech bubble and live diff card](docs/previews/bubble-coding.png) | ![Outside dock widget](docs/previews/dock-coding.png) |
+| ![In-window 2D overlay with autonomous Baby Muka swarm workers, speech bubble, and syntax-highlighted diff card](docs/previews/bubble-coding.png) | ![3D cel-shaded Three.js Nene wearing layered winter coat, scarf, and beret beside Muka and Baby Mukas](docs/previews/stage-3d.png) |
 
-| Context Menu — Care & Snacks | Context Menu — Settings & Stream |
+| Outside Dock Widget & Swarm Chips | Floating Subagent Inspector Window |
 | :---: | :---: |
-| ![Context menu care tab](docs/previews/menu-care.png) | ![Context menu settings tab](docs/previews/menu-settings.png) |
+| ![Outside dock widget with synced outfit, desk prop, context gauge, cost footer, and clickable swarm chips](docs/previews/dock-coding.png) | ![Floating Subagent Inspector window showing worker model, context left, cost, and chronological activity steps](docs/previews/agent-inspector.png) |
+
+| Right-Click Menu — Care, Sprint & Respawn | Right-Click Menu — Closet & Outfit Presets | Right-Click Menu — Settings & Audio |
+| :---: | :---: | :---: |
+| ![Right-click menu care tab with telemetry strip, vitals, Pomodoro sprint presets, snacks, and copy respawn strip](docs/previews/menu-care.png) | ![Right-click menu closet tab with category tabs, 3-slot outfit presets, and visual swatch grid](docs/previews/menu-closet.png) | ![Right-click menu settings tab with inline volume slider, switch toggles, and stream controls](docs/previews/menu-settings.png) |
 
 ---
 
-## What It Does
+## Architecture & Surfaces
 
-Three synchronized surfaces driven by one local append-only event bus (`events.jsonl`):
+All surfaces read one local append-only event log (`events.jsonl`), share preferences through `overlay-prefs.json` (watched live via `server/event-watcher.mjs`), and resolve outfits and themes through `ui-shared/appearance.mjs`:
 
-- **In-window overlay (`overlay/`):** Follows the Antigravity window, climbs edges and interior panels via Windows UI Automation (with manual layout calibration fallback), locks in near the active editor or terminal, and displays live syntax-highlighted diff/command cards beside an ivory paper speech bubble.
-- **Outside dock (`overlay/dock-window.mjs`):** Slides into the bottom-right corner of whichever monitor your cursor is on when Antigravity is unfocused or minimized. Click to refocus Antigravity.
-- **Side-pane MCP App (`ui/`):** Opens inside Antigravity's side pane or sidebar (`open_pet`) with pixel tick vitals (`mood`, `energy`, `exp`), hand-drawn snack shelf, pose previews, and four notebook tabs: **activity**, **changes**, **this turn**, and **diary**.
-
-### Core Features
-
-- **2D SVG & 3D Toon renderers:** Switch live between the crisp 2D vector puppet and a cel-shaded Three.js 3D rig (falls back automatically to 2D if WebGL is unavailable).
-- **Subagent Baby Mukas:** Spawning subagents hatches mini Mukas (up to 6 on-screen plus a `+N` counter) carrying the agent's role pill; they scurry off-screen, show up as state-dot icons in the dock, and return with a scroll when finished.
-- **Approval alarm:** When Antigravity waits for command approval, Nene runs to bottom center at 1.15x scale and knocks on the glass with a WebAudio double knock while the dock pulses amber and sends a desktop notification if unfocused.
-- **Animalese voice:** Local WebAudio chirps on new bubbles and reactions (default volume `0.25`, capped at 80 chars). Toggleable in settings.
-- **Git reflog awareness:** Watches `.git/logs/HEAD` (including git worktrees) and remote reflogs for short reactions to commits, amends, checkouts, merges, resets, and pushes.
-- **Test scoreboard:** Parses test summaries from `node:test`, `jest`, `vitest`, `pytest`, `cargo test`, and `go test`. Muka holds up a `✓ P  ✗ F` scoreboard for 6s; Nene gets flustered on failures.
-- **Night owl & break nudges:** Between `01:00` and `04:59` local time Nene wears a shoulder blanket. After 90 continuous minutes of activity she offers a break nudge (`ok, stretching` or `later` to snooze 30m).
-- **Wardrobe unlocks:** Leveling up unlocks 6 cosmetics in both 2D and 3D renderers (`scarf` lv 2, `cat ears` lv 3, `beanie` lv 5, `muka bowtie` lv 7, `star pin` lv 10, `winter coat` lv 12).
-- **Turn timeline:** Double-click Nene to open a step-by-step panel for the current turn; click a step to inspect its card and replay its pose for 3s.
-- **Session diary:** Folds daily workspace activity into local markdown entries (`YYYY-MM-DD.md`) at local midnight.
-- **OBS stream window:** Opens a 480x300 taskbar-free window titled `Nene & Muka Stream` with `clear`, `green` (`#00FF00`), or `dark` (`#11131B`) backgrounds. Stream-safe mode is always enforced (titles only — never code lines, diffs, prompts, or command output).
-- **Zero-step autostart:** Launching Antigravity boots the plugin's MCP server, which starts the overlay automatically (with a `SessionStart` / first-turn hook fallback). Dismissing Nene keeps her closed until Antigravity restarts; closing Antigravity exits the overlay after ~20s.
+- **In-window overlay (`overlay/main.mjs`, `overlay/shimeji.ts`):** Transparent always-on-top Electron stage aligned to the active Antigravity IDE or App window. Climbs edges and interior panels via Windows UI Automation (with manual box calibration fallback), perches near the active editor or terminal, and renders speech bubbles and live syntax-highlighted diff/command cards.
+- **Outside dock (`overlay/dock-window.mjs`, `overlay/dock.ts`):** Slides into the bottom-right corner of whichever monitor the cursor occupies while Antigravity is unfocused or minimized. Displays Nene in her synced outfit with her miniature desk prop, context `%` + daily cost footer, and clickable swarm worker chips.
+- **Side-pane MCP App (`ui/`, `server/index.mjs`):** Opens inside Antigravity's side pane or sidebar (`open_pet`) with the project context ribbon, model context gauge, API value ledger, collapsible swarm roster with inline worker inspection, vitals (`mood`, `energy`, `exp`), snack shelf, pinned micro-notes, pose previews, and five notebook tabs: **activity**, **changes**, **commands**, **this turn**, and **diary**.
+- **Floating Subagent Inspector (`overlay/agent-window.mjs`, `overlay/agent.ts`):** Native-frame `440x520` window opened by clicking any Baby Muka copy on the overlay or dock. Streams redacted tool calls, reasoning summaries, swarm board posts, context left, and token/cost totals for that specific worker (0 background polling when closed).
+- **OBS stream window (`overlay/stream-window.mjs`):** Taskbar-free `480x300` capture window titled `Nene & Muka Stream` with `clear`, `green` (`#00FF00`), or `dark` (`#11131B`) backdrops and enforced stream-safe scrubbing.
+- **System tray & outfit-aware Windows toasts (`overlay/toast-identity.mjs`, `overlay/toasts.mjs`):** Dynamically rasterizes Nene's current outfit and mood into the tray icon and Windows toast thumbnail (`nene-toast-<hash>.png`).
 
 ---
 
-## Requirements
+## Features
 
-- **OS:** Windows 10 or 11 (overlay window tracking, UIA inspection, and Win32 focus helpers target Windows; core server/tests run on any OS with Node).
-- **Node.js:** v22+ (tested on Node 24; native TypeScript type-stripping is used for tests).
-- **Antigravity:** Local plugin support (`%USERPROFILE%\.gemini\config\plugins\`).
+### Antigravity IDE & App Tracking + Window Transfer
+
+- **Dual IDE and App support:** `overlay/window-tracker.ps1`, `overlay/uia-tracker.ps1`, and `overlay/focus-antigravity.ps1` classify `Antigravity IDE` (`ide`) and `Antigravity` (`app`) cleanly while ignoring unrelated helper processes and Nene's own windows. Simultaneous IDE and App conversations in separate workspaces are tracked as independent root sessions in `server/reducer.mjs` instead of colliding or being misclassified as subagents.
+- **Nested UIA scanning with calibration fallback:** `overlay/uia-tracker.ps1` uses `EnumChildWindows` to locate the largest visible `Chrome_RenderWidgetHostHWND` (falling back to the top-level HWND when needed), and `overlay/uia-classify.mjs` adapts pane and approval-button rules for both IDE and App layouts.
+- **Two-phase window transfer:** When both Antigravity App and IDE (or multiple Antigravity windows) are open and focus switches between them, Nene leaps off the facing edge (~180ms depart) and lands on the target window's floor (~380ms arrive) with Muka and active Baby Mukas following in staggered hops—no Dock flicker. Honors `prefers-reduced-motion` cleanly.
+- **Focus helpers:** `Ctrl+Alt+F` focuses the active Antigravity window; `onlyInAntigravity` controls whether Nene stays visible outside Antigravity; `server/open-file.mjs` opens clickable file targets in the matching `app` or `ide` binary.
+
+### Zero-AI Content Awareness
+
+- **Deterministic workspace fingerprinting (`server/project-context.mjs`):** Inspects bounded 4 KiB slices of manifests (`plugin.json`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `pubspec.yaml`, etc.), top-level directory structure, README/synopsis summaries, and `.git/HEAD` (including worktrees) to classify 14 workspace archetypes (`plugin`, `desktop-app`, `web-app`, `mobile-app`, `backend-api`, `cli-tool`, `library-sdk`, `game`, `ml-ai`, `research-data`, `novel-fiction`, `docs-notes`, `infra-devops`, `code`). Cached for 15s and validated by mtime (<0.01ms on warm hits, zero LLM calls).
+- **Active file & intent analysis:** Classifies 11 file roles (`test`, `style`, `shader-3d`, `prose-chapter`, `docs`, `ui-view`, `server-api`, `data-schema`, `script-build`, `config`, `code`), 9 intents (`debugging`, `building`, `optimizing`, `refactoring`, `testing`, `polishing`, `writing`, `investigating`, `documenting`), and target symbol names directly from diff hunks and prompts.
+- **Adaptive desk props & speech:** Feeds the Side Pane project context ribbon, adapts speech/diary tone (e.g., novel chapters vs. shaders vs. tests), and swaps Nene's desk props (`coffee-code`, `notebook-pen`, `research-books`, `terminal`, `clipboard`).
+
+### Autonomous `/swarm` & Subagent Baby Mukas
+
+- **Live disk discovery (`server/swarm-watcher.mjs`):** Discovers both `/swarm` workers (from `.system_generated/swarm/members.json`, `board.jsonl`, and `plan.json`, plus incremental tail reads of each worker's `transcript.jsonl`) and standalone subagents (from `.system_generated/subagents/*.json` and parent transcript reports) across both Antigravity IDE and App brain roots.
+- **Autonomous desk behavior:** Baby Mukas anchor to the window desk floor (`overlay/actor/babies.ts`) and run independent desk micro-behaviors (patrol, pause, inspect, scurry, nod) with live per-worker state and role pills. Dragging, flinging, or climbing Nene never pulls Baby Mukas along; they only step aside if grounded stationary Nene stands directly on top of them.
+- **Auto-leave, inspect, dismiss & respawn:** Completed workers and subagents automatically transition to `returning`, hand off their scroll to Nene, and depart cleanly after a 9s grace window (re-hatching automatically if re-assigned to a new phase). Left-click any Baby Muka (sprite, pill, or Dock chip) to open the **Floating Subagent Inspector Window** (or click a Side Pane roster row for the inline drawer backed by MCP tool `app_get_agent_detail`). Right-click any copy to inspect or dismiss it, and recall dismissed or departed copies anytime from the `respawn` strip in Nene's `care` tab or Dock.
+- **Accurate completion alerts:** Distinguishes intermediate coordinator pauses (`fullyIdle: false` / `TERMINAL_CUSTOM_HOOK`), individual worker completions (`"<label> finished · N still working"`), and waiting-on-team states (`"waiting on N copies"`) from true all-done completion so subagent stops never trigger premature celebration or false `"Nene finished"` toasts.
+
+### Model Context Left & API Equivalent Value
+
+- **Context window tracking (`server/usage-metrics.mjs`):** Reads exact `input_tokens`, `cache_read_tokens`, `output_tokens`, `model`, and compaction `CHECKPOINT` entries incrementally from `transcript.jsonl` (falling back to character-based estimation when token fields are absent). Surfaces the active model, context `%` left bar, and low-context warning across the Side Pane, Dock, right-click menu header, and Subagent Inspector.
+- **Daily, 7-day weekly, and all-time USD ledger:** Computes API-equivalent USD cost using published pricing tables for Gemini 4 (`Neon`, `Carbon`, `Argon`, `Hydrogen`, `Helium` at `1,048,576` context), Gemini 3.8 / 3 / 2.5, Claude (`Opus`, `Sonnet`, `Haiku`), and OpenAI (`GPT-5`, `GPT-4.1`, `GPT-4o`, `o3`, `o4-mini`). Aggregates parent and swarm worker transcripts without double-counting (deduplicated by `(convId, step_index)`) and persists 35-day rolling buckets plus per-model breakdowns in `usage-metrics.json` (viewable in the Side Pane Diary tab).
+
+### 2D SVG & 3D Three.js Renderers + 30-Item Wardrobe
+
+- **Live 2D/3D switching:** Switch at runtime between the crisp 2D SVG puppet (`overlay/render/svg-renderer.ts`) and the cel-shaded Three.js 3D rig (`overlay/render/three-renderer.ts`) with dirty scissor-rect WebGL rendering and automatic 2D fallback if WebGL is unavailable.
+- **30-item catalog across 7 slots + paper themes (`overlay/wardrobe.mjs`):** 14 level/purchasable cosmetics (`scarf`, `hair-ribbon`, `cat-ears`, `hoodie-sage`, `glasses-round`, `beanie`, `hoodie-cream`, `muka-bowtie`, `hoodie-berry`, `hoodie-midnight`, `star-pin`, `beret`, `winter-coat`, `cardigan-knit`) and 16 star-shop items across `desk` props (`desk-cushion`, `desk-lamp`, `desk-fern`, `desk-cat`, `desk-kettle`), `muka` accessories (`muka-beanie`, `muka-crown`), `mukaSkin` palettes (`matcha jade`, `midnight indigo`, `espresso`, `sakura`, `golden amber`), and 4 unlockable paper themes (`ivory`, `matcha`, `midnight`, `sakura`, alongside the default dark/light host theme).
+- **Dedicated `outerwear` layering & presets:** `winter-coat` and `cardigan-knit` occupy a dedicated `outerwear` slot so coats layer cleanly over `hoodie` and alongside `scarf` in both 2D and 3D. Save and recall up to 3 full outfit + paper-theme presets (`look 1`, `look 2`, `look 3`).
+- **Bidirectional cross-surface sync:** Outfit, paper theme, focus mode, and sprint changes sync immediately across the Overlay, Dock, Side Pane, Stream window, Subagent Inspector, System Tray icon, and Windows toast thumbnails.
+
+### Right-Click Notebook Menu, Focus Mode & Pomodoro Sprints
+
+- **356px 3-tab notebook menu (`care · closet · settings`):** Displays a compact telemetry header (context `%`, `$today`, active/respawnable swarm pill), vitals, 2x2 care actions, Pomodoro sprint controls, 3x2 snack cards, a copy `respawn` strip, a unified 4-category closet (`nene · muka · desk · paper`) with palette swatch grids and presets, and grouped settings with an inline volume slider and switch toggles.
+- **Focus mode:** Available from the menu, Dock, or Side Pane. Mutes voice/foley audio, break nudges, desktop notifications, diff cards, and thought bubbles across all surfaces while keeping visual-only command approval alarms active.
+- **Unified Pomodoro sprint controller (`overlay/sprint-controller.mjs`):** Shared 15m / 25m / 50m focus timer with pause/resume, optional 5m auto-break, daily completed sprint count, +40 star sprint rewards, and live countdown sync across Overlay, Dock, and Side Pane.
+- **Toast focus-retention guard:** `overlay/window-tracker.ps1` and `overlay/presence.mjs` distinguish Windows notification shell windows (`shell-toast` / `shell-other`) from real application switches so Nene's own toasts never cause the overlay to drop focus or jump to the Dock.
+
+### Everyday Desk Details
+
+- **Approval alarm:** When Antigravity waits for command approval (suppressed automatically in Agent-Driven auto-execution mode via `server/approval.mjs`), Nene steps to bottom center at 1.15x scale and taps the glass with a WebAudio double knock while the Dock pulses amber.
+- **Local audio (`overlay/voice.ts`, `overlay/foley.ts`, `overlay/ambient.ts`):** WebAudio Animalese chirps, soft foley (footsteps, landing thump, knocks), and optional ambient audio—all volume-adjustable and muteable in settings.
+- **Git reflog watcher:** Watches `.git/logs/HEAD` (including worktrees) and remote reflogs for short reactions to commits, amends, checkouts, merges, resets, and pushes.
+- **Multi-runner test scoreboard (`server/test-summary.mjs`):** Parses test results from `node:test`, `jest`, `vitest`, `pytest`, `cargo test`, and `go test`; Muka holds up a `✓ P  ✗ F` scoreboard for 6s.
+- **Night owl & break nudges:** Between `01:00` and `04:59` local time Nene wears a shoulder blanket; after 90 continuous active minutes she suggests a stretch break (`ok, stretching` for +15 stars or `later` to snooze 30m).
+- **Turn timeline, session diary, micro-notes & stickers:** Double-click Nene to replay steps from the current turn (`server/turn.mjs`); fold daily counts into local markdown/JSON diary archives (`server/diary.mjs`); pin up to 3 micro-notes with +5 star check-off rewards (`server/notes.mjs`); unlock 12 milestone stickers (+25 stars each, `server/stickers.mjs`).
+- **Zero-step autostart:** Launching Antigravity boots the MCP server (`dist/server.mjs`), which starts the overlay automatically (with a `SessionStart` / first-turn hook fallback). Dismissing Nene keeps her closed until Antigravity restarts; closing Antigravity exits the overlay cleanly after ~20s.
 
 ---
 
-## Installation
+## Requirements & Installation
+
+### Requirements
+
+- **OS:** Windows 10 or 11 (primary platform for overlay tracking, UIA inspection, and Win32 focus helpers).
+- **Node.js:** v20+ (v22/v24 recommended; `npm test` runs cleanly on Node 20 via `scripts/run-tests.mjs` using the bundled Electron Node runtime for `.ts` imports).
+- **Antigravity:** Antigravity IDE and/or Antigravity App with local plugin support (`%USERPROFILE%\.gemini\config\plugins\`).
+
+### Install Plugin
 
 1. Clone the repository and install dependencies:
    ```powershell
@@ -64,27 +109,25 @@ Three synchronized surfaces driven by one local append-only event bus (`events.j
    npm install
    ```
 
-2. Build the bundles and install the plugin into Antigravity:
+2. Build all five bundles (`dist/app.html`, `dist/overlay.html`, `dist/dock.html`, `dist/agent.html`, `dist/server.mjs`) and install the plugin:
    ```powershell
    npm run build
    npm run install-plugin
    ```
-   `npm run install-plugin` copies the plugin bundle into `%USERPROFILE%\.gemini\config\plugins\muka-pet\` and writes `launcher.json` pointing to this repo's local Electron binary for autostart.
+   `npm run install-plugin` copies the runtime files and bundles into `%USERPROFILE%\.gemini\config\plugins\muka-pet\` and writes `launcher.json` pointing to this clone's local Electron binary for autostart.
 
 3. Restart Antigravity (or reload plugins / the `muka-pet_companion` MCP server).
    - The overlay starts automatically with Antigravity.
-   - To open the side pane inside Antigravity, ask the agent to open Nene & Muka (`open_pet`) or select it from the sidebar.
+   - To open the Side Pane inside Antigravity, ask the agent to open Nene & Muka (`open_pet`) or open it from the sidebar.
 
-> **Note:** If you move or rename the cloned repository folder, re-run `npm run install-plugin` so `launcher.json` updates its path to `node_modules\electron`.
+> **Note:** If you move or rename the cloned folder, re-run `npm run install-plugin` so `launcher.json` updates its path to `node_modules\electron`.
 
-### Manual Launch (Optional)
-
-You can also run the overlay or standalone floating window directly during development:
+### Manual Launch (Development)
 
 ```powershell
 npm run shimeji      # launch the Electron transparent overlay manually
-npm run float        # launch the standalone side-pane view in a browser app window
-npm run float:mini   # compact floating window
+npm run float        # launch the standalone side-pane view in a local HTTP app window
+npm run float:mini   # compact standalone floating window
 ```
 
 ---
@@ -94,41 +137,52 @@ npm run float:mini   # compact floating window
 | Input | Action |
 | :--- | :--- |
 | `Ctrl+Alt+N` | Hide or show Nene & Muka (overlay + dock) |
-| `Ctrl+Alt+M` | Summon Nene to your cursor (or show the dock if cursor is outside Antigravity) |
+| `Ctrl+Alt+M` | Summon Nene to the cursor (or show the dock if cursor is outside Antigravity) |
+| `Ctrl+Alt+F` | Focus the active Antigravity IDE or App window |
 | Click Nene / Muka | Pet Nene or tickle Muka |
-| Drag & release Nene | Pick up and fling across the window |
+| Drag & release Nene | Pick up and fling across the window (Baby Mukas remain independent on the floor) |
 | Double-click Nene | Open the current turn timeline panel |
 | Right-click Nene / Muka | Open the 3-tab notebook menu (`care · closet · settings`) |
-| Menu keys | `←`/`→` switch tabs · `↑`/`↓`/`Home`/`End` navigate · `Enter`/`Space` activate · `Esc` close |
+| Left-click Baby Muka (sprite, pill, or Dock chip) | Open the Floating Subagent Inspector window (`Shift+click` on Dock chip expands inline roster) |
+| Right-click Baby Muka (sprite, pill, or Dock chip) | Open the Baby Context Menu (`inspect activity`, `dismiss copy`, `dismiss all copies`) or dismiss from Dock |
+| Click Side Pane swarm row | Expand or collapse the live inline worker activity drawer |
+| Menu keyboard navigation | `←`/`→` switch tabs · `↑`/`↓`/`Home`/`End` move · `Enter`/`Space` activate · `Esc` close |
 
 ### Focus Mode
 
-Toggle **focus mode** from the right-click menu (`settings`) or the moon button on the dock. Focus mode mutes voice audio, break nudges, desktop notifications, diff cards, and thought bubbles. The approval alarm stays visual-only (Nene still taps the glass and the dock pulses amber).
+Toggle **focus mode** from the right-click menu (`settings`), the Dock moon button, or the Side Pane top bar. Focus mode mutes audio, break nudges, desktop toasts, diff cards, and thought bubbles while keeping visual-only command approval alarms active.
 
 ### Layout Calibration
 
-If Windows UI Automation cannot detect your Antigravity panes, open `settings` -> **calibrate** and drag boxes over the chat input, side pane, terminal, and editor tabs. The calibration is saved locally and automatically used as a fallback.
+If Windows UI Automation cannot detect your Antigravity panes, open `settings` -> **calibrate** and drag boxes over the chat input, side pane, terminal, and editor tabs. Calibration rectangles are saved locally in `overlay-prefs.json` and used automatically as a fallback.
 
 ### OBS Stream Setup
 
 1. Open `settings` in the right-click menu and switch **stream** from `off` to `clear`, `green`, or `dark`.
 2. In OBS, add a **Window Capture** source targeting `Nene & Muka Stream`.
-3. If using `green`, add a **Chroma Key** filter (Key Color Type: Green) on the OBS source.
+3. If using `green`, add a **Chroma Key** filter (Key Color Type: Green) on the source. Stream-safe scrubbing is always active in the stream window (generic titles only—never code lines, diffs, file paths, prompts, or worker names).
 
 ---
 
 ## Local Data & Privacy
 
-All state stays strictly on your machine — there is no telemetry, cloud sync, or external network requests (all fonts are embedded offline at build time). Secret-like tokens (`API_KEY`, `Bearer`, `sk-*`, `ghp_*`, `AKIA*`, connection strings, etc.) are automatically masked by `server/redact.mjs` before appearing in diff cards, logs, or transcripts.
+All state stays strictly local—there is no telemetry, cloud sync, or outbound network traffic (all UI fonts are embedded at build time). Secret-like patterns (`API_KEY`, `Bearer`, `sk-*`, `ghp_*`, `AKIA*`, private keys, connection strings, etc.) and sensitive files (`.env*`, `*.pem`, `*.key`, credentials) are masked or stripped by `server/redact.mjs` before hitting `events.jsonl`, diff cards, transcripts, or the Subagent Inspector.
 
-Runtime files are stored in:
+Runtime data lives under `%USERPROFILE%\.gemini\antigravity\plugin_data\muka-pet\` (or `PLUGIN_DATA` when set by the host):
+
 ```text
 %USERPROFILE%\.gemini\antigravity\plugin_data\muka-pet\
-  events.jsonl          # local hook & care event bus
-  overlay-prefs.json    # renderer, focus mode, voice, outfit, calibration, stream, autostart prefs
-  pet-state.json        # cached derived state
-  diary\today.json      # current local day counters
-  diary\YYYY-MM-DD.md   # archived daily diary notes
+  events.jsonl            # append-only hook & care event bus (rotates to events.1.jsonl at 2 MiB)
+  overlay-prefs.json      # renderer, focus mode, sprint, audio, outfit, presets, calibration, stream prefs
+  pet-state.json          # incremental snapshot cache & byte cursor
+  usage-metrics.json      # rolling 35-day daily, weekly, all-time, and per-model API value ledger
+  nene-toast-<hash>.png   # rasterized outfit-aware Windows toast & tray avatar cache
+  session.json            # MCP server boot timestamp for per-session dismiss tracking
+  overlay.pid             # active overlay process lock
+  overlay.log             # overlay runtime log
+  diary\today.json        # current local day counters
+  diary\YYYY-MM-DD.json   # archived structured daily metrics
+  diary\YYYY-MM-DD.md     # archived daily markdown diary notes
 ```
 
 ---
@@ -136,19 +190,21 @@ Runtime files are stored in:
 ## Development & Tests
 
 ```powershell
-npm test             # run unit, reducer, physics, 3D, contrast, and UI lint tests
-npm run build        # bundle dist/app.html, dist/overlay.html, dist/dock.html, dist/server.mjs
-npm run install-plugin
+npm test                               # run the full test suite (reducer, swarm, context, usage, physics, 3D, UI lint)
+npm run build                          # build dist/app.html, dist/overlay.html, dist/dock.html, dist/agent.html, dist/server.mjs
+npm run install-plugin                 # copy plugin files and launcher.json into %USERPROFILE%\.gemini\config\plugins\muka-pet\
+node scripts/ui-screens.mjs            # render automated Electron QA screenshots of overlay, dock, side pane, and menus
+npx electron scripts/render-poses.mjs  # render 2D SVG and 3D Three.js pose sheets for visual comparison
 ```
 
 ---
 
 ## Known Beta Limitations
 
-- **Windows-only overlay tracking:** Window following, UIA pane detection, and dock focus helpers require Windows PowerShell/Win32.
-- **UIA selector drift:** Antigravity UI updates may shift accessibility labels; use **calibrate** as an immediate fallback.
-- **Mixed-DPI monitors:** Edge cases around per-monitor DPI scaling during drag/dock transitions are still being hardened.
-- **Restarting the MCP server mid-session** can reset the session boot timestamp if Nene was previously dismissed.
+- **Windows-only overlay tracking:** Window following, nested UIA pane detection, window-to-window transfer, and Win32 focus helpers target Windows 10/11.
+- **UIA selector drift:** Antigravity UI updates can shift accessibility names or bounds; use **calibrate** as an immediate fallback.
+- **Mixed-DPI monitors:** Unusual per-monitor scaling ratios during window drags or cross-monitor transfers may still show minor edge quirks.
+- **MCP server restarts mid-session:** Restarting `muka-pet_companion` mid-session refreshes `session.json`, which clears a prior same-session Dismiss state.
 
 ---
 
