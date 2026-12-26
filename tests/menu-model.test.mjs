@@ -82,6 +82,7 @@ test('buildMenuModel produces care, closet, and settings tabs with lowercase lab
 
   const narrationItem = settingsControls.find((i) => i.id === 'narration');
   assert.equal(narrationItem?.kind, 'segmented');
+  assert.equal(narrationItem?.label, 'captions');
   assert.equal(narrationItem?.value, 'dev');
   assert.deepEqual(
     narrationItem?.options.map((o) => o.value),

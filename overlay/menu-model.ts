@@ -349,7 +349,7 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
     {
       kind: 'segmented',
       id: 'narration',
-      label: 'style',
+      label: 'captions',
       value: narrationValue,
       options: [
         { value: 'dev', label: 'dev' },
