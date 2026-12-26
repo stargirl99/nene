@@ -380,6 +380,7 @@ server.registerTool(
     description: 'App-only handler validating and persisting safe companion prefs.',
     inputSchema: {
       focusMode: z.boolean().optional(),
+      dockEnabled: z.boolean().optional(),
       sprintEndsAt: z.number().nonnegative().optional(),
       sprintPausedRemainingMs: z.number().nonnegative().optional(),
       sprintPreset: z.union([z.literal(15), z.literal(25), z.literal(50)]).optional(),

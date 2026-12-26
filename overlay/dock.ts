@@ -132,6 +132,7 @@ const tagEl = document.getElementById('dock-tag') as HTMLElement;
 const sprintPillEl = document.getElementById('dock-sprint-pill') as HTMLElement;
 const levelEl = document.getElementById('dock-level') as HTMLElement;
 const focusBtn = document.getElementById('dock-focus-btn') as HTMLButtonElement;
+const disableDockBtn = document.getElementById('dock-disable-btn') as HTMLButtonElement | null;
 const reasonEl = document.getElementById('dock-reason') as HTMLElement;
 const tickerEl = document.getElementById('dock-ticker') as HTMLElement;
 const expandEl = document.getElementById('dock-expand') as HTMLElement;
@@ -142,6 +143,7 @@ const pillsEl = document.getElementById('dock-pills') as HTMLElement;
 const babiesEl = document.getElementById('dock-babies') as HTMLElement;
 
 focusBtn.innerHTML = UI_ICONS.focus;
+if (disableDockBtn) disableDockBtn.innerHTML = UI_ICONS.close;
 
 let focusMode = false;
 let narrationMode: NarrationMode = 'dev';
@@ -799,6 +801,12 @@ focusBtn.addEventListener('click', async (e) => {
   }
   render();
   await window.mukaOverlay?.setPrefs({ focusMode });
+});
+
+disableDockBtn?.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  latestPrefs = { ...latestPrefs, dockEnabled: false };
+  await window.mukaOverlay?.setPrefs({ dockEnabled: false });
 });
 
 expandEl.addEventListener('click', (e) => {

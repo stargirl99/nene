@@ -513,6 +513,14 @@ function rebuildTrayMenu() {
         saveOverlayPrefs({ focusMode: !prefs.focusMode });
       },
     },
+    {
+      label: 'Outside Dock (when tabbed out)',
+      type: 'checkbox',
+      checked: Boolean(prefs.dockEnabled),
+      click: () => {
+        saveOverlayPrefs({ dockEnabled: !prefs.dockEnabled });
+      },
+    },
     ...sprintItems,
     { type: 'separator' },
     {
@@ -557,6 +565,9 @@ function createTray() {
 
 function applyPrefsUpdate(nextPrefs, { fromExternal = false } = {}) {
   prefs = nextPrefs;
+  if (!prefs.dockEnabled) {
+    forceDock = false;
+  }
   if (fromExternal) {
     lastLocalPrefsRev = Math.max(lastLocalPrefsRev, prefs.rev || 0);
   }

@@ -428,7 +428,8 @@ select:focus-visible,
   margin-bottom: 6px;
 }
 
-.closet-cats {
+.closet-cats,
+.closet-pills {
   display: inline-flex;
   align-items: center;
   gap: 3px;

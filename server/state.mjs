@@ -385,6 +385,7 @@ export function pickSafePrefs(prefs) {
         ? p.updatedBy
         : 'system',
     focusMode: Boolean(p.focusMode),
+    dockEnabled: p.dockEnabled !== undefined ? Boolean(p.dockEnabled) : true,
     sprintEndsAt:
       typeof p.sprintEndsAt === 'number' && Number.isFinite(p.sprintEndsAt) && p.sprintEndsAt >= 0
         ? p.sprintEndsAt
@@ -421,6 +422,7 @@ export function sanitizePrefsPatch(patch, state) {
   const clean = {};
 
   if (typeof patch.focusMode === 'boolean') clean.focusMode = patch.focusMode;
+  if (typeof patch.dockEnabled === 'boolean') clean.dockEnabled = patch.dockEnabled;
   if (typeof patch.sprintEndsAt === 'number' && Number.isFinite(patch.sprintEndsAt) && patch.sprintEndsAt >= 0) {
     clean.sprintEndsAt = Math.floor(patch.sprintEndsAt);
   }

@@ -161,5 +161,6 @@ export const UI_ICONS = {
   muka: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.2" cy="9.2" r="2.1" fill="var(--terra)" fill-opacity="0.38"/><circle cx="8.6" cy="8.8" r="1.8" fill="var(--terra)" fill-opacity="0.38"/><circle cx="11.6" cy="9.4" r="1.5" fill="var(--terra)" fill-opacity="0.38"/><path d="M4.2 7.2 3.2 5.2"/><path d="M6 7 6.6 5"/></svg>`,
   reset: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8a4.6 4.6 0 1 0 1.2-3.1"/><path d="M3.4 3.4v2.8h2.8"/></svg>`,
   inspect: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 8c1.6-2.8 3.6-4.2 5.8-4.2S12.2 5.2 13.8 8c-1.6 2.8-3.6 4.2-5.8 4.2S3.8 10.8 2.2 8Z"/><circle cx="8" cy="8" r="1.9" fill="var(--amber)" fill-opacity="0.36"/></svg>`,
+  close: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.4 4.4 11.6 11.6"/><path d="M11.6 4.4 4.4 11.6"/></svg>`,
 };
 

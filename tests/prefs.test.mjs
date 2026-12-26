@@ -10,6 +10,7 @@ import {
   mergePrefs,
   savePrefs,
 } from '../overlay/prefs.mjs';
+import { pickSafePrefs, sanitizePrefsPatch } from '../server/state.mjs';
 
 test('defaults when missing', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-prefs-'));
@@ -240,6 +241,14 @@ test('prefs bump rev/updatedBy, migrate legacy winter-coat to outerwear, and val
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('pickSafePrefs and sanitizePrefsPatch round-trip dockEnabled cleanly', () => {
+  assert.equal(pickSafePrefs({}).dockEnabled, true);
+  assert.equal(pickSafePrefs({ dockEnabled: false }).dockEnabled, false);
+  assert.deepEqual(sanitizePrefsPatch({ dockEnabled: false }, { stats: { level: 1 } }), { dockEnabled: false });
+  assert.deepEqual(sanitizePrefsPatch({ dockEnabled: true }, { stats: { level: 1 } }), { dockEnabled: true });
+  assert.deepEqual(sanitizePrefsPatch({ dockEnabled: 'nope' }, { stats: { level: 1 } }), {});
 });
 
 

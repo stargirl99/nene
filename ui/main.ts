@@ -122,6 +122,7 @@ interface OutfitPreset {
 
 interface SafePrefs {
   focusMode: boolean;
+  dockEnabled: boolean;
   sprintEndsAt: number;
   sprintPausedRemainingMs?: number;
   sprintPreset: 15 | 25 | 50;
@@ -313,6 +314,7 @@ const el = {
   closetDrawer: document.getElementById('closet-drawer') as HTMLElement,
   closetPresets: document.getElementById('closet-presets') as HTMLElement,
   closetGrid: document.getElementById('closet-grid') as HTMLElement,
+  dockBtn: document.getElementById('toggle-dock') as HTMLButtonElement | null,
   narrationBtn: document.getElementById('toggle-narration') as HTMLButtonElement,
   previewIndicator: document.getElementById('preview-indicator') as HTMLElement,
   focusIndicator: document.getElementById('focus-indicator') as HTMLElement,
@@ -413,6 +415,7 @@ let clearingExpiredSprint = false;
 
 let currentPrefs: SafePrefs = {
   focusMode: false,
+  dockEnabled: true,
   sprintEndsAt: 0,
   sprintPausedRemainingMs: 0,
   sprintPreset: 25,
@@ -714,6 +717,11 @@ function syncPrefsUi() {
   el.focusIndicator.hidden = !currentPrefs.focusMode;
   el.narrationBtn.textContent = currentPrefs.narration === 'cozy' ? 'cozy' : 'dev';
   el.narrationBtn.setAttribute('aria-pressed', String(currentPrefs.narration === 'cozy'));
+  if (el.dockBtn) {
+    const on = currentPrefs.dockEnabled !== false;
+    el.dockBtn.textContent = on ? 'dock on' : 'dock off';
+    el.dockBtn.setAttribute('aria-pressed', String(on));
+  }
   applyPaperTheme(currentPrefs.paperTheme);
   syncSprintUi();
 }
@@ -2587,6 +2595,11 @@ closetCatButtons.forEach((btn) => {
 el.narrationBtn.addEventListener('click', () => {
   const next = currentPrefs.narration === 'cozy' ? 'dev' : 'cozy';
   void handleSetPrefs({ narration: next });
+});
+
+el.dockBtn?.addEventListener('click', () => {
+  const next = currentPrefs.dockEnabled === false;
+  void handleSetPrefs({ dockEnabled: next });
 });
 
 el.noteForm.addEventListener('submit', (e) => {
