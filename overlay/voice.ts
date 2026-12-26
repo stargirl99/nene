@@ -52,12 +52,29 @@ export function voicePlan(text: string, base: number, letterDur = 0.055): VoiceN
 
 export function createVoice(ctx: AudioContext): VoiceHandle {
   let volume = 0.25;
-  type CleanableNode = { stop?: () => void; disconnect?: () => void };
+  type CleanableNode = {
+    stop?: () => void;
+    disconnect?: () => void;
+    gain?: {
+      cancelScheduledValues?: (t: number) => void;
+      setValueAtTime?: (v: number, t: number) => void;
+      linearRampToValueAtTime?: (v: number, t: number) => void;
+    };
+  };
   let activeBatches = new Set<CleanableNode[]>();
 
   function cleanupBatch(batch: CleanableNode[], stopSources: boolean) {
     if (!activeBatches.delete(batch)) return;
+    const t = typeof ctx?.currentTime === 'number' ? ctx.currentTime : 0;
     for (const n of batch) {
+      if (stopSources && n.gain) {
+        try {
+          n.gain.cancelScheduledValues?.(t);
+          n.gain.setValueAtTime?.(0.0001, t);
+        } catch {
+          // ignore audio param failure on closed context
+        }
+      }
       if (stopSources) {
         try {
           n.stop?.();

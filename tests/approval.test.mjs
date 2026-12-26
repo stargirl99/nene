@@ -114,4 +114,30 @@ test('resolveAwaitingApproval suppresses false approval prompts in Agent-Driven 
   );
 });
 
+test('readAutoExecutionMode honors per-project override in projects/*.json over global config.json', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-projcfg-'));
+  const cfgPath = path.join(dir, 'config.json');
+  const projDir = path.join(dir, 'projects');
+  fs.mkdirSync(projDir, { recursive: true });
+  try {
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({ userSettings: { autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER' } }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(projDir, 'abc.json'),
+      JSON.stringify({
+        workspacePath: 'F:\\Archive v4\\Projects\\strict-app',
+        autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
+      }),
+      'utf8'
+    );
+    assert.equal(readAutoExecutionMode(cfgPath, 'f:/Archive v4/Projects/strict-app'), 'off');
+    assert.equal(readAutoExecutionMode(cfgPath, 'f:/Archive v4/Projects/other-app'), 'eager');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

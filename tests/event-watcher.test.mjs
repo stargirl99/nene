@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EVENTS_FILE, EVENTS_PREV_FILE, appendEvent } from '../server/events.mjs';
-import { watchEvents } from '../server/event-watcher.mjs';
+import { watchEvents, watchPrefs } from '../server/event-watcher.mjs';
 
 async function waitFor(pred, timeoutMs = 2000) {
   const start = Date.now();
@@ -112,6 +112,24 @@ test('works when the file does not exist yet', async () => {
     appendEvent(nested, { v: 1, ts: 42, kind: 'session', conv: 'c1' });
     await waitFor(() => got.length === 1);
     assert.equal(got[0].ts, 42);
+  } finally {
+    stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('watchPrefs delivers external overlay-prefs.json updates cleanly', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-wp-'));
+  const prefsPath = path.join(dir, 'overlay-prefs.json');
+  fs.writeFileSync(prefsPath, JSON.stringify({ rev: 1, focusMode: false }), 'utf8');
+  const seen = [];
+  const stop = watchPrefs(dir, (p) => seen.push(p), { debounceMs: 10 });
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+    fs.writeFileSync(prefsPath, JSON.stringify({ rev: 2, focusMode: true, outfit: { head: 'beret' } }), 'utf8');
+    await waitFor(() => seen.length >= 1);
+    assert.equal(seen[seen.length - 1].focusMode, true);
+    assert.equal(seen[seen.length - 1].outfit.head, 'beret');
   } finally {
     stop();
     fs.rmSync(dir, { recursive: true, force: true });

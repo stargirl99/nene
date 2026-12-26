@@ -1,12 +1,12 @@
 import * as THREE from 'three';
-import { truncateBabyLabel, type BabyActor } from '../actor/babies.ts';
+import { hitTestBabyList, truncateBabyLabel, type BabyActor } from '../actor/babies.ts';
 import { ACTOR_BOX, type ActorFrame, type PetSnapshot, type Vec } from '../actor/types.ts';
 import { createAnimator, type AnimatorHandle } from './three/animator.ts';
 import type { MukaFaceExpr } from './three/face.ts';
 import { addOutline, PALETTE, toon } from './three/materials.ts';
 import { buildMuka, type MukaRig } from './three/muka-model.ts';
 import { buildNene, type NeneRig } from './three/nene-model.ts';
-import { createScene, targetFps, toWorld, type SceneHandle } from './three/scene.ts';
+import { createScene, targetFps, toWorld, type SceneHandle, type ScissorRect } from './three/scene.ts';
 import type { Renderer, RendererOutfit } from './types.ts';
 
 interface BabyRigEntry {
@@ -14,6 +14,8 @@ interface BabyRigEntry {
   scroll: THREE.Group;
   scrollGeo: THREE.BufferGeometry;
   bandGeo: THREE.BufferGeometry;
+  bandMat: THREE.MeshToonMaterial;
+  lastBandColor: string;
 }
 
 function babyChainPoints(baby: BabyActor, t: number): Vec[] {
@@ -69,8 +71,13 @@ export class ThreeRenderer implements Renderer {
   private prevMukaHead: Vec | null = null;
   private smoothOffsetX = 0;
   private smoothOffsetY = 0;
+  private smoothVisualX = 0;
   private hasDrawn = false;
   private fallenBack = false;
+  private lastNenePos: Vec = { x: 0, y: 0 };
+  private lastMukaPts: Vec[] = [];
+  private prevScissor: ScissorRect | null = null;
+  private forceFullClear = true;
 
   private onFallback?: (reason: string) => void;
   private createSceneFn: typeof createScene;
@@ -90,6 +97,7 @@ export class ThreeRenderer implements Renderer {
       entry.rig.dispose();
       entry.scrollGeo.dispose();
       entry.bandGeo.dispose();
+      entry.bandMat.dispose();
     }
     this.babyRigs.clear();
     this.babyPillPool.clear();
@@ -106,6 +114,8 @@ export class ThreeRenderer implements Renderer {
     this.hasDrawn = false;
     this.smoothOffsetX = 0;
     this.smoothOffsetY = 0;
+    this.prevScissor = null;
+    this.forceFullClear = true;
     if (this.host) {
       this.host.innerHTML = '';
     }
@@ -157,6 +167,7 @@ export class ThreeRenderer implements Renderer {
         this.animator.setForcedHeadphones(Boolean(this.outfit.headphones));
       }
       this.renderAccum = 1;
+      this.forceFullClear = true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.triggerFallback(msg || 'webgl-init-failed');
@@ -169,6 +180,7 @@ export class ThreeRenderer implements Renderer {
     if (this.sceneHandle && !this.fallenBack) {
       this.sceneHandle.resize(this.viewW, this.viewH);
       this.renderAccum = 1;
+      this.forceFullClear = true;
     }
   }
 
@@ -194,6 +206,7 @@ export class ThreeRenderer implements Renderer {
     this.visible = visible;
     if (visible) {
       this.renderAccum = 1;
+      this.forceFullClear = true;
     }
   }
 
@@ -205,6 +218,7 @@ export class ThreeRenderer implements Renderer {
       entry.rig.setSkin(outfit?.mukaSkin ?? null);
     }
     this.animator?.setForcedHeadphones(Boolean(outfit?.headphones));
+    this.forceFullClear = true;
   }
 
   public setScoreboard(text: string | null): void {
@@ -222,6 +236,11 @@ export class ThreeRenderer implements Renderer {
 
   private syncBabies(): void {
     if (!this.sceneHandle) return;
+    if (this.babies.length === 0 && this.babyRigs.size === 0 && this.babyPillPool.size === 0) {
+      if (this.overflowPillEl) this.overflowPillEl.style.display = 'none';
+      return;
+    }
+
     const activeIds = new Set<string>();
     const doc =
       this.babyLabelsEl?.ownerDocument ||
@@ -230,7 +249,7 @@ export class ThreeRenderer implements Renderer {
 
     let lastOnScreen: BabyActor | null = null;
     for (const baby of this.babies) {
-      if (baby.phase === 'away' || baby.phase === 'home') continue;
+      if (baby.phase === 'away' || baby.phase === 'home' || baby.phase === 'done') continue;
       activeIds.add(baby.id);
       lastOnScreen = baby;
 
@@ -242,51 +261,80 @@ export class ThreeRenderer implements Renderer {
         const scrollGeo = new THREE.CylinderGeometry(2.2, 2.2, 9, 8);
         const roll = addOutline(new THREE.Mesh(scrollGeo, toon(PALETTE.cream)), 0.6);
         roll.rotation.z = Math.PI / 2;
-        const bandGeo = new THREE.CylinderGeometry(2.45, 2.45, 1.8, 8);
-        const band = new THREE.Mesh(bandGeo, toon(PALETTE.terracotta));
+        const bandGeo = new THREE.CylinderGeometry(2.45, 2.45, 2.2, 8);
+        const bandMat = toon(PALETTE.sage, {});
+        const band = new THREE.Mesh(bandGeo, bandMat);
         band.rotation.z = Math.PI / 2;
         scroll.add(roll, band);
         scroll.visible = false;
         this.sceneHandle.scene.add(rig.root);
         this.sceneHandle.scene.add(scroll);
-        entry = { rig, scroll, scrollGeo, bandGeo };
+        entry = { rig, scroll, scrollGeo, bandGeo, bandMat, lastBandColor: PALETTE.sage };
         this.babyRigs.set(baby.id, entry);
       }
 
       const pts = babyChainPoints(baby, this.elapsed);
+      const isSleeping = baby.workerStatus === 'waiting' || baby.state === 'sleeping';
       const expr: MukaFaceExpr =
-        baby.state === 'error' ? 'dizzy' : baby.phase === 'returning' ? 'happy' : 'default';
+        baby.state === 'error' || baby.resultStatus === 'error'
+          ? 'dizzy'
+          : isSleeping
+            ? 'sleep'
+            : baby.phase === 'returning' || baby.phase === 'handoff' || baby.state === 'celebrating'
+              ? 'happy'
+              : 'default';
+      const speed =
+        baby.phase === 'hatch' || isSleeping
+          ? 4
+          : baby.phase === 'working'
+            ? baby.state === 'coding' || baby.state === 'running'
+              ? 70
+              : 32
+            : 95;
+
       entry.rig.update(
         pts,
-        { speed: baby.phase === 'hatch' ? 4 : 90, t: this.elapsed, mode: 'follow' },
+        { speed, t: this.elapsed, mode: isSleeping ? 'curl' : 'follow' },
         expr,
         {
-          wrench: false,
+          wrench: baby.state === 'running',
           scoreboard: null,
           bowtie: false,
+          accentColor: baby.kind === 'swarm' ? baby.accentColor : null,
           hatching: baby.phase === 'hatch',
         }
       );
 
       const wPos = toWorld(baby.pos);
-      entry.scroll.visible = Boolean(baby.carryingScroll);
-      if (baby.carryingScroll) {
+      const showScroll = Boolean(baby.carryingScroll || baby.phase === 'handoff');
+      entry.scroll.visible = showScroll;
+      if (showScroll) {
+        const bandColor = baby.resultStatus === 'error' ? PALETTE.rose : PALETTE.sage;
+        if (bandColor !== entry.lastBandColor) {
+          entry.lastBandColor = bandColor;
+          entry.bandMat.color.set(bandColor);
+        }
         entry.scroll.position.set(wPos.x, wPos.y + 10, 52);
       }
 
-      // Update pooled baby label DOM span in place
       if (this.babyLabelsEl && doc) {
         let pill = this.babyPillPool.get(baby.id);
         if (!pill) {
           pill = doc.createElement('span') as HTMLSpanElement;
           pill.className = 'baby-pill';
+          if (pill.dataset) pill.dataset.babyId = baby.id;
           this.babyLabelsEl.appendChild(pill);
           this.babyPillPool.set(baby.id, pill);
         }
-        const label = truncateBabyLabel(baby.label);
+        const badgePrefix = baby.kind === 'swarm' && baby.roleBadge ? `${baby.roleBadge} · ` : '';
+        const label = `${badgePrefix}${truncateBabyLabel(baby.label, 14)}`;
         if (pill.textContent !== label) {
           pill.textContent = label;
         }
+        if (baby.accentColor && pill.style.borderLeftColor !== baby.accentColor) {
+          pill.style.borderLeft = `3px solid ${baby.accentColor}`;
+        }
+        if (pill.dataset) pill.dataset.state = baby.state || 'working';
         pill.style.transform = `translate3d(${Math.round(baby.pos.x)}px, ${Math.round(baby.pos.y - 24)}px, 0) translateX(-50%)`;
       }
     }
@@ -298,6 +346,7 @@ export class ThreeRenderer implements Renderer {
         entry.rig.dispose();
         entry.scrollGeo.dispose();
         entry.bandGeo.dispose();
+        entry.bandMat.dispose();
         this.babyRigs.delete(id);
       }
     }
@@ -326,6 +375,54 @@ export class ThreeRenderer implements Renderer {
         this.overflowPillEl.style.display = 'none';
       }
     }
+  }
+
+  private computeDirtyScissor(
+    neneX: number,
+    frameY: number,
+    visualY: number,
+    mukaPts: Vec[]
+  ): ScissorRect {
+    let minX = neneX - 115;
+    let maxX = neneX + 115;
+    // Union anchor frameY and offset visualY so ceiling-hanging Nene (smoothOffsetY = -122) is never clipped.
+    let minY = Math.min(frameY, visualY) - 175;
+    let maxY = Math.max(frameY, visualY) + 42;
+
+    if (Array.isArray(mukaPts)) {
+      for (let i = 0; i < mukaPts.length; i++) {
+        const pt = mukaPts[i];
+        if (pt.x - 42 < minX) minX = pt.x - 42;
+        if (pt.x + 42 > maxX) maxX = pt.x + 42;
+        if (pt.y - 48 < minY) minY = pt.y - 48;
+        if (pt.y + 32 > maxY) maxY = pt.y + 32;
+      }
+    }
+    for (let i = 0; i < this.babies.length; i++) {
+      const b = this.babies[i];
+      if (b.phase === 'away' || b.phase === 'home' || b.phase === 'done') continue;
+      if (b.pos.x - 52 < minX) minX = b.pos.x - 52;
+      if (b.pos.x + 52 > maxX) maxX = b.pos.x + 52;
+      if (b.pos.y - 36 < minY) minY = b.pos.y - 36;
+      if (b.pos.y + 24 > maxY) maxY = b.pos.y + 24;
+    }
+
+    minX = Math.max(0, minX);
+    minY = Math.max(0, minY);
+    maxX = Math.min(this.viewW, maxX);
+    maxY = Math.min(this.viewH, maxY);
+
+    const cur: ScissorRect = { x: minX, y: minY, w: Math.max(0, maxX - minX), h: Math.max(0, maxY - minY) };
+    if (!this.prevScissor) {
+      this.prevScissor = cur;
+      return cur;
+    }
+    const uMinX = Math.min(cur.x, this.prevScissor.x);
+    const uMinY = Math.min(cur.y, this.prevScissor.y);
+    const uMaxX = Math.max(cur.x + cur.w, this.prevScissor.x + this.prevScissor.w);
+    const uMaxY = Math.max(cur.y + cur.h, this.prevScissor.y + this.prevScissor.h);
+    this.prevScissor = cur;
+    return { x: uMinX, y: uMinY, w: uMaxX - uMinX, h: uMaxY - uMinY };
   }
 
   public draw(frame: ActorFrame, snap: PetSnapshot, dt: number): void {
@@ -374,24 +471,32 @@ export class ThreeRenderer implements Renderer {
     const renderDt = Math.min(0.1, this.renderAccum);
     this.renderAccum %= interval;
 
-    // Smooth climb/hang root offset transitions (~0.14s settle); snap on first frame or teleport.
+    // Smooth climb/hang offsets AND peek slide-in/out (~0.18s) instead of snapping 73px in 1 frame.
     const targetOffsetX =
       frame.pose === 'climb' ? (frame.rotation > 0 ? -ACTOR_BOX.halfW : ACTOR_BOX.halfW) : 0;
-    // -122 keeps head crown & ahoge cleanly below the ceiling edge (y = 0) during ceiling hang.
     const targetOffsetY = frame.pose === 'hang' ? -122 : 0;
 
-    if (!this.hasDrawn || movedDist > 80) {
+    if (!this.hasDrawn || (movedDist > 90 && frame.pose !== 'peek')) {
       this.smoothOffsetX = targetOffsetX;
       this.smoothOffsetY = targetOffsetY;
+      this.smoothVisualX = frame.pos.x;
     } else {
       const offLerp = 1 - Math.exp(-renderDt / 0.045);
       this.smoothOffsetX += (targetOffsetX - this.smoothOffsetX) * offLerp;
       this.smoothOffsetY += (targetOffsetY - this.smoothOffsetY) * offLerp;
+      if (frame.pose === 'peek' || Math.abs(frame.pos.x - this.smoothVisualX) > 40) {
+        const peekLerp = 1 - Math.exp(-renderDt / 0.07);
+        this.smoothVisualX += (frame.pos.x - this.smoothVisualX) * peekLerp;
+      } else {
+        this.smoothVisualX = frame.pos.x;
+      }
     }
 
-    const wPos = toWorld(frame.pos);
+    const wPos = toWorld({ x: this.smoothVisualX, y: frame.pos.y });
     this.nene.root.position.set(wPos.x + this.smoothOffsetX, wPos.y + this.smoothOffsetY, 0);
     this.prevPos = { x: frame.pos.x, y: frame.pos.y };
+    this.lastNenePos = { x: this.smoothVisualX + this.smoothOffsetX, y: frame.pos.y - this.smoothOffsetY };
+    this.lastMukaPts = frame.muka.points;
     this.hasDrawn = true;
 
     const headPt = frame.muka.points[0] || frame.pos;
@@ -415,6 +520,10 @@ export class ThreeRenderer implements Renderer {
               ? 'sleep'
               : 'default';
 
+    const mukaAcc = this.outfit?.muka;
+    const hat: 'crown' | 'beanie' | null =
+      mukaAcc === 'muka-crown' ? 'crown' : mukaAcc === 'muka-beanie' ? 'beanie' : null;
+
     this.muka.update(
       frame.muka.points,
       { speed: mukaSpeed, t: this.elapsed, mode: mMode },
@@ -422,13 +531,28 @@ export class ThreeRenderer implements Renderer {
       {
         wrench: snap.state === 'running' || Boolean(this.mukaOverride?.wrench),
         scoreboard: this.scoreboardText ?? this.mukaOverride?.scoreboard ?? null,
-        bowtie: this.outfit?.muka === 'muka-bowtie' || this.outfit?.muka === 'bowtie',
+        bowtie: mukaAcc === 'muka-bowtie' || mukaAcc === 'bowtie',
+        hat,
       }
     );
 
     this.syncBabies();
 
-    this.sceneHandle.render();
+    const scissor = this.forceFullClear
+      ? null
+      : this.computeDirtyScissor(
+          this.lastNenePos.x,
+          frame.pos.y,
+          this.lastNenePos.y,
+          frame.muka.points
+        );
+    this.forceFullClear = false;
+    this.sceneHandle.render(scissor);
+  }
+
+  public hitTestBaby(x: number, y: number): string | null {
+    if (this.fallenBack || !this.visible) return null;
+    return hitTestBabyList(this.babies, x, y);
   }
 
   public hitTest(p: Vec): 'nene' | 'muka' | null {
@@ -436,23 +560,45 @@ export class ThreeRenderer implements Renderer {
       return null;
     }
 
+    // Coarse analytical fast-reject skips expensive updateMatrixWorld + Raycaster on 95%+ of empty screen cursor moves.
+    let nearMuka = false;
+    if (this.muka.hasPoints() && this.lastMukaPts.length > 0) {
+      for (let i = 0; i < this.lastMukaPts.length; i++) {
+        const pt = this.lastMukaPts[i];
+        if (Math.abs(p.x - pt.x) <= 22 && Math.abs(p.y - pt.y) <= 22) {
+          nearMuka = true;
+          break;
+        }
+      }
+    }
+    const nearNene =
+      Math.abs(p.x - this.lastNenePos.x) <= 95 &&
+      p.y >= this.lastNenePos.y - 160 &&
+      p.y <= this.lastNenePos.y + 150;
+    if (!nearMuka && !nearNene) {
+      return null;
+    }
+
     this.ndc.set((p.x / this.viewW) * 2 - 1, -(p.y / this.viewH) * 2 + 1);
-    this.nene.root.updateMatrixWorld(true);
     this.raycaster.setFromCamera(this.ndc, this.sceneHandle.camera);
 
-    if (this.muka.hasPoints()) {
+    if (nearMuka && this.muka.hasPoints()) {
       this.muka.root.updateMatrixWorld(true);
       if (this.raycaster.intersectObjects(this.muka.hitSpheres, false).length > 0) {
         return 'muka';
       }
     }
-    if (this.raycaster.intersectObject(this.nene.hitCapsule, false).length > 0) {
-      return 'nene';
+    if (nearNene) {
+      this.nene.root.updateMatrixWorld(true);
+      if (this.raycaster.intersectObject(this.nene.hitCapsule, false).length > 0) {
+        return 'nene';
+      }
     }
     return null;
   }
 
   public destroy(): void {
+    this.babies = [];
     this.disposeResources();
     this.host = null;
   }

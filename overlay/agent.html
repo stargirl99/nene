@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nene &amp; Muka — agent</title>
+  <style>/*__AGENT_CSS__*/</style>
+</head>
+<body>
+  <div id="agent-app" class="agent-shell" data-status="working">
+    <header class="agent-head">
+      <div class="agent-title-row">
+        <span id="agent-dot" class="agent-dot" aria-hidden="true"></span>
+        <h1 id="agent-name" class="agent-name">agent</h1>
+        <span id="agent-role" class="agent-role" hidden></span>
+        <span id="agent-status" class="agent-status" data-status="working">working</span>
+      </div>
+      <div class="agent-meta-row">
+        <span id="agent-model" class="agent-model">model</span>
+        <span class="agent-sep" aria-hidden="true">·</span>
+        <span id="agent-elapsed" class="agent-elapsed">0s</span>
+      </div>
+      <div id="agent-summary" class="agent-summary" hidden></div>
+    </header>
+
+    <section class="agent-metrics" aria-label="agent metrics and controls">
+      <div class="agent-metrics-left">
+        <div id="agent-ctx-wrap" class="agent-ctx-wrap" hidden>
+          <span class="agent-ctx-track" aria-hidden="true">
+            <span id="agent-ctx-fill" class="agent-ctx-fill" data-level="ok"></span>
+          </span>
+          <span id="agent-ctx-text" class="agent-ctx-text">100% left</span>
+        </div>
+        <span id="agent-tokens" class="agent-metric-num" hidden></span>
+        <span id="agent-cost" class="agent-metric-cost" hidden></span>
+      </div>
+      <div class="agent-actions">
+        <button id="btn-focus-ide" class="agent-btn" type="button" title="bring antigravity to front">focus ide</button>
+        <button id="btn-toggle-copy" class="agent-btn danger" type="button" title="dismiss this copy from the desk">dismiss copy</button>
+      </div>
+    </section>
+
+    <main class="agent-feed-section" aria-label="live agent activity">
+      <div class="agent-feed-head">
+        <span class="agent-feed-title">recent activity</span>
+        <span id="agent-step-count" class="agent-step-count">0 steps</span>
+      </div>
+      <div id="agent-steps" class="agent-steps" role="log" aria-live="polite">
+        <div class="agent-empty">connecting to agent feed</div>
+      </div>
+    </main>
+  </div>
+  <script>/*__AGENT_JS__*/</script>
+</body>
+</html>

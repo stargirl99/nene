@@ -1,9 +1,18 @@
 import * as THREE from 'three';
 import type { PropId } from '../../actor/types.ts';
 import type { DeskPropId } from '../types.ts';
-import { addOutline, PALETTE, toon } from './materials.ts';
+import { addOutline, PALETTE, toon, weldOutlineNormals } from './materials.ts';
 
-export type ActivePropKey = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier';
+export type ActivePropKey =
+  | 'mug'
+  | 'keyboard'
+  | 'book'
+  | 'terminal'
+  | 'magnifier'
+  | 'notebook-pen'
+  | 'research-books'
+  | 'clipboard'
+  | 'coffee-code';
 export type DeskPropKey = DeskPropId;
 
 export interface PropAnchors {
@@ -17,9 +26,11 @@ export interface PropsHandle {
   group: THREE.Group;
   byId: Record<ActivePropKey, THREE.Group>;
   deskById: Record<DeskPropKey, THREE.Group>;
+  deskHolder: THREE.Group;
   setProp(prop: PropId): void;
   setDeskProp(desk: string | null): void;
   setDeskGrounded(grounded: boolean): void;
+  setDeskMoving(moving: boolean): void;
   dispose(): void;
 }
 
@@ -80,63 +91,73 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
     return x;
   };
 
-  // 1. Mug
-  const mug = new THREE.Group();
-  mug.name = 'prop_mug';
-  const mugBody = addOutline(
-    new THREE.Mesh(track(new THREE.CylinderGeometry(8.5, 7.8, 17, 16)), toon(PALETTE.cream)),
-    1.2
-  );
-  const mugCoffee = new THREE.Mesh(track(new THREE.CircleGeometry(7.2, 14)), toon('#6B442A'));
-  mugCoffee.rotation.x = -Math.PI / 2;
-  mugCoffee.position.y = 8.6;
-  const mugDot = new THREE.Mesh(track(new THREE.CircleGeometry(2.6, 12)), toon(PALETTE.terracotta));
-  mugDot.position.set(0, 0, 8.6);
-  const mugHandle = addOutline(
-    new THREE.Mesh(track(new THREE.TorusGeometry(5, 1.5, 8, 16, Math.PI)), toon(PALETTE.cream)),
-    1.0
-  );
-  mugHandle.rotation.z = -Math.PI / 2;
-  mugHandle.position.set(8.2, 0, 0);
-  mug.add(mugBody, mugCoffee, mugDot, mugHandle);
-
-  // 2. Keyboard (70x6x22 + InstancedMesh of 24 keycaps + amber spacebar)
-  const keyboard = new THREE.Group();
-  keyboard.name = 'prop_keyboard';
-  const kbBase = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(70, 6, 22)), toon(PALETTE.darkProp)),
-    1.2
-  );
-  const keyGeo = track(new THREE.BoxGeometry(5.6, 2.4, 4.4));
-  const keyMat = toon('#4C5269');
-  const keys = track(new THREE.InstancedMesh(keyGeo, keyMat, 24));
-  const dummy = new THREE.Object3D();
-  let kIdx = 0;
-  for (let row = 0; row < 3; row++) {
-    for (let col = 0; col < 8; col++) {
-      dummy.position.set(-25 + col * 7.2, 4.0, -5.5 + row * 5.2);
-      dummy.updateMatrix();
-      keys.setMatrixAt(kIdx++, dummy.matrix);
-    }
+  function makeMiniMug(scale = 1): THREE.Group {
+    const g = new THREE.Group();
+    const body = addOutline(
+      new THREE.Mesh(track(new THREE.CylinderGeometry(8.5 * scale, 7.8 * scale, 17 * scale, 16)), toon(PALETTE.cream)),
+      1.2 * scale
+    );
+    const coffee = new THREE.Mesh(track(new THREE.CircleGeometry(7.2 * scale, 14)), toon('#6B442A'));
+    coffee.rotation.x = -Math.PI / 2;
+    coffee.position.y = 8.6 * scale;
+    const dot = new THREE.Mesh(track(new THREE.CircleGeometry(2.6 * scale, 12)), toon(PALETTE.terracotta));
+    dot.position.set(0, 0, 8.6 * scale);
+    const handle = addOutline(
+      new THREE.Mesh(track(new THREE.TorusGeometry(5 * scale, 1.5 * scale, 8, 16, Math.PI)), toon(PALETTE.cream)),
+      1.0 * scale
+    );
+    handle.rotation.z = -Math.PI / 2;
+    handle.position.set(8.2 * scale, 0, 0);
+    g.add(body, coffee, dot, handle);
+    return g;
   }
-  keys.instanceMatrix.needsUpdate = true;
-  const spacebar = new THREE.Mesh(track(new THREE.BoxGeometry(24, 2.4, 4.0)), toon(PALETTE.amber));
-  spacebar.position.set(0, 4.0, 8.2);
-  keyboard.add(kbBase, keys, spacebar);
-  keyboard.rotation.x = 0.28;
+
+  function makeKeyboardGroup(): THREE.Group {
+    const kb = new THREE.Group();
+    const kbBase = addOutline(
+      new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(70, 6, 22))), toon(PALETTE.darkProp)),
+      1.2
+    );
+    const keyGeo = track(new THREE.BoxGeometry(5.6, 2.4, 4.4));
+    const keyMat = toon('#4C5269');
+    const keys = track(new THREE.InstancedMesh(keyGeo, keyMat, 24));
+    const dummy = new THREE.Object3D();
+    let kIdx = 0;
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 8; col++) {
+        dummy.position.set(-25 + col * 7.2, 4.0, -5.5 + row * 5.2);
+        dummy.updateMatrix();
+        keys.setMatrixAt(kIdx++, dummy.matrix);
+      }
+    }
+    keys.instanceMatrix.needsUpdate = true;
+    const spacebar = new THREE.Mesh(track(new THREE.BoxGeometry(24, 2.4, 4.0)), toon(PALETTE.amber));
+    spacebar.position.set(0, 4.0, 8.2);
+    kb.add(kbBase, keys, spacebar);
+    kb.rotation.x = 0.28;
+    return kb;
+  }
+
+  // 1. Mug
+  const mug = makeMiniMug(1);
+  mug.name = 'prop_mug';
+
+  // 2. Keyboard
+  const keyboard = makeKeyboardGroup();
+  keyboard.name = 'prop_keyboard';
 
   // 3. Open book (pages angle back toward Nene; spine sits behind outer viewer-facing crease)
   const book = new THREE.Group();
   book.name = 'prop_book';
   const leftPage = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(24, 22, 2.2)), toon(PALETTE.cream)),
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(24, 22, 2.2))), toon(PALETTE.cream)),
     1.1
   );
   leftPage.name = 'book_left_page';
   leftPage.position.set(-11, 0, 1.5);
   leftPage.rotation.y = -0.35;
   const rightPage = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(24, 22, 2.2)), toon('#DFD5C3')),
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(24, 22, 2.2))), toon('#DFD5C3')),
     1.1
   );
   rightPage.name = 'book_right_page';
@@ -152,7 +173,7 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
   const terminal = new THREE.Group();
   terminal.name = 'prop_terminal';
   const termFrame = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(60, 30, 4)), toon('#2E3345')),
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(60, 30, 4))), toon('#2E3345')),
     1.2
   );
   const termTex = track(makeTerminalTexture());
@@ -180,37 +201,131 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
   magHandle.position.set(0, -17, 0);
   magnifier.add(magRing, magLens, magHandle);
 
+  // 6. Notebook + fountain pen (writing / fiction / docs)
+  const notebookPen = new THREE.Group();
+  notebookPen.name = 'prop_notebook_pen';
+  const nbCover = addOutline(
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(46, 26, 2.6))), toon('#6E4C3E')),
+    1.1
+  );
+  const nbPaper = new THREE.Mesh(track(new THREE.BoxGeometry(42, 22, 1.4)), toon(PALETTE.cream));
+  nbPaper.position.z = 1.6;
+  const nbRibbon = new THREE.Mesh(track(new THREE.BoxGeometry(2.4, 26, 0.8)), toon(PALETTE.terracotta));
+  nbRibbon.position.set(10, -2, 2.4);
+  const penBody = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(1.4, 1.6, 22, 10)), toon(PALETTE.darkProp)),
+    0.7
+  );
+  const penNib = new THREE.Mesh(track(new THREE.ConeGeometry(1.4, 4.5, 8)), toon(PALETTE.amber));
+  penNib.rotation.x = Math.PI;
+  penNib.position.y = -13;
+  const penGroup = new THREE.Group();
+  penGroup.add(penBody, penNib);
+  penGroup.position.set(14, 3, 6);
+  penGroup.rotation.set(0.3, 0, -0.55);
+  notebookPen.add(nbCover, nbPaper, nbRibbon, penGroup);
+  notebookPen.rotation.x = -0.3;
+
+  // 7. Research books + sparkle compass (browsing / research)
+  const researchBooks = new THREE.Group();
+  researchBooks.name = 'prop_research_books';
+  const rb1 = addOutline(
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(42, 7.5, 24))), toon(PALETTE.sage)),
+    1.0
+  );
+  rb1.position.set(0, -6, 0);
+  const rb2 = addOutline(
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(36, 7, 22))), toon(PALETTE.slate)),
+    1.0
+  );
+  rb2.position.set(-2, 1.5, 0);
+  rb2.rotation.y = 0.18;
+  const rbPages = new THREE.Mesh(track(new THREE.BoxGeometry(34, 4.5, 19)), toon(PALETTE.cream));
+  rbPages.position.set(-1, 1.5, 1.6);
+  rbPages.rotation.y = 0.18;
+  const compassRing = addOutline(
+    new THREE.Mesh(track(new THREE.TorusGeometry(6.5, 1.3, 8, 18)), toon(PALETTE.amber)),
+    0.8
+  );
+  compassRing.position.set(12, 12, 4);
+  const compassStar = new THREE.Mesh(track(new THREE.OctahedronGeometry(3.4, 0)), toon('#FFE8B6'));
+  compassStar.position.set(12, 12, 4);
+  researchBooks.add(rb1, rb2, rbPages, compassRing, compassStar);
+  researchBooks.rotation.x = -0.18;
+
+  // 8. Conductor clipboard (delegating / swarm)
+  const clipboard = new THREE.Group();
+  clipboard.name = 'prop_clipboard';
+  const board = addOutline(
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(34, 40, 2.5))), toon('#7E5238')),
+    1.1
+  );
+  const sheet = new THREE.Mesh(track(new THREE.BoxGeometry(28, 32, 1.2)), toon(PALETTE.cream));
+  sheet.position.set(0, -1, 1.5);
+  const clipMetal = addOutline(
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(14, 5, 3))), toon(PALETTE.amber)),
+    0.7
+  );
+  clipMetal.position.set(0, 17, 2.2);
+  const check1 = new THREE.Mesh(track(new THREE.BoxGeometry(16, 2.2, 0.6)), toon(PALETTE.sage));
+  check1.position.set(0, 7, 2.3);
+  const check2 = new THREE.Mesh(track(new THREE.BoxGeometry(14, 2.2, 0.6)), toon(PALETTE.amber));
+  check2.position.set(-1, 0, 2.3);
+  const check3 = new THREE.Mesh(track(new THREE.BoxGeometry(18, 2.2, 0.6)), toon(PALETTE.slate));
+  check3.position.set(1, -7, 2.3);
+  clipboard.add(board, sheet, clipMetal, check1, check2, check3);
+  clipboard.rotation.x = -0.22;
+
+  // 9. Coffee + code (keyboard with steaming mug tucked on the side)
+  const coffeeCode = new THREE.Group();
+  coffeeCode.name = 'prop_coffee_code';
+  const ccKb = makeKeyboardGroup();
+  const ccMug = makeMiniMug(0.72);
+  ccMug.position.set(44, 5, 2);
+  coffeeCode.add(ccKb, ccMug);
+
   const byId: Record<ActivePropKey, THREE.Group> = {
     mug,
     keyboard,
     book,
     terminal,
     magnifier,
+    'notebook-pen': notebookPen,
+    'research-books': researchBooks,
+    clipboard,
+    'coffee-code': coffeeCode,
   };
 
   if (anchors?.chest) {
     mug.position.set(0, -10, 28);
-    anchors.chest.add(mug);
     book.position.set(0, -15, 28);
-    anchors.chest.add(book);
     terminal.position.set(0, -14, 30);
-    anchors.chest.add(terminal);
+    notebookPen.position.set(0, -15, 29);
+    researchBooks.position.set(0, -14, 29);
+    clipboard.position.set(0, -12, 29);
+    anchors.chest.add(mug, book, terminal, notebookPen, researchBooks, clipboard);
   } else {
     mug.position.set(0, 48, 28);
     book.position.set(0, 43, 28);
     terminal.position.set(0, 44, 30);
-    group.add(mug, book, terminal);
+    notebookPen.position.set(0, 43, 29);
+    researchBooks.position.set(0, 44, 29);
+    clipboard.position.set(0, 46, 29);
+    group.add(mug, book, terminal, notebookPen, researchBooks, clipboard);
   }
 
   if (anchors?.hips) {
     keyboard.position.set(0, -2, 30);
-    anchors.hips.add(keyboard);
+    coffeeCode.position.set(0, -2, 30);
+    anchors.hips.add(keyboard, coffeeCode);
   } else if (anchors?.chest) {
     keyboard.position.set(0, -24, 30);
-    anchors.chest.add(keyboard);
+    coffeeCode.position.set(0, -24, 30);
+    anchors.chest.add(keyboard, coffeeCode);
   } else {
     keyboard.position.set(0, 34, 30);
-    group.add(keyboard);
+    coffeeCode.position.set(0, 34, 30);
+    group.add(keyboard, coffeeCode);
   }
 
   if (anchors?.handR) {
@@ -223,12 +338,11 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
     group.add(magnifier);
   }
 
-  // Shop-only cozy desk props placed neatly beside Nene's feet when grounded
+  // Cozy desk props placed beside Nene's feet when grounded and stationary
   const deskHolder = new THREE.Group();
   deskHolder.name = 'desk_props_holder';
   deskHolder.position.set(-48, 0, 8);
 
-  // Desk 1: Tufted cushion
   const deskCushion = new THREE.Group();
   deskCushion.name = 'desk_prop_cushion';
   const cushBody = addOutline(
@@ -247,7 +361,6 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
   cushBtn.position.y = 7.1;
   deskCushion.add(cushBody, cushPipe, cushBtn);
 
-  // Desk 2: Warm brass desk lamp
   const deskLamp = new THREE.Group();
   deskLamp.name = 'desk_prop_lamp';
   const lampBase = addOutline(
@@ -272,7 +385,6 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
   lampBulb.position.set(4.5, 22.5, 0);
   deskLamp.add(lampBase, lampStem, lampShade, lampBulb);
 
-  // Desk 3: Potted fern
   const deskFern = new THREE.Group();
   deskFern.name = 'desk_prop_fern';
   const fernPot = addOutline(
@@ -296,7 +408,6 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
     deskFern.add(frond);
   }
 
-  // Desk 4: Gooseneck pour-over kettle
   const deskKettle = new THREE.Group();
   deskKettle.name = 'desk_prop_kettle';
   const kettleBody = addOutline(
@@ -329,11 +440,38 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
   );
   deskKettle.add(kettleBody, kettleLid, kettleKnob, kettleHandle, kettleSpout);
 
+  // Desk 5: Curled sleeping desk cat figurine
+  const deskCat = new THREE.Group();
+  deskCat.name = 'desk_prop_cat';
+  const catBody = addOutline(
+    new THREE.Mesh(track(new THREE.SphereGeometry(10.5, 14, 12)), toon('#E5D8C3')),
+    1.0
+  );
+  catBody.scale.set(1.25, 0.72, 1.0);
+  catBody.position.set(0, 7.2, 0);
+  const catHead = addOutline(
+    new THREE.Mesh(track(new THREE.SphereGeometry(6.5, 12, 10)), toon('#EFE4D2')),
+    0.9
+  );
+  catHead.position.set(7.5, 9.5, 3);
+  const catEarGeo = track(new THREE.ConeGeometry(2.4, 4.5, 8));
+  const catEarL = addOutline(new THREE.Mesh(catEarGeo, toon('#E5D8C3')), 0.5);
+  catEarL.position.set(5.2, 15.2, 3);
+  catEarL.rotation.z = 0.25;
+  const catEarR = addOutline(new THREE.Mesh(catEarGeo, toon('#E5D8C3')), 0.5);
+  catEarR.position.set(9.8, 15.2, 3);
+  catEarR.rotation.z = -0.25;
+  const catCollar = new THREE.Mesh(track(new THREE.TorusGeometry(4.8, 0.9, 6, 14)), toon(PALETTE.amber));
+  catCollar.rotation.x = Math.PI / 2;
+  catCollar.position.set(6.5, 6.2, 3);
+  deskCat.add(catBody, catHead, catEarL, catEarR, catCollar);
+
   const deskById: Record<DeskPropKey, THREE.Group> = {
     'desk-cushion': deskCushion,
     'desk-lamp': deskLamp,
     'desk-fern': deskFern,
     'desk-kettle': deskKettle,
+    'desk-cat': deskCat,
   };
   for (const g of Object.values(deskById)) {
     g.visible = false;
@@ -351,10 +489,12 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
 
   let activeDesk: string | null = null;
   let deskGrounded = true;
+  let deskMoving = false;
 
   function syncDeskVisibility() {
+    const show = deskGrounded && !deskMoving;
     for (const [key, obj] of Object.entries(deskById)) {
-      obj.visible = deskGrounded && key === activeDesk;
+      obj.visible = show && key === activeDesk;
     }
   }
 
@@ -362,6 +502,7 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
     group,
     byId,
     deskById,
+    deskHolder,
     setProp(prop: PropId) {
       for (const [key, obj] of Object.entries(byId)) {
         obj.visible = key === prop;
@@ -373,6 +514,11 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
     },
     setDeskGrounded(grounded: boolean) {
       deskGrounded = Boolean(grounded);
+      syncDeskVisibility();
+    },
+    setDeskMoving(moving: boolean) {
+      if (deskMoving === moving) return;
+      deskMoving = moving;
       syncDeskVisibility();
     },
     dispose() {

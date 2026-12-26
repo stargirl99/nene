@@ -21,7 +21,19 @@
         <button id="toggle-compact" class="icon-btn" type="button" aria-pressed="false" title="toggle compact mini view" aria-label="toggle compact mini view"></button>
         <button id="toggle-preview" class="icon-btn" type="button" aria-expanded="false" title="preview poses" aria-label="preview poses"></button>
       </div>
+      <div id="sprint-progress-bar" class="sprint-progress-bar" hidden aria-hidden="true">
+        <span id="sprint-progress-fill" class="sprint-progress-fill"></span>
+      </div>
     </header>
+
+    <div id="context-ribbon" class="context-ribbon" hidden>
+      <div class="context-ribbon-left">
+        <span id="ctx-arch-dot" class="ctx-arch-dot" aria-hidden="true"></span>
+        <span id="ctx-proj-name" class="ctx-proj-name"></span>
+        <span id="ctx-proj-arch" class="ctx-proj-arch" hidden></span>
+      </div>
+      <button id="ctx-active-intent" class="ctx-active-intent" type="button" hidden></button>
+    </div>
 
     <div id="preview-bar" class="preview-bar" hidden>
       <div id="preview-chips" class="preview-chips"></div>
@@ -36,22 +48,28 @@
         </div>
         <span id="sprint-countdown" class="sprint-countdown">ready</span>
         <div class="sprint-actions">
+          <button id="btn-sprint-pause" class="drawer-action subtle" type="button" hidden>pause</button>
           <button id="btn-sprint-toggle" class="drawer-action" type="button">start</button>
           <button id="btn-sprint-break" class="drawer-action" type="button" hidden>5m break</button>
         </div>
+      </div>
+      <div class="sprint-meta-row">
+        <button id="btn-sprint-auto" class="sprint-meta-toggle" type="button" aria-pressed="true">auto-break: on</button>
+        <span id="sprint-today" class="sprint-today">today: 0</span>
       </div>
     </div>
 
     <div id="closet-drawer" class="drawer-bar closet-drawer" hidden>
       <div class="closet-head">
         <div class="closet-cats" role="tablist" aria-label="closet categories">
-          <button class="closet-cat active" type="button" role="tab" aria-selected="true" data-cat="wear">wear</button>
-          <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="desk">desk</button>
+          <button class="closet-cat active" type="button" role="tab" aria-selected="true" data-cat="nene">nene</button>
           <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="muka">muka</button>
+          <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="desk">desk</button>
           <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="paper">paper</button>
         </div>
         <button id="toggle-narration" class="narration-pill" type="button" aria-pressed="false" title="switch between dev and cozy captions">dev</button>
       </div>
+      <div id="closet-presets" class="closet-presets" aria-label="outfit presets"></div>
       <div id="closet-grid" class="closet-grid"></div>
     </div>
 
@@ -63,6 +81,7 @@
           <div id="preview-indicator" class="preview-indicator" hidden>
             previewing a pose · <button id="exit-preview" type="button" class="inline-link">back to live</button>
           </div>
+          <div id="focus-indicator" class="focus-indicator" hidden>focus mode</div>
         </div>
 
         <div id="status-line" class="status-line" data-state="idle">
@@ -72,6 +91,18 @@
         </div>
 
         <div class="care-strip">
+          <div id="telemetry-ledger" class="telemetry-ledger" hidden>
+            <div id="tele-ctx-row" class="tele-row" hidden>
+              <span id="tele-model" class="tele-model">model</span>
+              <span class="tele-bar" aria-hidden="true"><span id="tele-ctx-fill" class="tele-bar-fill"></span></span>
+              <span id="tele-ctx-pct" class="tele-num">100% left</span>
+            </div>
+            <button id="tele-cost-row" class="tele-row tele-cost-btn" type="button" hidden title="open api value breakdown in diary">
+              <span class="tele-label">api value</span>
+              <span id="tele-cost-vals" class="tele-cost-vals">today $0.00 · 7d $0.00 · all $0.00</span>
+            </button>
+          </div>
+
           <div class="vitals">
             <div class="vital-row">
               <span class="vital-label">mood</span>
@@ -107,9 +138,13 @@
           </div>
 
           <div id="notes-strip" class="notes-strip" aria-label="pinned micro-notes">
+            <div id="notes-head" class="notes-head" hidden>
+              <span id="notes-pinned-preview" class="notes-pinned-preview"></span>
+              <button id="notes-clear-done" class="notes-clear-done" type="button" hidden>clear done</button>
+            </div>
             <div id="notes-list" class="notes-list"></div>
             <form id="note-form" class="note-form">
-              <input id="note-input" class="note-input" type="text" maxlength="80" placeholder="pin a quick note..." aria-label="add a pinned note" />
+              <input id="note-input" class="note-input" type="text" maxlength="80" placeholder="pin a quick note" aria-label="add a pinned note" />
               <button id="note-add-btn" class="note-add-btn" type="submit" aria-label="pin note">+</button>
             </form>
           </div>
@@ -117,6 +152,14 @@
       </section>
 
       <section class="feed-section">
+        <div id="swarm-roster" class="swarm-roster" hidden>
+          <button id="swarm-roster-toggle" class="swarm-roster-head" type="button" aria-expanded="true">
+            <span id="swarm-roster-title" class="swarm-roster-title">⋔ swarm</span>
+            <span id="swarm-roster-caret" class="swarm-roster-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="swarm-roster-list" class="swarm-roster-list"></div>
+        </div>
+
         <div class="folder-tabs" role="tablist">
           <button id="tab-log" class="folder-tab active" type="button" role="tab" aria-selected="true" aria-controls="activity-pane">activity</button>
           <button id="tab-work" class="folder-tab" type="button" role="tab" aria-selected="false" aria-controls="work-feed">changes</button>

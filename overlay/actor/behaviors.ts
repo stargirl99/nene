@@ -6,6 +6,7 @@ import {
   IDLE_PHYS_INPUT,
   type Behavior,
   type BrainCtx,
+  type ContextPropHint,
   type MascotState,
   type PhysInput,
   type PoseId,
@@ -16,18 +17,37 @@ import {
 
 export const FLEE_HOVER_MS = 3500;
 
-export function poseForState(state: MascotState): { pose: PoseId; prop: PropId } {
+export function poseForState(
+  state: MascotState,
+  propHint?: ContextPropHint | null
+): { pose: PoseId; prop: PropId } {
   switch (state) {
     case 'thinking':
       return { pose: 'think', prop: null };
     case 'reading':
-      return { pose: 'read', prop: 'book' };
+      return {
+        pose: 'read',
+        prop: propHint === 'research-books' ? 'research-books' : 'book',
+      };
     case 'analyzing':
+      return {
+        pose: 'inspect',
+        prop: propHint === 'research-books' ? 'research-books' : 'magnifier',
+      };
     case 'browsing':
+      return { pose: 'inspect', prop: 'research-books' };
     case 'delegating':
-      return { pose: 'inspect', prop: 'magnifier' };
+      return { pose: 'inspect', prop: 'clipboard' };
     case 'coding':
-      return { pose: 'type', prop: 'keyboard' };
+      return {
+        pose: 'type',
+        prop:
+          propHint === 'notebook-pen'
+            ? 'notebook-pen'
+            : propHint === 'coffee-code'
+              ? 'coffee-code'
+              : 'keyboard',
+      };
     case 'running':
       return { pose: 'terminal', prop: 'terminal' };
     case 'error':
@@ -223,13 +243,13 @@ function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: Phys
     return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run: true }, pose: 'fall', arrived: false };
   }
 
-  // Within single-jump height (<= 82px): approach and hop up onto the ledge
+  // Within single-jump height (<= 82px): approach closely enough for apex to clear the ledge
   if (dy <= 82 && c.body.mode === 'ground') {
-    if (Math.abs(dx) > 68) {
+    if (Math.abs(dx) > 54) {
       const fast = run && Math.abs(dx) > 44;
       return { input: moveTowardX(c.body.pos.x, tx, fast, 10), pose: fast ? 'run' : 'walk', arrived: false };
     }
-    const dir: -1 | 0 | 1 = Math.abs(dx) > 12 ? (dx > 0 ? 1 : -1) : 0;
+    const dir: -1 | 0 | 1 = Math.abs(dx) > 10 ? (dx > 0 ? 1 : -1) : 0;
     return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run: true, jump: true }, pose: 'fall', arrived: false };
   }
 
@@ -361,12 +381,21 @@ export function createBehaviors(): Behavior[] {
         return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
       }
 
-      const mapped = poseForState(c.snap.state);
+      const hint = c.propHint ?? c.snap.context?.project?.propHint ?? null;
+      const mapped = poseForState(c.snap.state, hint);
+      const expr =
+        c.snap.state === 'error'
+          ? 'error'
+          : c.snap.state === 'analyzing' || c.snap.state === 'browsing'
+            ? 'curious'
+            : c.snap.state === 'delegating'
+              ? 'smug'
+              : 'focused';
       return {
         input: IDLE_PHYS_INPUT,
         pose: mapped.pose,
         prop: mapped.prop,
-        expr: c.snap.state === 'error' ? 'error' : 'focused',
+        expr,
         done: false,
       };
     },

@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { getDiaryEntry } from './diary.mjs';
 import { appendEvent } from './events.mjs';
 import { openFileInEditor } from './open-file.mjs';
-import { ensureOverlay } from '../overlay/launcher.mjs';
+import { readAgentDetail } from './swarm-watcher.mjs';
+import { ensureOverlay, isOverlayRunning } from '../overlay/launcher.mjs';
 import { loadPrefs, savePrefs } from '../overlay/prefs.mjs';
 import {
   SNACKS,
@@ -19,7 +20,7 @@ import {
   resolveDataDir,
   sanitizePrefsPatch,
 } from './state.mjs';
-import { readRecentEvents, turnSteps } from './turn.mjs';
+import { readTurnSteps } from './turn.mjs';
 
 const APP_URI = 'ui://muka-pet/app.html';
 const APP_MIME = 'text/html;profile=mcp-app';
@@ -59,9 +60,14 @@ function readAppHtml() {
 }
 
 function getSnapshot() {
-  const { state } = loadSnapshot(DATA_DIR);
-  const snap = hydrateSnapshot(deriveSnapshot(state));
+  const { state } = loadSnapshot(DATA_DIR, { foldDiary: !isOverlayRunning(DATA_DIR) });
   const safePrefs = pickSafePrefs(loadPrefs(DATA_DIR));
+  const snap = hydrateSnapshot(deriveSnapshot(state), {
+    dataDir: DATA_DIR,
+    prefs: safePrefs,
+    rawState: state,
+    stateRef: state,
+  });
   snap.prefs = safePrefs;
   snap.outfit = safePrefs.outfit;
   return snap;
@@ -285,6 +291,7 @@ server.registerTool(
     _meta: APP_ONLY,
   },
   async (args) => {
+    loadSnapshot(DATA_DIR, { foldDiary: !isOverlayRunning(DATA_DIR) });
     const entry = getDiaryEntry(DATA_DIR, typeof args?.date === 'string' ? args.date : undefined);
     return {
       content: [{ type: 'text', text: entry.markdown }],
@@ -303,7 +310,7 @@ server.registerTool(
   },
   async () => {
     const { state } = loadSnapshot(DATA_DIR);
-    const steps = enrichTurnSteps(turnSteps(readRecentEvents(DATA_DIR), state.activeConv), state.workspacePath);
+    const steps = enrichTurnSteps(readTurnSteps(DATA_DIR, state.activeConv), state.workspacePath);
     return {
       content: [{ type: 'text', text: `${steps.length} steps` }],
       structuredContent: { conv: state.activeConv || '', steps },
@@ -348,6 +355,24 @@ server.registerTool(
   }
 );
 
+const OUTFIT_SCHEMA = z.object({
+  head: z.string().nullable().optional(),
+  neck: z.string().nullable().optional(),
+  outerwear: z.string().nullable().optional(),
+  hoodie: z.string().nullable().optional(),
+  muka: z.string().nullable().optional(),
+  desk: z.string().nullable().optional(),
+  mukaSkin: z.string().nullable().optional(),
+});
+
+const PRESET_SCHEMA = z
+  .object({
+    name: z.string().optional(),
+    outfit: OUTFIT_SCHEMA.optional(),
+    paperTheme: z.string().optional(),
+  })
+  .nullable();
+
 server.registerTool(
   'app_set_prefs',
   {
@@ -356,27 +381,25 @@ server.registerTool(
     inputSchema: {
       focusMode: z.boolean().optional(),
       sprintEndsAt: z.number().nonnegative().optional(),
+      sprintPausedRemainingMs: z.number().nonnegative().optional(),
       sprintPreset: z.union([z.literal(15), z.literal(25), z.literal(50)]).optional(),
       sprintPhase: z.enum(['focus', 'break']).optional(),
-      paperTheme: z.enum(['default', 'ivory', 'matcha', 'midnight', 'sakura']).optional(),
+      sprintAutoBreak: z.boolean().optional(),
+      sprintAutoFocus: z.boolean().optional(),
+      sprintsCompletedToday: z.number().nonnegative().optional(),
+      sprintsDate: z.string().optional(),
+      pinnedNoteId: z.string().nullable().optional(),
+      paperTheme: z.string().optional(),
       narration: z.enum(['dev', 'cozy']).optional(),
-      outfit: z
-        .object({
-          head: z.string().nullable().optional(),
-          neck: z.string().nullable().optional(),
-          muka: z.string().nullable().optional(),
-          hoodie: z.string().nullable().optional(),
-          desk: z.string().nullable().optional(),
-          mukaSkin: z.string().nullable().optional(),
-        })
-        .optional(),
+      outfit: OUTFIT_SCHEMA.optional(),
+      outfitPresets: z.array(PRESET_SCHEMA).max(3).optional(),
     },
     _meta: APP_ONLY,
   },
   async (args) => {
     const { state } = loadSnapshot(DATA_DIR);
     const patch = sanitizePrefsPatch(args, state);
-    savePrefs(DATA_DIR, patch);
+    savePrefs(DATA_DIR, patch, { updatedBy: 'pane' });
     const snap = getSnapshot();
     return {
       content: [{ type: 'text', text: 'updated' }],
@@ -463,6 +486,31 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: result.ok ? `opened ${result.filePath}:${result.line}` : result.error || 'failed' }],
       structuredContent: result,
+    };
+  }
+);
+
+server.registerTool(
+  'app_get_agent_detail',
+  {
+    title: 'Get live subagent or swarm worker detail',
+    description: 'App-only handler returning redacted live transcript activity, board posts, and token usage for one worker or subagent.',
+    inputSchema: {
+      id: z.string(),
+    },
+    _meta: APP_ONLY,
+  },
+  async (args) => {
+    const { state } = loadSnapshot(DATA_DIR);
+    const id = typeof args?.id === 'string' ? args.id.trim() : '';
+    const detail = readAgentDetail({
+      transcriptPath: state.transcriptPath || '',
+      activeConv: state.activeConv || '',
+      childId: id,
+    });
+    return {
+      content: [{ type: 'text', text: detail ? `${detail.label} (${detail.workerStatus})` : 'not found' }],
+      structuredContent: detail || { id, notFound: true },
     };
   }
 );

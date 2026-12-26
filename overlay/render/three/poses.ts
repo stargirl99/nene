@@ -24,13 +24,19 @@ export const POSES: Record<PoseId, PoseDef> = {
       forearmL: [-12, 0, 0],
       forearmR: [-12, 0, 0],
     },
-    hz: 0.45,
+    hz: 0.42,
     cycle: (p) => {
+      // Layered dual-frequency idle gives organic weight shift & curiosity sway.
       const s = Math.sin(p);
+      const s2 = Math.sin(p * 0.43 + 1.1);
       return {
-        head: [0, 0, s * 2.2],
-        upperArmL: [-4 + s * 2, 0, -10 - s * 1.2],
-        upperArmR: [-4 - s * 2, 0, 10 + s * 1.2],
+        hips: [0, s2 * 2.5, s * 1.1],
+        spine: [0, -s2 * 1.5, -s * 0.8],
+        head: [Math.sin(p * 0.65) * 1.8, s2 * 3.8, s * 2.4],
+        upperArmL: [-4 + s * 2.2, 0, -10 - s * 1.4],
+        upperArmR: [-4 - s * 2.2, 0, 10 + s * 1.4],
+        forearmL: [-12 + s2 * 3, 0, 0],
+        forearmR: [-12 - s2 * 3, 0, 0],
       };
     },
   },
@@ -42,12 +48,12 @@ export const POSES: Record<PoseId, PoseDef> = {
       upperArmL: [0, 0, -9],
       upperArmR: [0, 0, 9],
     },
-    hz: 1.55,
+    // Tuned to 1.12 Hz so 51px/cycle stride matches PHYS.WALK = 54 px/s with minimal foot slip.
+    hz: 1.12,
     hipsY: -1.5,
-    hipsBob: 3.5,
+    hipsBob: 3.2,
     bobMode: 'stride',
     cycle: (p) => {
-      // Negative X swings limb forward (+Z); positive X bends knee backward (-Z).
       const s = Math.sin(p);
       const liftL = Math.max(0, Math.cos(p - 0.35));
       const liftR = Math.max(0, -Math.cos(p - 0.35));
@@ -76,7 +82,7 @@ export const POSES: Record<PoseId, PoseDef> = {
       chest: [11, 0, 0],
       head: [-9, 0, 0],
     },
-    hz: 2.65,
+    hz: 2.6,
     hipsY: -2.5,
     hipsBob: 5.5,
     bobMode: 'stride',
@@ -114,7 +120,11 @@ export const POSES: Record<PoseId, PoseDef> = {
       forearmL: [-24, 0, 0],
       forearmR: [-24, 0, 0],
     },
+    hz: 0.45,
     hipsY: -14,
+    cycle: (p) => ({
+      head: [Math.sin(p * 0.7) * 1.8, Math.sin(p * 0.4) * 3, Math.sin(p) * 1.8],
+    }),
   },
 
   'sit-ledge': {

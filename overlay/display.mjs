@@ -48,7 +48,7 @@ export function pickDisplay(displays, point) {
   return best;
 }
 
-export function dockBounds(workArea, size = { w: 300, h: 176 }, margin = 16) {
+export function dockBounds(workArea, size = { w: 320, h: 196 }, margin = 16) {
   const w = Math.min(size.w, Math.max(200, workArea.width - margin * 2));
   const h = Math.min(size.h, Math.max(120, workArea.height - margin * 2));
   const x = Math.round(workArea.x + workArea.width - w - margin);

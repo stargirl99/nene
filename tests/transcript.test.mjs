@@ -385,4 +385,44 @@ test('hydrateCommandsFromTranscript reserves cached records so a newer same-seco
   }
 });
 
+test('transcript supports IDE RUN_COMMAND records and multi-UUID swarm add responses', async () => {
+  const { findAllSpawnedConversations } = await import('../server/transcript.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-ide-tr-'));
+  try {
+    clearTranscriptCache();
+    const p = path.join(dir, 'transcript.jsonl');
+    fs.writeFileSync(
+      p,
+      [
+        JSON.stringify({
+          type: 'RUN_COMMAND',
+          created_at: '2026-12-26T08:00:02Z',
+          content: 'Command exited with code 0.\n\nCommand output:\nide-cmd-ok',
+        }),
+        JSON.stringify({
+          type: 'GENERIC',
+          created_at: '2026-12-26T08:00:05Z',
+          content:
+            '{"status":"added","workers":[{"name":"w-1","conversation_id":"11111111-1111-1111-1111-111111111111"},{"name":"w-2","conversation_id":"22222222-2222-2222-2222-222222222222"}]}',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const out = findToolOutput(p, '2026-12-26T08:00:00Z');
+    assert.ok(out);
+    assert.equal(out.exitCode, 0);
+    assert.equal(out.output, 'ide-cmd-ok');
+
+    const spawns = findAllSpawnedConversations(p, '2026-12-26T08:00:00Z');
+    assert.equal(spawns.length, 2);
+    assert.deepEqual(
+      spawns.map((s) => s.conversationId).sort(),
+      ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222']
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

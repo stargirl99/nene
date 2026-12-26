@@ -30,12 +30,12 @@ export const RIM_COLORS = {
 };
 
 let sharedGradient: THREE.DataTexture | null = null;
+let sharedSkinGradient: THREE.DataTexture | null = null;
 const toonCache = new Map<string, THREE.MeshToonMaterial>();
 const outlineMaterialCache = new Map<string, THREE.MeshBasicMaterial>();
 
 function getToonGradient(): THREE.DataTexture {
   if (sharedGradient) return sharedGradient;
-  // 4-band warm cel ramp: deep cool shadow, soft mid-shadow, crisp midtone, warm sunlit highlight
   const data = new Uint8Array([
     122, 118, 134, 255,
     176, 174, 184, 255,
@@ -48,6 +48,24 @@ function getToonGradient(): THREE.DataTexture {
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
   sharedGradient = tex;
+  return tex;
+}
+
+function getSkinToonGradient(): THREE.DataTexture {
+  if (sharedSkinGradient) return sharedSkinGradient;
+  // Warm peach cel ramp avoids greyish shadow tint on skin tones.
+  const data = new Uint8Array([
+    208, 174, 162, 255,
+    234, 210, 198, 255,
+    248, 236, 228, 255,
+    255, 252, 248, 255,
+  ]);
+  const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  sharedSkinGradient = tex;
   return tex;
 }
 
@@ -78,16 +96,16 @@ outgoingLight += rimCol * rimFresnel * uRimStrength;
 
 export function toon(
   color: string,
-  extra?: Partial<THREE.MeshToonMaterialParameters> & { rimStrength?: number }
+  extra?: Partial<THREE.MeshToonMaterialParameters> & { rimStrength?: number; warmSkin?: boolean }
 ): THREE.MeshToonMaterial {
   if (!extra) {
     const cached = toonCache.get(color);
     if (cached) return cached;
   }
-  const { rimStrength = 0.28, ...matParams } = extra ?? {};
+  const { rimStrength = 0.28, warmSkin = false, ...matParams } = extra ?? {};
   const mat = new THREE.MeshToonMaterial({
     color: new THREE.Color(color),
-    gradientMap: getToonGradient(),
+    gradientMap: warmSkin ? getSkinToonGradient() : getToonGradient(),
     ...matParams,
   });
   attachFresnelRim(mat, rimStrength);
@@ -95,6 +113,48 @@ export function toon(
     toonCache.set(color, mat);
   }
   return mat;
+}
+
+export function skinToon(color: string): THREE.MeshToonMaterial {
+  const key = `skin:${color}`;
+  const cached = toonCache.get(key);
+  if (cached) return cached;
+  const mat = toon(color, { warmSkin: true, rimStrength: 0.2 });
+  toonCache.set(key, mat);
+  return mat;
+}
+
+/**
+ * Averages normals across coincident vertices so BackSide outline extrusion stays closed at seams.
+ */
+export function weldOutlineNormals(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const pos = geo.attributes.position;
+  if (!pos || pos.count === 0) return geo;
+  geo.computeVertexNormals();
+  const norm = geo.attributes.normal;
+  if (!norm) return geo;
+
+  const buckets = new Map<string, [number, number, number]>();
+  const keys: string[] = new Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const k = `${Math.round(pos.getX(i) * 20)},${Math.round(pos.getY(i) * 20)},${Math.round(pos.getZ(i) * 20)}`;
+    keys[i] = k;
+    const acc = buckets.get(k);
+    if (acc) {
+      acc[0] += norm.getX(i);
+      acc[1] += norm.getY(i);
+      acc[2] += norm.getZ(i);
+    } else {
+      buckets.set(k, [norm.getX(i), norm.getY(i), norm.getZ(i)]);
+    }
+  }
+  for (let i = 0; i < pos.count; i++) {
+    const acc = buckets.get(keys[i])!;
+    const len = Math.hypot(acc[0], acc[1], acc[2]) || 1;
+    norm.setXYZ(i, acc[0] / len, acc[1] / len, acc[2] / len);
+  }
+  norm.needsUpdate = true;
+  return geo;
 }
 
 function getOutlineMaterial(px: number): THREE.MeshBasicMaterial {

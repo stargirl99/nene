@@ -4,7 +4,7 @@
   "description": "Antigravity companion plugin and desktop shimeji overlay (Nene & Muka)",
   "type": "module",
   "scripts": {
-    "test": "node --test \"tests/*.test.mjs\"",
+    "test": "node scripts/run-tests.mjs",
     "build:ui": "node scripts/build-ui.mjs",
     "build": "npm run build:ui",
     "install-plugin": "node scripts/install-plugin.mjs",

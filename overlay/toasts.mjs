@@ -30,8 +30,14 @@ export function formatLongDuration(ms) {
 export function toastFor(ev, snap, ctx = {}) {
   if (!ev || ev.kind !== 'stop') return null;
 
-  const { agFocused = false, focusMode = false, lastToastAt = 0, now = Date.now() } = ctx;
-  if (agFocused || focusMode) return null;
+  const {
+    agFocused = false,
+    focusMode = false,
+    sprintActive = false,
+    lastToastAt = 0,
+    now = Date.now(),
+  } = ctx;
+  if (agFocused || focusMode || sprintActive) return null;
   if (lastToastAt > 0 && now - lastToastAt < THROTTLE_MS) return null;
 
   const activeConv = snap?.activeConv || '';
@@ -119,4 +125,3 @@ export function longCmdToastFor(durationMs, ok = true, ctx = {}) {
     kind: ok ? 'long-cmd-done' : 'long-cmd-error',
   };
 }
-

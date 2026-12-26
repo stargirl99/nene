@@ -33,6 +33,7 @@ hljs.registerLanguage('plaintext', plaintext);
 const MAX_CARDS = 3;
 const FADE_MS = 10000;
 const RUNNING_CMD_FADE_MS = 25000;
+const HIGHLIGHT_CACHE_MAX = 256;
 
 interface CardEntry {
   item: WorkItem;
@@ -42,6 +43,7 @@ interface CardEntry {
   remainingMs: number;
   timerStartedAt: number;
   timerId: number | null;
+  openedTimerId: number | null;
 }
 
 let stackEl: HTMLElement | null = null;
@@ -49,6 +51,7 @@ let streamSafeMode = false;
 let openFileHandler: ((target: OpenFileRequest) => void) | null = null;
 const entries = new Map<string, CardEntry>();
 let order: string[] = [];
+const highlightCache = new Map<string, string>();
 
 function canOpenItem(item: WorkItem): boolean {
   return (
@@ -64,11 +67,25 @@ export function setWorkStackStreamSafe(on: boolean) {
 
 function highlightLine(text: string, lang: string): string {
   const safeLang = hljs.getLanguage(lang) ? lang : 'plaintext';
-  try {
-    return hljs.highlight(text, { language: safeLang, ignoreIllegals: true }).value;
-  } catch {
-    return text.replace(/[&<>]/g, (ch) => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;'));
+  const cacheKey = `${safeLang}\0${text}`;
+  const cached = highlightCache.get(cacheKey);
+  if (cached !== undefined) {
+    highlightCache.delete(cacheKey);
+    highlightCache.set(cacheKey, cached);
+    return cached;
   }
+  let html: string;
+  try {
+    html = hljs.highlight(text, { language: safeLang, ignoreIllegals: true }).value;
+  } catch {
+    html = text.replace(/[&<>]/g, (ch) => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;'));
+  }
+  if (highlightCache.size >= HIGHLIGHT_CACHE_MAX) {
+    const oldest = highlightCache.keys().next().value;
+    if (oldest !== undefined) highlightCache.delete(oldest);
+  }
+  highlightCache.set(cacheKey, html);
+  return html;
 }
 
 function copyToClipboard(text: string): void {
@@ -309,6 +326,10 @@ function clearTimer(entry: CardEntry) {
     window.clearTimeout(entry.timerId);
     entry.timerId = null;
   }
+  if (entry.openedTimerId !== null) {
+    window.clearTimeout(entry.openedTimerId);
+    entry.openedTimerId = null;
+  }
 }
 
 function removeCard(id: string) {
@@ -373,6 +394,7 @@ export function pushWorkCard(item: WorkItem) {
     remainingMs: isPendingCmd ? RUNNING_CMD_FADE_MS : FADE_MS,
     timerStartedAt: performance.now(),
     timerId: null,
+    openedTimerId: null,
   };
 
   el.addEventListener('mouseenter', () => {
@@ -399,7 +421,11 @@ export function pushWorkCard(item: WorkItem) {
         matchLine: entry.item.matchLine,
       });
       entry.el.classList.add('wc-opened');
-      window.setTimeout(() => entry.el.classList.remove('wc-opened'), 650);
+      if (entry.openedTimerId !== null) window.clearTimeout(entry.openedTimerId);
+      entry.openedTimerId = window.setTimeout(() => {
+        entry.openedTimerId = null;
+        entry.el.classList.remove('wc-opened');
+      }, 650);
       return;
     }
     if (streamSafeMode || entry.item.kind === 'read') return;

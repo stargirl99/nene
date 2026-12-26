@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { migrateOutfit } from './wardrobe.mjs';
 
 export const PREFS_FILE = 'overlay-prefs.json';
 
@@ -8,8 +9,13 @@ export const NARRATION_VALUES = ['dev', 'cozy'];
 export const PAPER_THEME_VALUES = ['default', 'ivory', 'matcha', 'midnight', 'sakura'];
 export const SPRINT_PRESET_VALUES = [15, 25, 50];
 export const SPRINT_PHASE_VALUES = ['focus', 'break'];
+export const UPDATED_BY_VALUES = ['overlay', 'pane', 'float', 'system'];
+export const MAX_OUTFIT_PRESETS = 3;
 
 export const DEFAULT_PREFS = {
+  rev: 0,
+  updatedAt: 0,
+  updatedBy: 'system',
   focusMode: false,
   dockEnabled: true,
   voice: true,
@@ -28,45 +34,75 @@ export const DEFAULT_PREFS = {
   outfit: {
     head: null,
     neck: null,
-    muka: null,
+    outerwear: null,
     hoodie: null,
+    muka: null,
     desk: null,
     mukaSkin: null,
   },
+  outfitPresets: [null, null, null],
   layout: null,
   breakNudges: true,
   autostart: true,
   dismissedAt: 0,
   lastMemoryDate: '',
   sprintEndsAt: 0,
+  sprintPausedRemainingMs: 0,
   sprintPreset: 25,
   sprintPhase: 'focus',
+  sprintAutoBreak: true,
+  sprintAutoFocus: false,
+  sprintsCompletedToday: 0,
+  sprintsDate: '',
+  pinnedNoteId: null,
 };
 
-function sanitizeSlot(v) {
-  return typeof v === 'string' && v.trim() ? v.trim() : null;
+function sanitizePreset(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name =
+    typeof raw.name === 'string' && raw.name.trim()
+      ? raw.name.trim().slice(0, 24)
+      : 'look';
+  const outfit = migrateOutfit(raw.outfit);
+  const out = { name, outfit };
+  if (typeof raw.paperTheme === 'string' && PAPER_THEME_VALUES.includes(raw.paperTheme.trim())) {
+    out.paperTheme = raw.paperTheme.trim();
+  }
+  return out;
+}
+
+function sanitizeOutfitPresets(raw, fallback) {
+  const src = Array.isArray(raw) ? raw : Array.isArray(fallback) ? fallback : [];
+  const out = [];
+  for (let i = 0; i < MAX_OUTFIT_PRESETS; i++) {
+    out.push(sanitizePreset(src[i]));
+  }
+  return out;
 }
 
 export function mergePrefs(base, patch) {
-  if (!patch || typeof patch !== 'object') {
-    return structuredClone(base);
-  }
-  const rawOutfit = {
-    ...base.outfit,
-    ...(patch.outfit && typeof patch.outfit === 'object' ? patch.outfit : {}),
-  };
-  const merged = {
+  const migratedBase = {
     ...structuredClone(base),
-    ...patch,
-    outfit: {
-      head: sanitizeSlot(rawOutfit.head),
-      neck: sanitizeSlot(rawOutfit.neck),
-      muka: sanitizeSlot(rawOutfit.muka),
-      hoodie: sanitizeSlot(rawOutfit.hoodie),
-      desk: sanitizeSlot(rawOutfit.desk),
-      mukaSkin: sanitizeSlot(rawOutfit.mukaSkin),
-    },
+    outfit: migrateOutfit(base?.outfit),
+    outfitPresets: sanitizeOutfitPresets(base?.outfitPresets, DEFAULT_PREFS.outfitPresets),
   };
+  if (!patch || typeof patch !== 'object') {
+    return migratedBase;
+  }
+
+  const patchOutfit = patch.outfit && typeof patch.outfit === 'object' ? patch.outfit : null;
+  const rawOutfit = patchOutfit ? { ...migratedBase.outfit, ...patchOutfit } : migratedBase.outfit;
+
+  const merged = {
+    ...migratedBase,
+    ...patch,
+    outfit: migrateOutfit(rawOutfit),
+    outfitPresets:
+      'outfitPresets' in patch
+        ? sanitizeOutfitPresets(patch.outfitPresets, migratedBase.outfitPresets)
+        : migratedBase.outfitPresets,
+  };
+
   if (merged.renderer !== 'svg' && merged.renderer !== '3d') {
     merged.renderer = 'svg';
   }
@@ -88,13 +124,33 @@ export function mergePrefs(base, patch) {
   if (!SPRINT_PHASE_VALUES.includes(merged.sprintPhase)) {
     merged.sprintPhase = DEFAULT_PREFS.sprintPhase;
   }
+  if (!UPDATED_BY_VALUES.includes(merged.updatedBy)) {
+    merged.updatedBy = DEFAULT_PREFS.updatedBy;
+  }
   if (typeof merged.volume !== 'number' || Number.isNaN(merged.volume)) {
     merged.volume = DEFAULT_PREFS.volume;
   } else {
     merged.volume = Math.max(0, Math.min(1, merged.volume));
   }
+
+  merged.rev =
+    typeof merged.rev === 'number' && Number.isFinite(merged.rev) && merged.rev >= 0
+      ? Math.floor(merged.rev)
+      : 0;
+  merged.updatedAt =
+    typeof merged.updatedAt === 'number' && Number.isFinite(merged.updatedAt) && merged.updatedAt >= 0
+      ? Math.floor(merged.updatedAt)
+      : 0;
+  merged.focusMode = Boolean(merged.focusMode);
+  merged.dockEnabled = Boolean(merged.dockEnabled);
+  merged.voice = Boolean(merged.voice);
   merged.foley = Boolean(merged.foley);
+  merged.roam = Boolean(merged.roam);
+  merged.bubble = Boolean(merged.bubble);
   merged.seasonal = Boolean(merged.seasonal);
+  merged.onlyInAntigravity = Boolean(merged.onlyInAntigravity);
+  merged.streamWindow = Boolean(merged.streamWindow);
+  merged.breakNudges = Boolean(merged.breakNudges);
   merged.autostart = Boolean(merged.autostart);
   merged.dismissedAt =
     typeof merged.dismissedAt === 'number' && Number.isFinite(merged.dismissedAt) && merged.dismissedAt >= 0
@@ -105,6 +161,26 @@ export function mergePrefs(base, patch) {
     typeof merged.sprintEndsAt === 'number' && Number.isFinite(merged.sprintEndsAt) && merged.sprintEndsAt >= 0
       ? merged.sprintEndsAt
       : 0;
+  merged.sprintPausedRemainingMs =
+    typeof merged.sprintPausedRemainingMs === 'number' &&
+    Number.isFinite(merged.sprintPausedRemainingMs) &&
+    merged.sprintPausedRemainingMs >= 0
+      ? Math.floor(merged.sprintPausedRemainingMs)
+      : 0;
+  merged.sprintAutoBreak = Boolean(merged.sprintAutoBreak);
+  merged.sprintAutoFocus = Boolean(merged.sprintAutoFocus);
+  merged.sprintsCompletedToday =
+    typeof merged.sprintsCompletedToday === 'number' &&
+    Number.isFinite(merged.sprintsCompletedToday) &&
+    merged.sprintsCompletedToday >= 0
+      ? Math.floor(merged.sprintsCompletedToday)
+      : 0;
+  merged.sprintsDate = typeof merged.sprintsDate === 'string' ? merged.sprintsDate : '';
+  merged.pinnedNoteId =
+    typeof merged.pinnedNoteId === 'string' && merged.pinnedNoteId.trim()
+      ? merged.pinnedNoteId.trim()
+      : null;
+
   return merged;
 }
 
@@ -120,17 +196,39 @@ export function loadPrefs(dataDir) {
   }
 }
 
-export function savePrefs(dataDir, patch) {
+export function savePrefs(dataDir, patch, opts = {}) {
   const current = loadPrefs(dataDir);
-  const next = mergePrefs(current, patch);
+  const source =
+    (typeof patch?.updatedBy === 'string' && UPDATED_BY_VALUES.includes(patch.updatedBy) && patch.updatedBy) ||
+    (typeof opts?.updatedBy === 'string' && UPDATED_BY_VALUES.includes(opts.updatedBy) && opts.updatedBy) ||
+    current.updatedBy ||
+    'overlay';
+  const nextRev = Math.max(current.rev || 0, Number(patch?.rev) || 0) + 1;
+  const next = mergePrefs(current, {
+    ...(patch && typeof patch === 'object' ? patch : {}),
+    rev: nextRev,
+    updatedAt: Date.now(),
+    updatedBy: source,
+  });
   if (!dataDir) return next;
 
   const filePath = path.join(dataDir, PREFS_FILE);
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const payload = JSON.stringify(next, null, 2);
   try {
     fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
-    fs.renameSync(tmpPath, filePath);
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    try {
+      fs.renameSync(tmpPath, filePath);
+    } catch {
+      // Windows AV/concurrent readers can transiently lock rename target; retry direct write once.
+      fs.writeFileSync(filePath, payload, 'utf8');
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
   } catch {
     try {
       fs.unlinkSync(tmpPath);
@@ -140,4 +238,3 @@ export function savePrefs(dataDir, patch) {
   }
   return next;
 }
-

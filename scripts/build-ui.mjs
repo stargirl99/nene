@@ -71,6 +71,32 @@ const finalDock = dkTemplate
 
 fs.writeFileSync(path.join(distDir, 'dock.html'), finalDock, 'utf8');
 
+// 2c. Bundle Subagent Inspector window UI into single self-contained dist/agent.html
+let agentKb = '';
+const agentHtmlPath = path.join(root, 'overlay', 'agent.html');
+const agentTsPath = path.join(root, 'overlay', 'agent.ts');
+const agentCssPath = path.join(root, 'overlay', 'agent.css');
+if (fs.existsSync(agentHtmlPath) && fs.existsSync(agentTsPath)) {
+  const agentResult = await esbuild.build({
+    entryPoints: [agentTsPath],
+    bundle: true,
+    minify: true,
+    format: 'iife',
+    target: ['es2022'],
+    write: false,
+  });
+  const agJs = agentResult.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
+  const agCss = `${sharedCss}${fs.existsSync(agentCssPath) ? fs.readFileSync(agentCssPath, 'utf8') : ''}`;
+  const agTemplate = fs.readFileSync(agentHtmlPath, 'utf8');
+  const finalAgent = agTemplate
+    .replace('/*__AGENT_CSS__*/', () => agCss)
+    .replace('/*__INLINE_CSS__*/', () => agCss)
+    .replace('/*__AGENT_JS__*/', () => agJs)
+    .replace('/*__INLINE_JS__*/', () => agJs);
+  fs.writeFileSync(path.join(distDir, 'agent.html'), finalAgent, 'utf8');
+  agentKb = (Buffer.byteLength(finalAgent, 'utf8') / 1024).toFixed(1);
+}
+
 // 3. Bundle MCP server into a single self-contained ESM file
 await esbuild.build({
   entryPoints: [path.join(root, 'server', 'index.mjs')],
@@ -88,4 +114,5 @@ const htmlKb = (Buffer.byteLength(finalHtml, 'utf8') / 1024).toFixed(1);
 const ovKb = (Buffer.byteLength(finalOverlay, 'utf8') / 1024).toFixed(1);
 const dkKb = (Buffer.byteLength(finalDock, 'utf8') / 1024).toFixed(1);
 const srvKb = (fs.statSync(path.join(distDir, 'server.mjs')).size / 1024).toFixed(1);
-console.log(`Built dist/app.html (${htmlKb} KiB), dist/overlay.html (${ovKb} KiB), dist/dock.html (${dkKb} KiB), dist/server.mjs (${srvKb} KiB)`);
+const agentPart = agentKb ? `, dist/agent.html (${agentKb} KiB)` : '';
+console.log(`Built dist/app.html (${htmlKb} KiB), dist/overlay.html (${ovKb} KiB), dist/dock.html (${dkKb} KiB)${agentPart}, dist/server.mjs (${srvKb} KiB)`);

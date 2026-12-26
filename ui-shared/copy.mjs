@@ -10,5 +10,8 @@ export const COPY = {
   approvalHead: 'needs your ok',
   notesEmpty: 'pin up to 3 quick reminders.',
   recapCopied: 'copied standup recap.',
+  focusBanner: 'focus mode active · keeping quiet',
+  swarmEmpty: 'no helper agents active right now.',
+  contextLow: 'context window running low',
 };
 

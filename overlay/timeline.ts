@@ -69,6 +69,7 @@ export interface TimelinePanel {
   open(steps: TimelineStep[], anchor: { x: number; y: number }, opts?: TimelineOptions): void;
   update(steps: TimelineStep[]): void;
   close(restoreFocus?: boolean): void;
+  destroy(): void;
 }
 
 function formatClock(ts: number): string {
@@ -109,10 +110,14 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
   let openState = false;
   let currentSteps: TimelineStep[] = [];
   let expandedIndex = -1;
+  let focusedIndex = -1;
   let options: TimelineOptions = {};
+  let stepButtons: HTMLButtonElement[] = [];
 
-  function render(): void {
+  function render(preserveScroll = false, restoreFocusIdx = -1): void {
+    const prevScroll = preserveScroll ? list.scrollTop : 0;
     list.textContent = '';
+    stepButtons = [];
 
     if (currentSteps.length === 0) {
       const empty = document.createElement('div');
@@ -160,10 +165,12 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
 
       btn.append(meta, reasonEl);
       btn.addEventListener('click', () => {
+        focusedIndex = idx;
         expandedIndex = expandedIndex === idx ? -1 : idx;
-        render();
+        render(true, idx);
         options.onReplay?.(step);
       });
+      stepButtons.push(btn);
 
       row.appendChild(btn);
 
@@ -313,6 +320,12 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
 
       list.appendChild(row);
     });
+    if (preserveScroll && prevScroll > 0) {
+      list.scrollTop = prevScroll;
+    }
+    if (restoreFocusIdx >= 0 && stepButtons[restoreFocusIdx]) {
+      stepButtons[restoreFocusIdx].focus();
+    }
   }
 
   function positionNear(anchor: { x: number; y: number }): void {
@@ -341,14 +354,26 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
     options.onClose?.(restoreFocus);
   }
 
-  closeBtn.addEventListener('click', () => close(true));
-
-  window.addEventListener('keydown', (e) => {
-    if (openState && e.key === 'Escape') {
+  function onKeyDown(e: KeyboardEvent): void {
+    if (!openState) return;
+    if (e.key === 'Escape') {
       e.preventDefault();
       close(true);
+      return;
     }
-  });
+    if (!stepButtons.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      if (e.key === 'Home') focusedIndex = 0;
+      else if (e.key === 'End') focusedIndex = stepButtons.length - 1;
+      else if (e.key === 'ArrowDown') focusedIndex = (focusedIndex + 1 + stepButtons.length) % stepButtons.length;
+      else focusedIndex = (focusedIndex - 1 + stepButtons.length) % stepButtons.length;
+      stepButtons[focusedIndex]?.focus();
+    }
+  }
+
+  closeBtn.addEventListener('click', () => close(true));
+  window.addEventListener('keydown', onKeyDown);
 
   return {
     el,
@@ -357,20 +382,30 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
       options = opts;
       currentSteps = Array.isArray(steps) ? steps : [];
       expandedIndex = currentSteps.length > 0 ? 0 : -1;
+      focusedIndex = expandedIndex;
       openState = true;
       el.hidden = false;
-      render();
+      render(false);
       positionNear(anchor);
-      closeBtn.focus();
+      if (stepButtons[0]) stepButtons[0].focus();
+      else closeBtn.focus();
     },
     update(steps) {
       currentSteps = Array.isArray(steps) ? steps : [];
       if (expandedIndex >= currentSteps.length) {
         expandedIndex = currentSteps.length - 1;
       }
-      if (openState) render();
+      if (focusedIndex >= currentSteps.length) {
+        focusedIndex = currentSteps.length - 1;
+      }
+      if (openState) render(true);
     },
     close,
+    destroy() {
+      close(false);
+      window.removeEventListener('keydown', onKeyDown);
+      el.remove();
+    },
   };
 }
 

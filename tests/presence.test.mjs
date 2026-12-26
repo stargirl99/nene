@@ -80,6 +80,32 @@ test('nextPresence follows rule priority', () => {
     }),
     'hidden'
   );
+
+  // 5. onlyInAntigravity=false keeps stage visible while unfocused (unless minimized or userHidden)
+  assert.equal(
+    nextPresence({
+      agFound: true,
+      agMinimized: false,
+      agFocused: false,
+      overlayFocused: false,
+      userHidden: false,
+      dockEnabled: true,
+      onlyInAntigravity: false,
+    }),
+    'stage'
+  );
+  assert.equal(
+    nextPresence({
+      agFound: true,
+      agMinimized: true,
+      agFocused: false,
+      overlayFocused: false,
+      userHidden: false,
+      dockEnabled: true,
+      onlyInAntigravity: false,
+    }),
+    'dock'
+  );
 });
 
 test('debounces flapping within 250ms', () => {

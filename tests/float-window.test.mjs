@@ -291,3 +291,88 @@ test('createFloatServer exposes /api/prefs, /api/buy, /api/notes, diary range/re
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('createFloatServer exposes GET /api/agent-detail and hydrates swarm + usage telemetry', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-float-agent-'));
+  const brainRoot = path.join(dataDir, 'brain');
+  const coordConv = 'coord-conv-1';
+  const workerConv = 'worker-conv-1';
+  const coordSys = path.join(brainRoot, coordConv, '.system_generated');
+  const workerLogs = path.join(brainRoot, workerConv, '.system_generated', 'logs');
+  fs.mkdirSync(path.join(coordSys, 'swarm'), { recursive: true });
+  fs.mkdirSync(path.join(coordSys, 'logs'), { recursive: true });
+  fs.mkdirSync(workerLogs, { recursive: true });
+
+  const coordTranscript = path.join(coordSys, 'logs', 'transcript.jsonl');
+  fs.writeFileSync(coordTranscript, '', 'utf8');
+  fs.writeFileSync(
+    path.join(coordSys, 'swarm', 'members.json'),
+    JSON.stringify({
+      members: {
+        'core-arch': {
+          conversation_id: workerConv,
+          role: 'worker',
+          wake_mode: 'working',
+          created_at: new Date().toISOString(),
+        },
+      },
+    }),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(workerLogs, 'transcript.jsonl'),
+    [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: new Date().toISOString(),
+        model: 'gemini-4-neon',
+        input_tokens: 10000,
+        cache_read_tokens: 5000,
+        output_tokens: 400,
+        thinking: 'inspecting swarm watcher cache',
+        tool_calls: [{ name: 'edit_file', arguments: { Path: 'server/swarm-watcher.mjs' } }],
+      }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(dataDir, 'events.jsonl'),
+    JSON.stringify({ v: 1, ts: Date.now(), kind: 'invoke', conv: coordConv, inv: 0, prompt: 'check', transcript: coordTranscript }) + '\n',
+    'utf8'
+  );
+
+  const server = createFloatServer({
+    dataDir,
+    brainRoots: [brainRoot],
+    htmlPath: path.join(dataDir, 'missing.html'),
+    applyWin32Window: () => {},
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    // Missing id -> 400
+    const badRes = await httpRequest(port, 'GET', '/api/agent-detail');
+    assert.equal(badRes.status, 400);
+
+    // Valid id -> 200 with worker label, tokens, and recentSteps
+    const okRes = await httpRequest(port, 'GET', `/api/agent-detail?id=${encodeURIComponent(workerConv)}`);
+    assert.equal(okRes.status, 200);
+    const detail = JSON.parse(okRes.body);
+    assert.equal(detail.id, workerConv);
+    assert.equal(detail.label, 'core-arch');
+    assert.ok(detail.tokens.input >= 10000);
+    assert.ok(Array.isArray(detail.recentSteps) && detail.recentSteps.length >= 1);
+
+    // /api/state passes full hydrateSnapshot opts so swarm + usage telemetry are populated
+    const stateRes = await httpRequest(port, 'GET', '/api/state');
+    assert.equal(stateRes.status, 200);
+    const snap = JSON.parse(stateRes.body);
+    assert.equal(snap.swarm?.active, true);
+    assert.equal(snap.knownAgents?.some((a) => a.id === workerConv), true);
+    assert.ok(snap.usage && typeof snap.usage.daily?.costUsd === 'number');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

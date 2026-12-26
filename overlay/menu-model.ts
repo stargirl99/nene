@@ -1,30 +1,64 @@
-import { SNACK_ICONS, WARDROBE_ICONS, type SnackId, type WardrobeIconId } from '../ui-shared/icons.ts';
+import { SNACK_ICONS, UI_ICONS, WARDROBE_ICONS, type SnackId, type WardrobeIconId } from '../ui-shared/icons.ts';
+import { SWATCH_COLORS } from '../ui-shared/wardrobe-palettes.mjs';
 import type { AmbientMode } from './ambient.ts';
 import type { NarrationMode } from './actor/lines.ts';
 import type { RendererOutfit } from './render/types.ts';
 import { normalizeSprintPhase, normalizeSprintPreset, type SprintPhase, type SprintPreset } from './sprint.ts';
 import * as wardrobe from './wardrobe.mjs';
 
-const { isItemUnlocked } = wardrobe;
+const { isItemUnlocked, migrateOutfit } = wardrobe;
 
 export type MenuTab = 'care' | 'closet' | 'settings';
-export type ClosetCategory = 'nene' | 'desk' | 'muka' | 'paper';
+export type ClosetCategory = 'nene' | 'muka' | 'desk' | 'paper';
+export type SettingsSection = 'audio' | 'companion' | 'stream';
+
+export interface OutfitPreset {
+  name: string;
+  outfit: RendererOutfit;
+  paperTheme?: string;
+}
 
 export type MenuItem =
-  | { kind: 'action'; id: string; label: string; hint?: string; danger?: boolean }
-  | { kind: 'toggle'; id: string; label: string; on: boolean }
+  | {
+      kind: 'action';
+      id: string;
+      label: string;
+      icon?: string;
+      hint?: string;
+      active?: boolean;
+      danger?: boolean;
+    }
+  | {
+      kind: 'toggle';
+      id: string;
+      label: string;
+      on: boolean;
+      section?: SettingsSection;
+    }
+  | {
+      kind: 'slider';
+      id: string;
+      label: string;
+      value: number;
+      min: number;
+      max: number;
+      step: number;
+      section?: SettingsSection;
+    }
   | {
       kind: 'segmented';
       id: string;
       label: string;
       value: string;
       options: Array<{ value: string; label: string }>;
+      section?: SettingsSection;
     }
   | {
       kind: 'swatch';
       id: string;
       label: string;
       icon: string;
+      colors?: readonly string[];
       equipped: boolean;
       locked: boolean;
       buyable?: boolean;
@@ -34,6 +68,13 @@ export type MenuItem =
       hint: string;
     };
 
+export interface RespawnableAgent {
+  id: string;
+  label: string;
+  dismissed?: boolean;
+  workerStatus?: string;
+}
+
 export interface MenuState {
   level: number;
   stars?: number;
@@ -42,6 +83,7 @@ export interface MenuState {
   paperTheme?: string;
   renderer: 'svg' | '3d';
   webglUnavailable: boolean;
+  volume?: number;
   voice: boolean;
   foley?: boolean;
   ambient?: AmbientMode;
@@ -54,11 +96,15 @@ export interface MenuState {
   dock: boolean;
   stream: boolean;
   streamBg: 'transparent' | 'chroma' | 'dark';
+  streamMode?: boolean;
   autostart: boolean;
   sprintActive?: boolean;
+  sprintPaused?: boolean;
+  sprintRemainingLabel?: string;
   sprintPreset?: SprintPreset;
   sprintPhase?: SprintPhase;
   sprintBreakOffer?: boolean;
+  respawnableAgents?: RespawnableAgent[];
 }
 
 type CatalogItem = {
@@ -82,6 +128,7 @@ const SNACK_META: Array<{ id: SnackId; label: string; cost: number; energy: numb
 ];
 
 export const MENU_TABS: MenuTab[] = ['care', 'closet', 'settings'];
+export const CLOSET_CATEGORY_ORDER: ClosetCategory[] = ['nene', 'muka', 'desk', 'paper'];
 
 export function closetCategoryForSlot(slot: string): ClosetCategory {
   if (slot === 'desk') return 'desk';
@@ -99,34 +146,78 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
   const level = Number.isFinite(s.level) ? s.level : 1;
   const stars = typeof s.stars === 'number' && Number.isFinite(s.stars) ? Math.max(0, Math.floor(s.stars)) : null;
   const owned = Array.isArray(s.ownedItems) ? s.ownedItems : [];
-  const outfit: RendererOutfit = s.outfit || {
-    head: null,
-    neck: null,
-    muka: null,
-    hoodie: null,
-    desk: null,
-    mukaSkin: null,
-  };
+  const outfit = migrateOutfit(s.outfit) as RendererOutfit;
   const paperTheme = typeof s.paperTheme === 'string' ? s.paperTheme : 'default';
   const preset = normalizeSprintPreset(s.sprintPreset);
   const phase = normalizeSprintPhase(s.sprintPhase);
   const ambientValue: AmbientMode =
     s.ambient === 'rain' || s.ambient === 'brown' || s.ambient === 'room' ? s.ambient : 'off';
   const narrationValue: NarrationMode = s.narration === 'cozy' ? 'cozy' : 'dev';
+  const rawVol = typeof s.volume === 'number' && Number.isFinite(s.volume) ? s.volume : 0.25;
+  const volumePct = Math.round(Math.max(0, Math.min(1, rawVol)) * 100);
 
   const sprintLabel = s.sprintActive
     ? phase === 'break'
       ? 'end break'
       : 'end sprint'
-    : s.sprintBreakOffer
-      ? '5m break'
-      : 'focus sprint';
+    : s.sprintPaused
+      ? 'resume sprint'
+      : s.sprintBreakOffer
+        ? '5m break'
+        : 'focus sprint';
+
+  const respawnables =
+    !s.streamMode && Array.isArray(s.respawnableAgents)
+      ? s.respawnableAgents.filter((a) => a && typeof a.id === 'string' && a.id.trim()).slice(0, 4)
+      : [];
+
+  const respawnItems: MenuItem[] =
+    respawnables.length > 0
+      ? [
+          ...respawnables.map((a) => ({
+            kind: 'action' as const,
+            id: `respawn:${a.id}`,
+            label: `respawn ${(a.label || a.id).toLowerCase()}`,
+            icon: UI_ICONS.reset,
+            hint: a.dismissed ? 'dismissed' : 'done',
+          })),
+          ...(respawnables.length > 1
+            ? [
+                {
+                  kind: 'action' as const,
+                  id: 'respawn-all',
+                  label: 'respawn all',
+                  icon: UI_ICONS.swarm,
+                },
+              ]
+            : []),
+        ]
+      : [];
 
   const care: MenuItem[] = [
-    { kind: 'action', id: 'pet-nene', label: 'pet nene' },
-    { kind: 'action', id: 'pet-muka', label: 'tickle muka' },
-    { kind: 'action', id: 'toss-toy', label: 'toss toy' },
-    { kind: 'action', id: 'sprint', label: sprintLabel },
+    { kind: 'action', id: 'pet-nene', label: 'pet nene', icon: UI_ICONS.heart },
+    { kind: 'action', id: 'pet-muka', label: 'tickle muka', icon: UI_ICONS.muka },
+    { kind: 'action', id: 'toss-toy', label: 'toss toy', icon: UI_ICONS.toy },
+    {
+      kind: 'action',
+      id: 'sprint',
+      label: sprintLabel,
+      icon: UI_ICONS.sprint,
+      hint: s.sprintRemainingLabel || undefined,
+      active: Boolean(s.sprintActive || s.sprintPaused),
+    },
+    ...(s.sprintActive || s.sprintPaused
+      ? [
+          {
+            kind: 'action' as const,
+            id: 'sprint-pause',
+            label: s.sprintPaused ? 'end sprint' : 'pause sprint',
+            icon: s.sprintPaused ? UI_ICONS.reset : UI_ICONS.pause,
+          },
+        ]
+      : []),
+    { kind: 'action', id: 'timeline', label: 'this turn', icon: UI_ICONS.timeline },
+    ...respawnItems,
     {
       kind: 'segmented',
       id: 'sprint-preset',
@@ -160,19 +251,27 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
     : Array.isArray(wardrobeMod['ITEMS'])
       ? wardrobeMod['ITEMS']
       : []) as CatalogItem[];
+  const swatches = SWATCH_COLORS as Record<string, readonly string[]>;
 
   const closet: MenuItem[] = catalog.map((item) => {
     const unlockedByLevelOrBuy = isItemUnlocked(item as never, level, owned);
     const canBuy = !unlockedByLevelOrBuy && stars !== null && stars >= item.price;
     const locked = !unlockedByLevelOrBuy && !canBuy;
+    const slotKey = item.slot as keyof RendererOutfit;
     const equipped =
       item.slot === 'theme'
         ? paperTheme === paperThemeForItem(item.id, item.paperTheme ?? item.paper)
-        : outfit[item.slot as 'head' | 'neck' | 'muka' | 'hoodie' | 'desk' | 'mukaSkin'] === item.id;
+        : outfit[slotKey] === item.id;
     const activeLabel =
       item.slot === 'theme' ? 'active' : item.slot === 'desk' ? 'placed' : 'wearing';
     const slotHint =
-      item.slot === 'mukaSkin' ? 'muka' : item.slot === 'theme' ? 'paper' : item.slot;
+      item.slot === 'mukaSkin'
+        ? 'skin'
+        : item.slot === 'theme'
+          ? 'paper'
+          : item.slot === 'outerwear'
+            ? 'outer'
+            : item.slot;
     const lockedHint =
       item.shopOnly || !Number.isFinite(item.level)
         ? `${item.price} ★`
@@ -189,6 +288,7 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
       id: item.id,
       label: item.label.toLowerCase(),
       icon: WARDROBE_ICONS[item.id as WardrobeIconId] || '',
+      colors: swatches[item.id],
       equipped,
       locked,
       buyable: canBuy,
@@ -207,17 +307,21 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
         ? 'dark'
         : 'clear';
 
+  const isStreamOnly = Boolean(s.streamMode);
+
   const settings: MenuItem[] = [
     {
-      kind: 'segmented',
-      id: 'renderer',
-      label: 'renderer',
-      value: s.renderer,
-      options: [
-        { value: 'svg', label: '2d' },
-        { value: '3d', label: s.webglUnavailable ? '3d (off)' : '3d' },
-      ],
+      kind: 'slider',
+      id: 'volume',
+      label: 'volume',
+      value: volumePct,
+      min: 0,
+      max: 100,
+      step: 5,
+      section: 'audio',
     },
+    { kind: 'toggle', id: 'voice', label: 'voice', on: s.voice, section: 'audio' },
+    { kind: 'toggle', id: 'foley', label: 'foley', on: s.foley ?? true, section: 'audio' },
     {
       kind: 'segmented',
       id: 'ambient',
@@ -229,6 +333,18 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
         { value: 'brown', label: 'brown' },
         { value: 'room', label: 'room' },
       ],
+      section: 'audio',
+    },
+    {
+      kind: 'segmented',
+      id: 'renderer',
+      label: 'renderer',
+      value: s.renderer,
+      options: [
+        { value: 'svg', label: '2d' },
+        { value: '3d', label: s.webglUnavailable ? '3d (off)' : '3d' },
+      ],
+      section: 'companion',
     },
     {
       kind: 'segmented',
@@ -239,16 +355,25 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
         { value: 'dev', label: 'dev' },
         { value: 'cozy', label: 'cozy' },
       ],
+      section: 'companion',
     },
-    { kind: 'toggle', id: 'voice', label: 'voice', on: s.voice },
-    { kind: 'toggle', id: 'foley', label: 'foley', on: s.foley ?? true },
-    { kind: 'toggle', id: 'roam', label: 'roam', on: s.roam },
-    { kind: 'toggle', id: 'bubble', label: 'thought bubble', on: s.bubble },
-    { kind: 'toggle', id: 'seasonal', label: 'seasonal fx', on: s.seasonal ?? true },
-    { kind: 'toggle', id: 'nudges', label: 'break nudges', on: s.nudges },
-    { kind: 'toggle', id: 'focus', label: 'focus mode', on: s.focus },
-    { kind: 'toggle', id: 'dock', label: 'dock outside', on: s.dock },
-    { kind: 'toggle', id: 'autostart', label: 'launch with antigravity', on: s.autostart },
+    { kind: 'toggle', id: 'focus', label: 'focus mode', on: s.focus, section: 'companion' },
+    { kind: 'toggle', id: 'roam', label: 'roam', on: s.roam, section: 'companion' },
+    { kind: 'toggle', id: 'bubble', label: 'thought bubble', on: s.bubble, section: 'companion' },
+    { kind: 'toggle', id: 'seasonal', label: 'seasonal fx', on: s.seasonal ?? true, section: 'companion' },
+    { kind: 'toggle', id: 'nudges', label: 'break nudges', on: s.nudges, section: 'companion' },
+    ...(!isStreamOnly
+      ? [
+          { kind: 'toggle' as const, id: 'dock', label: 'dock outside', on: s.dock, section: 'companion' as const },
+          {
+            kind: 'toggle' as const,
+            id: 'autostart',
+            label: 'launch with antigravity',
+            on: s.autostart,
+            section: 'companion' as const,
+          },
+        ]
+      : []),
     {
       kind: 'segmented',
       id: 'stream',
@@ -260,13 +385,27 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
         { value: 'green', label: 'green' },
         { value: 'dark', label: 'dark' },
       ],
+      section: 'stream',
     },
-    { kind: 'action', id: 'calibrate', label: 'calibrate' },
-    { kind: 'action', id: 'drop-floor', label: 'back to floor' },
-    { kind: 'action', id: 'dismiss', label: 'dismiss', danger: true },
+    ...(!isStreamOnly
+      ? [
+          { kind: 'action' as const, id: 'calibrate', label: 'calibrate' },
+          { kind: 'action' as const, id: 'drop-floor', label: 'back to floor' },
+          { kind: 'action' as const, id: 'dismiss', label: 'dismiss', danger: true },
+        ]
+      : [{ kind: 'action' as const, id: 'close-stream', label: 'close stream', danger: true }]),
   ];
 
   return { care, closet, settings };
+}
+
+export function visibleMenuItems(
+  items: MenuItem[],
+  tab: MenuTab,
+  closetCat: ClosetCategory
+): MenuItem[] {
+  if (tab !== 'closet') return items;
+  return items.filter((item) => item.kind !== 'swatch' || !item.category || item.category === closetCat);
 }
 
 function isFocusable(item: MenuItem | undefined): boolean {
@@ -304,4 +443,3 @@ export function nextFocusIndex(
   }
   return -1;
 }
-

@@ -49,11 +49,17 @@ function readCompleteLines(filePath, startOffset, onEvent) {
   return startOffset + lastNl + 1;
 }
 
+const PREFS_FILE = 'overlay-prefs.json';
+const HEALTHY_POLL_MS = 2000;
+const FALLBACK_POLL_MS = 500;
+
 export function watchEvents(dataDir, onEvent, opts = {}) {
   const curPath = path.join(dataDir, EVENTS_FILE);
   const prevPath = path.join(dataDir, EVENTS_PREV_FILE);
   let closed = false;
   let watcher = null;
+  let pollId = null;
+  let pollMs = 0;
   let offset = 0;
   let curIno = null;
   let curBirth = 0;
@@ -67,12 +73,26 @@ export function watchEvents(dataDir, onEvent, opts = {}) {
     }
   }
 
+  function schedulePoll() {
+    if (closed) return;
+    const desired = watcher ? HEALTHY_POLL_MS : FALLBACK_POLL_MS;
+    if (pollId && pollMs === desired) return;
+    if (pollId) clearInterval(pollId);
+    pollMs = desired;
+    pollId = setInterval(drain, desired);
+    pollId.unref();
+  }
+
   function ensureDirWatch() {
     if (closed || watcher) return;
     if (!fs.existsSync(dataDir)) return;
     try {
-      watcher = fs.watch(dataDir, () => {
-        if (!closed) drain();
+      watcher = fs.watch(dataDir, (_evType, filename) => {
+        if (closed) return;
+        if (typeof filename === 'string' && filename && filename !== EVENTS_FILE && filename !== EVENTS_PREV_FILE) {
+          return;
+        }
+        drain();
       });
       watcher.on('error', () => {
         try {
@@ -81,9 +101,12 @@ export function watchEvents(dataDir, onEvent, opts = {}) {
           // ignore
         }
         watcher = null;
+        schedulePoll();
       });
+      schedulePoll();
     } catch {
       watcher = null;
+      schedulePoll();
     }
   }
 
@@ -129,17 +152,131 @@ export function watchEvents(dataDir, onEvent, opts = {}) {
   }
 
   ensureDirWatch();
+  schedulePoll();
   if (!opts.fromEnd) {
     // Deliver pre-existing events on next tick so callers receive stop() first.
     queueMicrotask(drain);
   }
 
-  const pollId = setInterval(drain, 500);
-  pollId.unref();
+  return () => {
+    closed = true;
+    if (pollId) {
+      clearInterval(pollId);
+      pollId = null;
+    }
+    if (watcher) {
+      try {
+        watcher.close();
+      } catch {
+        // ignore
+      }
+      watcher = null;
+    }
+  };
+}
+
+export function watchPrefs(dataDir, onChange, opts = {}) {
+  if (!dataDir || typeof onChange !== 'function') {
+    return () => {};
+  }
+  const prefsPath = path.join(dataDir, PREFS_FILE);
+  const debounceMs = Number.isFinite(opts.debounceMs) ? Math.max(0, opts.debounceMs) : 40;
+  let closed = false;
+  let watcher = null;
+  let pollId = null;
+  let pollMs = 0;
+  let debounceTimer = null;
+  let lastSig = '';
+
+  const readStatSig = () => {
+    const st = statSafe(prefsPath);
+    if (!st) return '';
+    return `${st.ino}:${st.size}:${Number(st.mtimeMs)}`;
+  };
+
+  lastSig = readStatSig();
+
+  function emitIfChanged() {
+    if (closed) return;
+    ensureDirWatch();
+    const sig = readStatSig();
+    if (!sig || sig === lastSig) return;
+    try {
+      const raw = fs.readFileSync(prefsPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        lastSig = sig;
+        onChange(parsed);
+      }
+    } catch {
+      // Transient partial write or Windows lock; next poll/fs event retries.
+    }
+  }
+
+  function scheduleCheck() {
+    if (closed) return;
+    if (debounceMs <= 0) {
+      emitIfChanged();
+      return;
+    }
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      emitIfChanged();
+    }, debounceMs);
+    debounceTimer.unref();
+  }
+
+  function schedulePoll() {
+    if (closed) return;
+    const desired = watcher ? HEALTHY_POLL_MS : FALLBACK_POLL_MS;
+    if (pollId && pollMs === desired) return;
+    if (pollId) clearInterval(pollId);
+    pollMs = desired;
+    pollId = setInterval(emitIfChanged, desired);
+    pollId.unref();
+  }
+
+  function ensureDirWatch() {
+    if (closed || watcher) return;
+    if (!fs.existsSync(dataDir)) return;
+    try {
+      watcher = fs.watch(dataDir, (_evType, filename) => {
+        if (closed) return;
+        if (typeof filename === 'string' && filename && filename !== PREFS_FILE) {
+          return;
+        }
+        scheduleCheck();
+      });
+      watcher.on('error', () => {
+        try {
+          watcher?.close();
+        } catch {
+          // ignore
+        }
+        watcher = null;
+        schedulePoll();
+      });
+      schedulePoll();
+    } catch {
+      watcher = null;
+      schedulePoll();
+    }
+  }
+
+  ensureDirWatch();
+  schedulePoll();
 
   return () => {
     closed = true;
-    clearInterval(pollId);
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (pollId) {
+      clearInterval(pollId);
+      pollId = null;
+    }
     if (watcher) {
       try {
         watcher.close();

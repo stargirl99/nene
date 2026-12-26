@@ -302,4 +302,35 @@ test('appendEvent respects active rotation lock and cleans up lock after rotatio
   }
 });
 
+test('toEvent preserves modelName (ignoring auto), toolCall.id, stepIdx, cwd, and fullyIdle', () => {
+  const ev = toEvent(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: 'c1',
+      modelName: 'gemini-4-neon-xhigh',
+      cwd: 'f:/repo',
+      stepIdx: 12,
+      toolCall: { id: 'toolu_42', name: 'run_command', args: { CommandLine: 'npm test' } },
+    },
+    100
+  );
+  assert.equal(ev.model, 'gemini-4-neon-xhigh');
+  assert.equal(ev.callId, 'toolu_42');
+  assert.equal(ev.stepIdx, 12);
+  assert.equal(ev.cwd, 'f:/repo');
+
+  const autoEv = toEvent(
+    {
+      hookEventName: 'Stop',
+      conversationId: 'c1',
+      modelName: 'auto',
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+    },
+    101
+  );
+  assert.equal('model' in autoEv, false);
+  assert.equal(autoEv.fullyIdle, true);
+});
+
 

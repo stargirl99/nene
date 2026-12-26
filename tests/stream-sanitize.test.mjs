@@ -4,7 +4,9 @@ import {
   sanitizeCommandForStream,
   sanitizeGitDirtyForStream,
   sanitizeGitEventForStream,
+  sanitizePrefsForStream,
   sanitizeReactionForStream,
+  sanitizeRecapForStream,
   sanitizeSnapshotForStream,
   sanitizeTurnStepsForStream,
   sanitizeWorkForStream,
@@ -334,4 +336,138 @@ test('stream sanitization strips errorLocation, errorDigest, and notes[] while p
 
   assert.deepEqual(sanitizeGitDirtyForStream({ count: 3, files: ['secret.ts'] }), { count: 3 });
   assert.deepEqual(sanitizeGitDirtyForStream({ count: -2 }), { count: 0 });
+});
+
+test('stream sanitization strips private project context, usage costs, swarm title, baby detail, and raw recap errors', () => {
+  const snap = sanitizeSnapshotForStream({
+    state: 'coding',
+    context: {
+      project: {
+        name: 'top-secret-client',
+        rootName: 'top-secret-client',
+        archetype: 'web-app',
+        summary: 'confidential fintech dashboard',
+        stack: ['next'],
+        branch: 'feat/secret-branch',
+        propHint: 'coffee-code',
+      },
+      activity: {
+        intent: 'debugging',
+        fileRole: 'test',
+        activeFile: 'secret-auth.ts',
+        targetSymbol: 'decryptSecret',
+        why: 'fixing prod token leak',
+      },
+    },
+    usage: {
+      model: 'gemini-4',
+      contextLeftPct: 72,
+      contextUsedPct: 28,
+      estimated: false,
+      sessionCostUsd: 4.52,
+      daily: { costUsd: 12.34, calls: 90, tokens: 900000 },
+    },
+    swarm: { active: true, title: 'Secret client migration', total: 3, working: 2, waiting: 1, done: 0 },
+    babies: {
+      w1: {
+        id: 'w1',
+        label: 'worker-1',
+        role: 'worker',
+        kind: 'swarm',
+        phase: 'working',
+        state: 'coding',
+        workerStatus: 'working',
+        detail: 'editing secret-auth.ts',
+      },
+    },
+  });
+
+  const serialized = JSON.stringify(snap);
+  for (const secret of [
+    'top-secret-client',
+    'confidential fintech',
+    'feat/secret-branch',
+    'secret-auth.ts',
+    'decryptSecret',
+    'prod token leak',
+    'Secret client migration',
+    '12.34',
+    '4.52',
+  ]) {
+    assert.ok(!serialized.includes(secret), `leaked "${secret}"`);
+  }
+  assert.equal(snap.context.project.archetype, 'web-app');
+  assert.equal(snap.context.project.propHint, 'coffee-code');
+  assert.equal(snap.context.activity.intent, 'debugging');
+  assert.equal(snap.usage.contextLeftPct, 72);
+  assert.equal(snap.swarm.working, 2);
+  assert.equal('title' in snap.swarm, false);
+  assert.equal(snap.babies.w1.workerStatus, 'working');
+  assert.equal('detail' in snap.babies.w1, false);
+
+  // Recap without streamText still stays stream-safe
+  assert.deepEqual(
+    sanitizeRecapForStream({ kind: 'error', text: 'failed: psql secret_db', ts: 9 }),
+    { kind: 'error', ts: 9, text: 'failed a step' }
+  );
+  assert.deepEqual(
+    sanitizeRecapForStream({ kind: 'done', text: '3 files · +40 −12 · tests green', ts: 10 }),
+    { kind: 'done', ts: 10, text: '3 files · +40 −12 · tests green' }
+  );
+
+  // Exported sanitizePrefsForStream strips layout & pinnedNoteId while preserving outerwear
+  const safePrefs = sanitizePrefsForStream({
+    focusMode: true,
+    outfit: { outerwear: 'winter-coat', neck: 'scarf' },
+    layout: { chatInput: { x: 0, y: 0, w: 1, h: 1 } },
+    pinnedNoteId: 'secret-note-id',
+  });
+  assert.equal(safePrefs.outfit.outerwear, 'winter-coat');
+  assert.equal('layout' in safePrefs, false);
+  assert.equal('pinnedNoteId' in safePrefs, false);
+
+  // knownAgents strips private detail while preserving generic status + dismissed/recalled arrays
+  const withKnown = sanitizeSnapshotForStream({
+    state: 'coding',
+    babies: {
+      w1: {
+        id: 'w1',
+        label: 'core-arch',
+        role: 'arch',
+        kind: 'swarm',
+        phase: 'working',
+        state: 'coding',
+        workerStatus: 'working',
+        detail: 'secret-worker-detail',
+        recalled: true,
+      },
+    },
+    knownAgents: [
+      {
+        id: 'w1',
+        label: 'core-arch',
+        role: 'arch',
+        kind: 'swarm',
+        model: 'secret-internal-model',
+        workerStatus: 'working',
+        state: 'coding',
+        detail: 'editing secret-auth.ts',
+        resultStatus: 'ok',
+        active: true,
+      },
+    ],
+    dismissedBabies: ['w2'],
+    recalledBabies: ['w1'],
+  });
+  const knownJson = JSON.stringify(withKnown);
+  assert.ok(!knownJson.includes('secret-worker-detail'));
+  assert.ok(!knownJson.includes('editing secret-auth.ts'));
+  assert.ok(!knownJson.includes('secret-internal-model'));
+  assert.equal(withKnown.babies.w1.recalled, true);
+  assert.equal(withKnown.knownAgents.length, 1);
+  assert.equal(withKnown.knownAgents[0].label, 'core-arch');
+  assert.equal(withKnown.knownAgents[0].workerStatus, 'working');
+  assert.equal(withKnown.knownAgents[0].active, true);
+  assert.deepEqual(withKnown.dismissedBabies, ['w2']);
+  assert.deepEqual(withKnown.recalledBabies, ['w1']);
 });

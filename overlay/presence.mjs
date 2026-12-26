@@ -6,10 +6,11 @@ export function nextPresence(input) {
     overlayFocused = false,
     userHidden = false,
     dockEnabled = true,
+    onlyInAntigravity = true,
   } = input || {};
 
   if (userHidden || !agFound) return 'hidden';
-  if (!agMinimized && (agFocused || overlayFocused)) return 'stage';
+  if (!agMinimized && (agFocused || overlayFocused || !onlyInAntigravity)) return 'stage';
   if (dockEnabled) return 'dock';
   return 'hidden';
 }

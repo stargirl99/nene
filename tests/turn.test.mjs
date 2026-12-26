@@ -55,3 +55,25 @@ test('turnSteps attaches errors to failed tool steps and records error stops', (
   assert.match(stopStep.error, /test suite failed/);
 });
 
+test('readTurnSteps caches results when events.jsonl is unchanged', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { appendEvent } = await import('../server/events.mjs');
+  const { clearTurnCache, readTurnSteps } = await import('../server/turn.mjs');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-turn-cache-'));
+  try {
+    clearTurnCache();
+    appendEvent(dir, { v: 1, ts: 1000, kind: 'invoke', conv: 'c1', inv: 0, prompt: 'test cache' });
+    appendEvent(dir, { v: 1, ts: 1100, kind: 'tool_pre', conv: 'c1', tool: 'read_file', args: { Path: 'a.mjs' } });
+    const first = readTurnSteps(dir, 'c1');
+    assert.equal(first.length, 2);
+
+    const second = readTurnSteps(dir, 'c1');
+    assert.equal(second, first, 'unchanged events.jsonl should return cached array reference');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+

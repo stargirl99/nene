@@ -2,11 +2,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readAutoExecutionMode, resolveAwaitingApproval } from './approval.mjs';
-import { getItem, isItemUnlocked, itemForPaperTheme, OUTFIT_SLOTS } from '../overlay/wardrobe.mjs';
+import { foldDiaryBatch } from './diary.mjs';
 import { digestError, extractErrorLocation } from './error-digest.mjs';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
 import { normalizeNoteDailyStars, normalizeNotes } from './notes.mjs';
+import { resolveProjectContext } from './project-context.mjs';
+import { DEPART_GRACE_MS, readSwarmSnapshot } from './swarm-watcher.mjs';
+import { updateUsageMetrics } from './usage-metrics.mjs';
 import { extractFileTarget, toWorkItem } from './work-items.mjs';
+import {
+  getItem,
+  isItemUnlocked,
+  itemForPaperTheme,
+  migrateOutfit,
+  OUTFIT_SLOTS,
+} from '../overlay/wardrobe.mjs';
+import { resolveEffectiveAppearance } from '../ui-shared/appearance.mjs';
 import {
   ACTIVE_TASK_STATES,
   MAX_COMMANDS_PER_CONV,
@@ -21,16 +32,25 @@ import {
   reduceBatch,
   xpForLevel,
 } from './reducer.mjs';
-
 import {
   distillReasoning,
   extractLatestReasoningFromTranscript,
+  findAllSpawnedConversations,
   findChildReport,
   findSpawnedConversation,
   findToolOutput,
   hydrateCommandsFromTranscript,
   hydrateSnapshot as hydrateTranscriptSnapshot,
 } from './transcript.mjs';
+
+const cmdErrorCache = new Map();
+const MAX_CMD_ERROR_CACHE = 128;
+const snapshotMemCache = new Map();
+
+export function clearStateCaches() {
+  cmdErrorCache.clear();
+  snapshotMemCache.clear();
+}
 
 export function enrichCommandErrors(commands, workspacePath = '') {
   if (!Array.isArray(commands) || commands.length === 0) return Array.isArray(commands) ? commands : [];
@@ -43,13 +63,25 @@ export function enrichCommandErrors(commands, workspacePath = '') {
     if (!isErr) return cmd;
     const text = [cmd.output, cmd.error].filter((s) => typeof s === 'string' && s.trim()).join('\n');
     if (!text) return cmd;
-    const errorLoc = cmd.errorLoc || extractErrorLocation(text, workspacePath);
-    const errorDigest = cmd.errorDigest || digestError(text);
-    if (!errorLoc && !errorDigest) return cmd;
+
+    const cacheKey = `${cmd.id || ''}|${cmd.output?.length || 0}|${cmd.error?.length || 0}|${workspacePath}`;
+    let parsed = cmdErrorCache.get(cacheKey);
+    if (!parsed) {
+      parsed = {
+        errorLoc: cmd.errorLoc || extractErrorLocation(text, workspacePath),
+        errorDigest: cmd.errorDigest || digestError(text),
+      };
+      cmdErrorCache.set(cacheKey, parsed);
+      if (cmdErrorCache.size > MAX_CMD_ERROR_CACHE) {
+        const oldest = cmdErrorCache.keys().next().value;
+        if (oldest !== undefined) cmdErrorCache.delete(oldest);
+      }
+    }
+    if (!parsed.errorLoc && !parsed.errorDigest) return cmd;
     return {
       ...cmd,
-      ...(errorLoc ? { errorLoc } : {}),
-      ...(errorDigest ? { errorDigest } : {}),
+      ...(parsed.errorLoc ? { errorLoc: parsed.errorLoc } : {}),
+      ...(parsed.errorDigest ? { errorDigest: parsed.errorDigest } : {}),
     };
   });
 }
@@ -69,37 +101,195 @@ export function enrichTurnSteps(steps, workspacePath = '') {
   });
 }
 
-export function hydrateSnapshot(snap) {
+export function hydrateSnapshot(snap, opts = {}) {
   if (!snap || typeof snap !== 'object') return snap;
   const hydrated = hydrateTranscriptSnapshot(snap);
   if (Array.isArray(hydrated.commands) && hydrated.commands.length) {
     hydrated.commands = enrichCommandErrors(hydrated.commands, hydrated.workspacePath || '');
   }
+
+  const now = typeof hydrated.now === 'number' ? hydrated.now : Date.now();
+  const swarmRes = readSwarmSnapshot({
+    transcriptPath: hydrated.transcriptPath || '',
+    activeConv: hydrated.activeConv || '',
+    existingBabies: hydrated.babies,
+    now,
+    brainRoots: opts.brainRoots,
+  });
+
+  const dismissedSet = new Set(opts.dismissedIds ? Array.from(opts.dismissedIds).filter(Boolean) : []);
+  const recalledSet = new Set(opts.recalledIds ? Array.from(opts.recalledIds).filter(Boolean) : []);
+
+  const mergedBabies = { ...swarmRes.babies };
+  for (const id of dismissedSet) {
+    delete mergedBabies[id];
+  }
+
+  const knownMap = new Map();
+  for (const ka of swarmRes.knownAgents || []) {
+    knownMap.set(ka.id, { ...ka, active: Boolean(mergedBabies[ka.id]) });
+  }
+  for (const [id, b] of Object.entries(mergedBabies)) {
+    if (!knownMap.has(id)) {
+      knownMap.set(id, {
+        id,
+        label: b.label || 'Helper',
+        role: b.role || 'helper',
+        kind: b.kind || 'subagent',
+        model: b.model || '',
+        workerStatus: b.workerStatus || 'working',
+        state: b.state || 'thinking',
+        detail: b.detail || '',
+        ...(b.resultStatus ? { resultStatus: b.resultStatus } : {}),
+        spawnedAt: b.spawnedAt || now,
+        lastActiveAt: b.returningAt || b.spawnedAt || now,
+        active: true,
+      });
+    }
+  }
+
+  // Re-inject recalled babies that have departed so users can pin copies back onto the desk.
+  for (const id of recalledSet) {
+    if (dismissedSet.has(id) || mergedBabies[id]) continue;
+    const ka = knownMap.get(id);
+    if (!ka) continue;
+    mergedBabies[id] = {
+      id: ka.id,
+      label: ka.label,
+      role: ka.role,
+      kind: ka.kind,
+      model: ka.model || '',
+      phase: 'working',
+      state: ka.state === 'error' ? 'error' : 'idle',
+      workerStatus: ka.workerStatus || 'waiting',
+      ...(ka.detail ? { detail: ka.detail } : {}),
+      ...(ka.resultStatus ? { resultStatus: ka.resultStatus } : {}),
+      parent: hydrated.activeConv || '',
+      parentTranscript: hydrated.transcriptPath || '',
+      spawnedAt: ka.spawnedAt || now,
+      recalled: true,
+    };
+    ka.active = true;
+  }
+
+  hydrated.babies = mergedBabies;
+  hydrated.swarm = swarmRes.swarm;
+  hydrated.knownAgents = Array.from(knownMap.values()).slice(0, 16);
+  hydrated.dismissedBabies = Array.from(dismissedSet);
+  hydrated.recalledBabies = Array.from(recalledSet);
+
+  if (opts.stateRef && hydrated.activeConv && swarmRes.childIds.length) {
+    opts.stateRef.children = opts.stateRef.children || {};
+    for (const cid of swarmRes.childIds) {
+      if (!opts.stateRef.children[cid]) {
+        opts.stateRef.children[cid] = hydrated.activeConv;
+      }
+    }
+  }
+
+  const rawState = opts.rawState || {
+    workspacePath: hydrated.workspacePath,
+    activeConv: hydrated.activeConv,
+    liveFile: hydrated.activeFile,
+    liveState: hydrated.state,
+    liveDetail: hydrated.detail,
+    liveReasoning: hydrated.reasoning,
+    lastUserInput: hydrated.lastUserInput || '',
+    work: hydrated.activeConv ? { [hydrated.activeConv]: hydrated.work || [] } : {},
+    commands: hydrated.activeConv ? { [hydrated.activeConv]: hydrated.commands || [] } : {},
+  };
+  hydrated.context = resolveProjectContext(hydrated.workspacePath || '', rawState, { now });
+
+  hydrated.usage = updateUsageMetrics({
+    dataDir: opts.dataDir || '',
+    transcriptPath: hydrated.transcriptPath || '',
+    activeConv: hydrated.activeConv || '',
+    workerTranscripts: swarmRes.workerTranscripts,
+    eventModel: hydrated.activeModel || opts.rawState?.activeModel || '',
+    now,
+  });
+
+  if (opts.prefs || hydrated.prefs) {
+    hydrated.appearance = resolveEffectiveAppearance(opts.prefs || hydrated.prefs, hydrated, now);
+  }
   return hydrated;
+}
+
+function sanitizeSafePreset(raw, level, owned, enforceUnlock) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 24) : 'look';
+  const migrated = migrateOutfit(raw.outfit);
+  const outfit = {};
+  for (const slot of OUTFIT_SLOTS) {
+    const id = migrated[slot];
+    if (!id) {
+      outfit[slot] = null;
+      continue;
+    }
+    if (!enforceUnlock) {
+      outfit[slot] = id;
+    } else {
+      const item = getItem(id);
+      outfit[slot] = item && item.slot === slot && isItemUnlocked(item, level, owned) ? item.id : null;
+    }
+  }
+  const out = { name, outfit };
+  if (typeof raw.paperTheme === 'string' && raw.paperTheme.trim()) {
+    const theme = raw.paperTheme.trim();
+    if (theme === 'default' || !enforceUnlock) {
+      out.paperTheme = theme;
+    } else {
+      const themeItem = itemForPaperTheme(theme);
+      if (themeItem && isItemUnlocked(themeItem, level, owned)) {
+        out.paperTheme = theme;
+      }
+    }
+  }
+  return out;
 }
 
 export function pickSafePrefs(prefs) {
   const p = prefs && typeof prefs === 'object' ? prefs : {};
-  const rawOutfit = p.outfit && typeof p.outfit === 'object' ? p.outfit : {};
+  const outfit = migrateOutfit(p.outfit);
+  const rawPresets = Array.isArray(p.outfitPresets) ? p.outfitPresets : [];
+  const outfitPresets = [0, 1, 2].map((i) => sanitizeSafePreset(rawPresets[i], 999, [], false));
   return {
+    rev: typeof p.rev === 'number' && Number.isFinite(p.rev) && p.rev >= 0 ? Math.floor(p.rev) : 0,
+    updatedAt:
+      typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) && p.updatedAt >= 0
+        ? Math.floor(p.updatedAt)
+        : 0,
+    updatedBy:
+      p.updatedBy === 'overlay' || p.updatedBy === 'pane' || p.updatedBy === 'float' || p.updatedBy === 'system'
+        ? p.updatedBy
+        : 'system',
     focusMode: Boolean(p.focusMode),
     sprintEndsAt:
       typeof p.sprintEndsAt === 'number' && Number.isFinite(p.sprintEndsAt) && p.sprintEndsAt >= 0
         ? p.sprintEndsAt
         : 0,
+    sprintPausedRemainingMs:
+      typeof p.sprintPausedRemainingMs === 'number' &&
+      Number.isFinite(p.sprintPausedRemainingMs) &&
+      p.sprintPausedRemainingMs >= 0
+        ? Math.floor(p.sprintPausedRemainingMs)
+        : 0,
     sprintPreset: p.sprintPreset === 15 || p.sprintPreset === 25 || p.sprintPreset === 50 ? p.sprintPreset : 25,
     sprintPhase: p.sprintPhase === 'break' ? 'break' : 'focus',
+    sprintAutoBreak: p.sprintAutoBreak !== undefined ? Boolean(p.sprintAutoBreak) : true,
+    sprintAutoFocus: Boolean(p.sprintAutoFocus),
+    sprintsCompletedToday:
+      typeof p.sprintsCompletedToday === 'number' &&
+      Number.isFinite(p.sprintsCompletedToday) &&
+      p.sprintsCompletedToday >= 0
+        ? Math.floor(p.sprintsCompletedToday)
+        : 0,
+    sprintsDate: typeof p.sprintsDate === 'string' ? p.sprintsDate : '',
+    pinnedNoteId: typeof p.pinnedNoteId === 'string' && p.pinnedNoteId.trim() ? p.pinnedNoteId.trim() : null,
     paperTheme: typeof p.paperTheme === 'string' && p.paperTheme.trim() ? p.paperTheme.trim() : 'default',
     narration: p.narration === 'cozy' ? 'cozy' : 'dev',
-    outfit: {
-      head: typeof rawOutfit.head === 'string' && rawOutfit.head.trim() ? rawOutfit.head.trim() : null,
-      neck: typeof rawOutfit.neck === 'string' && rawOutfit.neck.trim() ? rawOutfit.neck.trim() : null,
-      muka: typeof rawOutfit.muka === 'string' && rawOutfit.muka.trim() ? rawOutfit.muka.trim() : null,
-      hoodie: typeof rawOutfit.hoodie === 'string' && rawOutfit.hoodie.trim() ? rawOutfit.hoodie.trim() : null,
-      desk: typeof rawOutfit.desk === 'string' && rawOutfit.desk.trim() ? rawOutfit.desk.trim() : null,
-      mukaSkin:
-        typeof rawOutfit.mukaSkin === 'string' && rawOutfit.mukaSkin.trim() ? rawOutfit.mukaSkin.trim() : null,
-    },
+    outfit,
+    outfitPresets,
   };
 }
 
@@ -113,11 +303,35 @@ export function sanitizePrefsPatch(patch, state) {
   if (typeof patch.sprintEndsAt === 'number' && Number.isFinite(patch.sprintEndsAt) && patch.sprintEndsAt >= 0) {
     clean.sprintEndsAt = Math.floor(patch.sprintEndsAt);
   }
+  if (
+    typeof patch.sprintPausedRemainingMs === 'number' &&
+    Number.isFinite(patch.sprintPausedRemainingMs) &&
+    patch.sprintPausedRemainingMs >= 0
+  ) {
+    clean.sprintPausedRemainingMs = Math.floor(patch.sprintPausedRemainingMs);
+  }
   if (patch.sprintPreset === 15 || patch.sprintPreset === 25 || patch.sprintPreset === 50) {
     clean.sprintPreset = patch.sprintPreset;
   }
   if (patch.sprintPhase === 'focus' || patch.sprintPhase === 'break') {
     clean.sprintPhase = patch.sprintPhase;
+  }
+  if (typeof patch.sprintAutoBreak === 'boolean') clean.sprintAutoBreak = patch.sprintAutoBreak;
+  if (typeof patch.sprintAutoFocus === 'boolean') clean.sprintAutoFocus = patch.sprintAutoFocus;
+  if (
+    typeof patch.sprintsCompletedToday === 'number' &&
+    Number.isFinite(patch.sprintsCompletedToday) &&
+    patch.sprintsCompletedToday >= 0
+  ) {
+    clean.sprintsCompletedToday = Math.floor(patch.sprintsCompletedToday);
+  }
+  if (typeof patch.sprintsDate === 'string' && (/^\d{4}-\d{2}-\d{2}$/.test(patch.sprintsDate) || patch.sprintsDate === '')) {
+    clean.sprintsDate = patch.sprintsDate;
+  }
+  if (patch.pinnedNoteId === null || patch.pinnedNoteId === '') {
+    clean.pinnedNoteId = null;
+  } else if (typeof patch.pinnedNoteId === 'string' && patch.pinnedNoteId.trim()) {
+    clean.pinnedNoteId = patch.pinnedNoteId.trim().slice(0, 64);
   }
   if (patch.narration === 'dev' || patch.narration === 'cozy') {
     clean.narration = patch.narration;
@@ -134,10 +348,16 @@ export function sanitizePrefsPatch(patch, state) {
     }
   }
   if (patch.outfit && typeof patch.outfit === 'object') {
+    // Handle legacy neck:'winter-coat' migration in incoming patches too.
+    const incoming = { ...patch.outfit };
+    if (incoming.neck === 'winter-coat') {
+      if (!('outerwear' in incoming)) incoming.outerwear = 'winter-coat';
+      incoming.neck = null;
+    }
     const cleanOutfit = {};
     for (const slot of OUTFIT_SLOTS) {
-      if (!(slot in patch.outfit)) continue;
-      const val = patch.outfit[slot];
+      if (!(slot in incoming)) continue;
+      const val = incoming[slot];
       if (val === null || val === '') {
         cleanOutfit[slot] = null;
       } else if (typeof val === 'string') {
@@ -150,6 +370,9 @@ export function sanitizePrefsPatch(patch, state) {
     if (Object.keys(cleanOutfit).length > 0) {
       clean.outfit = cleanOutfit;
     }
+  }
+  if (Array.isArray(patch.outfitPresets)) {
+    clean.outfitPresets = [0, 1, 2].map((i) => sanitizeSafePreset(patch.outfitPresets[i], level, owned, true));
   }
 
   return clean;
@@ -166,6 +389,7 @@ export {
   classifyTool,
   distillReasoning,
   extractLatestReasoningFromTranscript,
+  findAllSpawnedConversations,
   findChildReport,
   findSpawnedConversation,
   findToolOutput,
@@ -182,6 +406,19 @@ export const CELEBRATE_HOLD_MS = 14 * 1000;
 export const ERROR_HOLD_MS = 22 * 1000;
 export const REACTION_HOLD_MS = 4500;
 
+function dirActivityMtime(dir) {
+  let latest = 0;
+  for (const name of [EVENTS_FILE, 'overlay-prefs.json', 'pet-state.json']) {
+    try {
+      const mt = fs.statSync(path.join(dir, name)).mtimeMs;
+      if (mt > latest) latest = mt;
+    } catch {
+      // ignore missing file
+    }
+  }
+  return latest;
+}
+
 export function resolveDataDir(explicitDir) {
   if (explicitDir && explicitDir.trim() && !explicitDir.includes('${PLUGIN_DATA}')) {
     return explicitDir.trim();
@@ -189,11 +426,23 @@ export function resolveDataDir(explicitDir) {
   if (process.env.PLUGIN_DATA && process.env.PLUGIN_DATA.trim()) {
     return process.env.PLUGIN_DATA.trim();
   }
-  const antigravityDataDir = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'muka-pet');
-  if (fs.existsSync(antigravityDataDir)) {
-    return antigravityDataDir;
+  const home = os.homedir();
+  const agyDir = path.join(home, '.gemini', 'antigravity', 'plugin_data', 'muka-pet');
+  const ideDir = path.join(home, '.gemini', 'antigravity-ide', 'plugin_data', 'muka-pet');
+  const agyExists = fs.existsSync(agyDir);
+  const ideExists = fs.existsSync(ideDir);
+
+  if (agyExists && ideExists) {
+    return dirActivityMtime(ideDir) > dirActivityMtime(agyDir) ? ideDir : agyDir;
   }
-  return path.join(os.homedir(), '.gemini', 'config', 'plugins', 'muka-pet', '.data');
+  if (agyExists) return agyDir;
+  if (ideExists) return ideDir;
+  // Prefer the standard antigravity plugin_data path when ~/.gemini/antigravity exists so
+  // manual launches and hooks share one directory even on fresh install.
+  if (fs.existsSync(path.join(home, '.gemini', 'antigravity'))) {
+    return agyDir;
+  }
+  return path.join(home, '.gemini', 'config', 'plugins', 'muka-pet', '.data');
 }
 
 export function getStateFilePath(dataDir) {
@@ -206,6 +455,7 @@ export function createDefaultState(now = Date.now()) {
     names: { girl: 'Nene', pet: 'Muka' },
     activeConv: '',
     activeConvUpdatedAt: 0,
+    activeModel: '',
     children: {},
     babies: {},
     lastSpawnAt: {},
@@ -341,6 +591,7 @@ function hydrateState(parsed) {
   return {
     ...base,
     ...parsed,
+    activeModel: typeof parsed.activeModel === 'string' ? parsed.activeModel : '',
     names: { ...base.names, ...(parsed.names || {}) },
     children: { ...(parsed.children || {}) },
     babies: parsed.babies && typeof parsed.babies === 'object' ? structuredClone(parsed.babies) : {},
@@ -418,14 +669,14 @@ function replayFileFrom(filePath, startOffset, state) {
   try {
     st = fs.statSync(filePath);
   } catch {
-    return { state, offset: startOffset };
+    return { state, offset: startOffset, events: [] };
   }
   if (st.size <= startOffset) {
-    return { state, offset: startOffset };
+    return { state, offset: startOffset, events: [] };
   }
 
   const bytesToRead = st.size - startOffset;
-  const buf = Buffer.alloc(bytesToRead);
+  const buf = Buffer.allocUnsafe(bytesToRead);
   let bytesRead = 0;
   try {
     const fd = fs.openSync(filePath, 'r');
@@ -435,14 +686,14 @@ function replayFileFrom(filePath, startOffset, state) {
       fs.closeSync(fd);
     }
   } catch {
-    return { state, offset: startOffset };
+    return { state, offset: startOffset, events: [] };
   }
 
   const slice = buf.subarray(0, bytesRead);
   // Only consume up to the last newline so partial in-flight appends stay unread.
   const lastNl = slice.lastIndexOf(0x0a);
   if (lastNl === -1) {
-    return { state, offset: startOffset };
+    return { state, offset: startOffset, events: [] };
   }
 
   const chunk = slice.subarray(0, lastNl + 1).toString('utf8');
@@ -457,23 +708,70 @@ function replayFileFrom(filePath, startOffset, state) {
     }
   }
   const nextState = events.length ? reduceBatch(state, events) : state;
-  return { state: nextState, offset: startOffset + lastNl + 1 };
+  return { state: nextState, offset: startOffset + lastNl + 1, events };
 }
 
 function saveSnapshotFile(dataDir, payload) {
   fs.mkdirSync(dataDir, { recursive: true });
   const filePath = getStateFilePath(dataDir);
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+  const json = JSON.stringify(payload);
+  fs.writeFileSync(tmpPath, json, 'utf8');
   try {
     fs.renameSync(tmpPath, filePath);
-  } catch {
-    // Avoid partial non-atomic overwrites if another reader holds a handle; next read replays cleanly.
+  } catch (err) {
+    // Windows concurrent readers can momentarily lock target; retry direct write once.
+    if (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
+      try {
+        fs.writeFileSync(filePath, json, 'utf8');
+      } catch {
+        // non-fatal
+      }
+    }
     try {
       fs.unlinkSync(tmpPath);
     } catch {
       // ignore cleanup failure
     }
+  }
+}
+
+export function saveStateDirect(dataDir, state) {
+  if (!dataDir || !state) return;
+  const curPath = path.join(dataDir, EVENTS_FILE);
+  let curSize = 0;
+  let curBirth = 0;
+  let curIno = '';
+  let curMtime = 0;
+  try {
+    const st = fs.statSync(curPath, { bigint: true });
+    curSize = Number(st.size);
+    curBirth = Number(st.birthtimeMs);
+    curIno = String(st.ino);
+    curMtime = Number(st.mtimeMs);
+  } catch {
+    // events file may not exist yet
+  }
+  try {
+    saveSnapshotFile(dataDir, {
+      cursor: curSize,
+      ino: curIno,
+      birthtimeMs: curBirth,
+      state,
+    });
+    const stFile = fs.statSync(getStateFilePath(dataDir));
+    snapshotMemCache.set(dataDir, {
+      state,
+      cursor: curSize,
+      curIno,
+      curBirth,
+      curSize,
+      curMtime,
+      stateFileMtime: stFile.mtimeMs,
+      stateFileSize: stFile.size,
+    });
+  } catch {
+    // non-fatal
   }
 }
 
@@ -492,7 +790,7 @@ function backfillRecentFilesFromTail(curPath, state) {
     }
     const len = Math.min(st.size, 256 * 1024);
     const start = st.size - len;
-    const buf = Buffer.alloc(len);
+    const buf = Buffer.allocUnsafe(len);
     const fd = fs.openSync(curPath, 'r');
     try {
       fs.readSync(fd, buf, 0, len, start);
@@ -558,29 +856,8 @@ function backfillRecentFilesFromTail(curPath, state) {
   return true;
 }
 
-export function loadSnapshot(dataDir) {
+export function loadSnapshot(dataDir, opts = {}) {
   const filePath = getStateFilePath(dataDir);
-  let state = createDefaultState();
-  let cursor = 0;
-  let savedBirth = 0;
-  let savedIno = '';
-
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && parsed.state && typeof parsed.cursor === 'number') {
-      state = hydrateState(parsed.state);
-      cursor = Math.max(0, parsed.cursor);
-      savedBirth = typeof parsed.birthtimeMs === 'number' ? parsed.birthtimeMs : 0;
-      savedIno = typeof parsed.ino === 'string' ? parsed.ino : '';
-    } else if (parsed && typeof parsed === 'object') {
-      state = hydrateState(parsed);
-      cursor = 0;
-    }
-  } catch {
-    // missing or corrupt snapshot falls back to default state
-  }
-
   const curPath = path.join(dataDir, EVENTS_FILE);
   const prevPath = path.join(dataDir, EVENTS_PREV_FILE);
 
@@ -588,15 +865,80 @@ export function loadSnapshot(dataDir) {
   try {
     curStat = fs.statSync(curPath, { bigint: true });
   } catch {
+    curStat = null;
+  }
+  let stateStat = null;
+  try {
+    stateStat = fs.statSync(filePath);
+  } catch {
+    stateStat = null;
+  }
+
+  const curSize = curStat ? Number(curStat.size) : -1;
+  const curBirth = curStat ? Number(curStat.birthtimeMs) : 0;
+  const curIno = curStat ? String(curStat.ino) : '';
+  const curMtime = curStat ? Number(curStat.mtimeMs) : -1;
+  const stMtime = stateStat ? stateStat.mtimeMs : -1;
+  const stSize = stateStat ? stateStat.size : -1;
+
+  const mem = snapshotMemCache.get(dataDir);
+  if (
+    mem &&
+    mem.curIno === curIno &&
+    mem.curSize === curSize &&
+    mem.curMtime === curMtime &&
+    mem.stateFileMtime === stMtime &&
+    mem.stateFileSize === stSize
+  ) {
+    return { state: mem.state, cursor: mem.cursor };
+  }
+
+  let state = createDefaultState();
+  let cursor = 0;
+  let savedBirth = 0;
+  let savedIno = '';
+
+  // Reuse cached base state when pet-state.json hasn't been rewritten by another process.
+  if (mem && mem.stateFileMtime === stMtime && mem.stateFileSize === stSize) {
+    state = mem.state;
+    cursor = mem.cursor;
+    savedBirth = mem.curBirth;
+    savedIno = mem.curIno;
+  } else if (stateStat) {
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.state && typeof parsed.cursor === 'number') {
+        state = hydrateState(parsed.state);
+        cursor = Math.max(0, parsed.cursor);
+        savedBirth = typeof parsed.birthtimeMs === 'number' ? parsed.birthtimeMs : 0;
+        savedIno = typeof parsed.ino === 'string' ? parsed.ino : '';
+      } else if (parsed && typeof parsed === 'object') {
+        state = hydrateState(parsed);
+        cursor = 0;
+      }
+    } catch {
+      // missing or corrupt snapshot falls back to default state
+    }
+  }
+
+  if (!curStat) {
+    snapshotMemCache.set(dataDir, {
+      state,
+      cursor,
+      curIno: '',
+      curBirth: 0,
+      curSize: -1,
+      curMtime: -1,
+      stateFileMtime: stMtime,
+      stateFileSize: stSize,
+    });
     return { state, cursor };
   }
 
-  const curSize = Number(curStat.size);
-  const curBirth = Number(curStat.birthtimeMs);
-  const curIno = String(curStat.ino);
-
   let newCursor = cursor;
   let rotated = false;
+  const replayedEvents = [];
   const inoChanged = Boolean(savedIno && savedIno !== curIno);
   const birthChanged = savedBirth > 0 && Math.abs(curBirth - savedBirth) > 2;
 
@@ -615,17 +957,30 @@ export function loadSnapshot(dataDir) {
     }
     const prevRes = replayFileFrom(prevPath, prevStart, state);
     state = prevRes.state;
+    if (prevRes.events.length) replayedEvents.push(...prevRes.events);
     const curRes = replayFileFrom(curPath, 0, state);
     state = curRes.state;
+    if (curRes.events.length) replayedEvents.push(...curRes.events);
     newCursor = curRes.offset;
   } else if (curSize > cursor) {
     const curRes = replayFileFrom(curPath, cursor, state);
     state = curRes.state;
+    if (curRes.events.length) replayedEvents.push(...curRes.events);
     newCursor = curRes.offset;
+  }
+
+  if (opts.foldDiary && replayedEvents.length) {
+    try {
+      foldDiaryBatch(dataDir, replayedEvents);
+    } catch {
+      // diary folding is best-effort
+    }
   }
 
   const backfilled = backfillRecentFilesFromTail(curPath, state);
 
+  let nextStMtime = stMtime;
+  let nextStSize = stSize;
   if (rotated || newCursor > cursor || backfilled) {
     try {
       saveSnapshotFile(dataDir, {
@@ -634,9 +989,27 @@ export function loadSnapshot(dataDir) {
         birthtimeMs: curBirth,
         state,
       });
+      const stAfter = fs.statSync(filePath);
+      nextStMtime = stAfter.mtimeMs;
+      nextStSize = stAfter.size;
     } catch {
       // snapshot cache write failure is non-fatal
     }
+  }
+
+  snapshotMemCache.set(dataDir, {
+    state,
+    cursor: newCursor,
+    curIno,
+    curBirth,
+    curSize,
+    curMtime,
+    stateFileMtime: nextStMtime,
+    stateFileSize: nextStSize,
+  });
+  if (snapshotMemCache.size > 16) {
+    const oldest = snapshotMemCache.keys().next().value;
+    if (oldest !== undefined) snapshotMemCache.delete(oldest);
   }
 
   return { state, cursor: newCursor };
@@ -647,19 +1020,23 @@ export function loadState(dataDir) {
 }
 
 export function applyPassiveDecay(state, now = Date.now()) {
-  const next = structuredClone(state);
-  const last = next.stats.lastDecayAt || now;
+  const last = state?.stats?.lastDecayAt || now;
   const elapsedMin = (now - last) / 60000;
-  if (elapsedMin >= 2) {
-    const energyDrop = Math.min(28, Math.floor(elapsedMin * 0.45));
-    const affectionDrop = Math.min(18, Math.floor(elapsedMin * 0.2));
-    if (energyDrop > 0 || affectionDrop > 0) {
-      next.stats.energy = clamp(next.stats.energy - energyDrop, 15, 100);
-      next.stats.affection = clamp(next.stats.affection - affectionDrop, 20, 100);
-      next.stats.lastDecayAt = now;
-    }
-  }
-  return next;
+  if (elapsedMin < 2) return state;
+
+  const energyDrop = Math.min(28, Math.floor(elapsedMin * 0.45));
+  const affectionDrop = Math.min(18, Math.floor(elapsedMin * 0.2));
+  if (energyDrop <= 0 && affectionDrop <= 0) return state;
+
+  return {
+    ...state,
+    stats: {
+      ...state.stats,
+      energy: clamp(state.stats.energy - energyDrop, 15, 100),
+      affection: clamp(state.stats.affection - affectionDrop, 20, 100),
+      lastDecayAt: now,
+    },
+  };
 }
 
 export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
@@ -719,7 +1096,10 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
   const level = state.stats.level || 1;
   const nextLevelXp = xpForLevel(level);
   const lockedIn = ACTIVE_TASK_STATES.has(effectiveState);
-  const autoExecMode = typeof opts?.autoExecMode === 'string' ? opts.autoExecMode : readAutoExecutionMode();
+  const autoExecMode =
+    typeof opts?.autoExecMode === 'string'
+      ? opts.autoExecMode
+      : readAutoExecutionMode(undefined, state.workspacePath || '');
   const awaitingApproval = resolveAwaitingApproval({
     pendingRunCmdAt: state.pendingRunCmdAt,
     uiaApproval: Boolean(opts?.uiaApproval),
@@ -733,7 +1113,8 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
   for (const [id, b] of Object.entries(state.babies || {})) {
     if (!b || typeof b !== 'object') continue;
     const expired = now - (b.spawnedAt || 0) > BABY_TIMEOUT_MS;
-    const phase = expired ? 'home' : b.phase || 'hatch';
+    const departed = b.phase === 'returning' && b.returningAt > 0 && now - b.returningAt > DEPART_GRACE_MS;
+    const phase = expired || departed ? 'home' : b.phase || 'hatch';
     if (phase === 'home') continue;
     activeBabies[id] = { ...b, phase };
   }
@@ -742,6 +1123,7 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
     now,
     names: state.names,
     activeConv: state.activeConv || '',
+    activeModel: state.activeModel || '',
     workspacePath: state.workspacePath || '',
     state: effectiveState,
     lockedIn,
@@ -754,6 +1136,7 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
         ? state.liveFile
         : null,
     transcriptPath: state.transcriptPath || '',
+    lastUserInput: state.lastUserInput || '',
     isPreview,
     reaction: activeReaction,
     idleSeconds: Math.max(0, Math.floor(sinceActivity / 1000)),

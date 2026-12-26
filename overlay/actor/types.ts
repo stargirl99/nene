@@ -63,9 +63,38 @@ export type PoseId =
   | 'stretch'
   | 'lean';
 
-export type ExprId = 'default' | 'blink' | 'happy' | 'error' | 'sleep' | 'focused' | 'surprised' | 'yawn';
+export type ExprId =
+  | 'default'
+  | 'blink'
+  | 'happy'
+  | 'error'
+  | 'sleep'
+  | 'focused'
+  | 'surprised'
+  | 'yawn'
+  | 'smug'
+  | 'sparkle'
+  | 'curious'
+  | 'drowsy';
 
-export type PropId = 'mug' | 'keyboard' | 'book' | 'terminal' | 'magnifier' | 'blanket' | null;
+export type PropId =
+  | 'mug'
+  | 'keyboard'
+  | 'book'
+  | 'terminal'
+  | 'magnifier'
+  | 'notebook-pen'
+  | 'research-books'
+  | 'clipboard'
+  | 'coffee-code'
+  | null;
+
+export type ContextPropHint =
+  | 'terminal'
+  | 'notebook-pen'
+  | 'research-books'
+  | 'clipboard'
+  | 'coffee-code';
 
 export type MukaMode = 'follow' | 'head' | 'beside' | 'curl' | 'scurry' | 'target' | 'spin' | 'nudge';
 
@@ -114,6 +143,119 @@ export type CommandItem = {
   durationMs?: number;
 };
 
+export type BabySnapshotRecord = {
+  id?: string;
+  label: string;
+  role?: string;
+  kind?: 'swarm' | 'subagent';
+  model?: string;
+  parent?: string;
+  phase: string;
+  state: string;
+  workerStatus?: 'working' | 'waiting' | 'done' | 'killed';
+  detail?: string;
+  resultStatus?: 'ok' | 'error';
+  recalled?: boolean;
+  spawnedAt: number;
+  returningAt?: number;
+};
+
+export type KnownAgentRecord = {
+  id: string;
+  label: string;
+  role?: string;
+  kind: 'swarm' | 'subagent';
+  model?: string;
+  workerStatus: 'working' | 'waiting' | 'done' | 'killed';
+  state: string;
+  detail?: string;
+  resultStatus?: 'ok' | 'error';
+  spawnedAt: number;
+  lastActiveAt: number;
+  active: boolean;
+};
+
+export type AgentDetailStep = {
+  ts: number;
+  kind: 'tool' | 'thought' | 'board' | 'error';
+  title: string;
+  detail: string;
+  filePath?: string;
+};
+
+export type AgentDetailSnapshot = {
+  id: string;
+  label: string;
+  role?: string;
+  kind: 'swarm' | 'subagent';
+  model?: string;
+  modelLabel?: string;
+  workerStatus: 'working' | 'waiting' | 'done' | 'killed';
+  state: string;
+  spawnedAt: number;
+  lastActiveAt: number;
+  detail?: string;
+  resultStatus?: 'ok' | 'error';
+  dismissed: boolean;
+  active: boolean;
+  tokens: {
+    input: number;
+    cacheRead: number;
+    output: number;
+    contextUsed: number;
+    contextWindow: number;
+    costUsd: number;
+  };
+  recentSteps: AgentDetailStep[];
+};
+
+export type SwarmSummary = {
+  active: boolean;
+  title: string;
+  total: number;
+  working: number;
+  waiting: number;
+  done: number;
+  boardSeq: number;
+};
+
+export type ProjectContextSnapshot = {
+  project?: {
+    name?: string;
+    rootName?: string;
+    archetype?: string;
+    secondaryArchetype?: string;
+    summary?: string;
+    stack?: string[];
+    branch?: string;
+    propHint?: ContextPropHint;
+  };
+  activity?: {
+    intent?: string;
+    fileRole?: string;
+    activeFile?: string;
+    targetSymbol?: string;
+    why?: string;
+  };
+};
+
+export type UsageMetricsSnapshot = {
+  model?: string;
+  modelLabel?: string;
+  contextUsed?: number;
+  contextWindow?: number;
+  contextLeft?: number;
+  contextLeftPct?: number;
+  contextUsedPct?: number;
+  estimated?: boolean;
+  compactions?: number;
+  sessionCostUsd?: number;
+  daily?: { costUsd: number; calls: number; tokens: number };
+  weekly?: { costUsd: number; calls: number; tokens: number };
+  allTime?: { costUsd: number; calls: number; tokens: number; sinceDate?: string };
+  byModel?: Array<{ model: string; label: string; costUsd: number; tokens: number; calls: number }>;
+};
+
 export type PetSnapshot = {
   now: number;
   state: MascotState;
@@ -155,16 +297,22 @@ export type PetSnapshot = {
   gitDirtyCount?: number;
   turnDots?: Array<{ error?: boolean }>;
   turnStartedAt?: number;
-  babies?: Record<
-    string,
-    {
-      label: string;
-      parent: string;
-      phase: string;
-      state: string;
-      spawnedAt: number;
-    }
-  >;
+  babies?: Record<string, BabySnapshotRecord>;
+  knownAgents?: KnownAgentRecord[];
+  dismissedBabies?: string[];
+  recalledBabies?: string[];
+  swarm?: SwarmSummary;
+  context?: ProjectContextSnapshot;
+  usage?: UsageMetricsSnapshot;
+  appearance?: {
+    outfit?: Record<string, string | null>;
+    blanket?: boolean;
+    headphones?: boolean;
+    paperTheme?: string;
+    focusMode?: boolean;
+    sprintActive?: boolean;
+    outfitHash?: string;
+  };
 };
 
 export type PhysInput = {
@@ -195,6 +343,10 @@ export type ActorFrame = {
   behavior: string;
   introPhase?: IntroPhase;
   gait?: number;
+  speedX?: number;
+  velY?: number;
+  propHint?: ContextPropHint | null;
+  projectArchetype?: string | null;
 };
 
 export type BrainCtx = {
@@ -213,6 +365,8 @@ export type BrainCtx = {
   buffs?: BuffState;
   typingHint?: boolean;
   parked?: boolean;
+  propHint?: ContextPropHint | null;
+  projectArchetype?: string | null;
   rng: () => number;
 };
 
@@ -246,4 +400,3 @@ export const IDLE_PHYS_INPUT: PhysInput = {
   jump: false,
   release: false,
 };
-

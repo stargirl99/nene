@@ -6,9 +6,11 @@ import {
   BrowserWindow,
   globalShortcut,
   ipcMain,
+  Menu,
   nativeImage,
   Notification,
   screen,
+  Tray,
 } from 'electron';
 import { readAutoExecutionMode } from '../server/approval.mjs';
 import {
@@ -22,24 +24,43 @@ import {
 } from '../server/diary.mjs';
 import { digestError, extractErrorLocation } from '../server/error-digest.mjs';
 import { appendEvent } from '../server/events.mjs';
-import { watchEvents } from '../server/event-watcher.mjs';
+import { watchEvents, watchPrefs } from '../server/event-watcher.mjs';
 import { diaryStreakDays, pickMemoryLine } from '../server/memory.mjs';
 import { isSpawnToolEvent, reduce } from '../server/reducer.mjs';
 import { openFileInEditorAsync } from '../server/open-file.mjs';
-import { deriveSnapshot, hydrateSnapshot, loadSnapshot, resolveDataDir } from '../server/state.mjs';
-import { parseTestSummary } from '../server/test-summary.mjs';
 import {
+  deriveSnapshot,
+  hydrateSnapshot,
+  loadSnapshot,
+  resolveDataDir,
+  sanitizePrefsPatch,
+  saveStateDirect,
+} from '../server/state.mjs';
+import { parseTestSummary } from '../server/test-summary.mjs';
+import * as swarmWatcher from '../server/swarm-watcher.mjs';
+import {
+  findAllSpawnedConversations,
+  findChildReport,
   findSpawnedConversation,
   findToolOutput,
 } from '../server/transcript.mjs';
 import { readRecentEvents, turnSteps } from '../server/turn.mjs';
 import { extractFileTarget, toWorkItem } from '../server/work-items.mjs';
+import {
+  renderToastAvatarSvg,
+  resolveEffectiveAppearance,
+} from '../ui-shared/appearance.mjs';
+import {
+  createAgentWindow,
+  createAgentWindowController,
+  createBabyVisibilityStore,
+} from './agent-window.mjs';
 import { dockBounds, pickDisplay } from './display.mjs';
 import { createDockWindow } from './dock-window.mjs';
-import { focusAntigravity } from './focus.mjs';
+import { focusAntigravity, setFocusTracker } from './focus.mjs';
 import { createGitDirtyPoller, watchGit } from './git-watch.mjs';
 import { createMomentum, longRunningMs } from './momentum.mjs';
-import { loadPrefs, savePrefs } from './prefs.mjs';
+import { DEFAULT_PREFS, loadPrefs, mergePrefs, savePrefs } from './prefs.mjs';
 import {
   createPresenceDebouncer,
   MISSING_AG_GRACE_MS,
@@ -47,9 +68,11 @@ import {
   shouldQuitForMissingAg,
 } from './presence.mjs';
 import { buildRecap, createRecapTracker } from './recap.mjs';
+import { createSprintController } from './sprint-controller.mjs';
 import {
   sanitizeGitDirtyForStream,
   sanitizeGitEventForStream,
+  sanitizePrefsForStream,
   sanitizeReactionForStream,
   sanitizeRecapForStream,
   sanitizeSnapshotForStream,
@@ -93,39 +116,45 @@ if (!app.requestSingleInstanceLock()) {
 let win = null;
 let dockWin = null;
 let streamWin = null;
+let tray = null;
 let tracker = null;
 let uiaTracker = null;
 let stopWatcher = null;
+let stopPrefsWatcher = null;
 let stopGitWatch = null;
 let gitDirtyPoller = null;
 let gitDirtyCount = 0;
 let watchedWs = '';
 let slowTimer = null;
-let cursorTimer = null;
+let dockCursorTimer = null;
 let stageCursorTimer = null;
-let lastPolledCursorKey = '';
+let lastPolledCursor = null;
 let dockMoveTimer = null;
 let transitionTimer = null;
 let debounceTimer = null;
 let missingQuitTimer = null;
+let avatarRefreshTimer = null;
 let quitting = false;
 
 let prefs = loadPrefs(dataDir);
+let lastLocalPrefsRev = prefs.rev || 0;
 let userHidden = false;
 let forceDock = false;
 let isCalibrating = false;
 let menuOpen = false;
 let isDraggingInMain = false;
-let dragCursorTimer = null;
 let snapshotSyncTimer = null;
 const pendingLocalCare = [];
 let actorBox = null;
+let interactiveBoxes = [];
+let cachedStageBounds = null;
 // Click-through is owned here: the renderer states a preference, but while the cursor is inside
-// Nene's grab zone the window always accepts input. Two competing authorities flapped at 50Hz
-// and dropped presses through to Antigravity.
+// Nene's grab zone the window always accepts input.
 let rendererWantsIgnore = true;
 let cursorInGrabZone = false;
 const GRAB_ZONE_EXIT_EXTRA = 12;
+const CURSOR_HALO_PAD = 60;
+const FAR_FIELD_MOVE_PX = 6;
 let menuGraceUntil = 0;
 let winIgnoreMouse = true;
 let lastTrack = null;
@@ -142,6 +171,10 @@ let lastLongRunningMs = 0;
 let lastAgentGitCommitAt = 0;
 let activeRootCmd = null;
 let toastIcon = null;
+let lastAvatarHash = '';
+const toastIconCache = new Map();
+const pendingAvatarKeys = new Set();
+const MAX_TOAST_ICON_CACHE = 12;
 let uiaApproval = false;
 let approvalNotified = false;
 let latestLayout = null;
@@ -149,6 +182,10 @@ const layoutMemory = createLayoutMemory();
 
 let currentState = loadSnapshot(dataDir).state;
 let lastKnownLevel = currentState.stats?.level || 1;
+const babyVisibility = createBabyVisibilityStore();
+if (currentState.activeConv) {
+  babyVisibility.syncConv(currentState.activeConv);
+}
 const debouncer = createPresenceDebouncer(250);
 const momentum = createMomentum();
 let lastStruggling = false;
@@ -159,22 +196,30 @@ const commandPollers = new Set();
 const spawnPollers = new Set();
 
 const OVERLAY_LOG_MAX_BYTES = 256 * 1024;
+let logDirReady = false;
 
 function logOverlay(msg) {
-  try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    const logPath = path.join(dataDir, 'overlay.log');
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  const logPath = path.join(dataDir, 'overlay.log');
+  if (!logDirReady) {
     try {
-      if (fs.statSync(logPath).size >= OVERLAY_LOG_MAX_BYTES) {
-        fs.renameSync(logPath, path.join(dataDir, 'overlay.1.log'));
-      }
+      fs.mkdirSync(dataDir, { recursive: true });
+      logDirReady = true;
     } catch {
-      // log does not exist yet or rename raced
+      return;
     }
-    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`, 'utf8');
-  } catch {
-    // ignore log failures
   }
+  fs.promises
+    .stat(logPath)
+    .then((st) => {
+      if (st.size >= OVERLAY_LOG_MAX_BYTES) {
+        return fs.promises.rename(logPath, path.join(dataDir, 'overlay.1.log')).catch(() => {});
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      fs.promises.appendFile(logPath, line, 'utf8').catch(() => {});
+    });
 }
 
 function scheduleSnapshotSync() {
@@ -182,11 +227,11 @@ function scheduleSnapshotSync() {
   snapshotSyncTimer = setTimeout(() => {
     snapshotSyncTimer = null;
     try {
-      loadSnapshot(dataDir);
+      saveStateDirect(dataDir, currentState);
     } catch {
       // snapshot persistence is best-effort
     }
-  }, 250);
+  }, 400);
   snapshotSyncTimer.unref();
 }
 
@@ -194,6 +239,7 @@ function isSprintFocusActive(now = Date.now()) {
   return Boolean(
     typeof prefs.sprintEndsAt === 'number' &&
       prefs.sprintEndsAt > now &&
+      !(prefs.sprintPausedRemainingMs > 0) &&
       prefs.sprintPhase !== 'break'
   );
 }
@@ -206,43 +252,340 @@ function pulseDock(kind) {
 
 function buildLiveSnapshot() {
   const now = Date.now();
+  if (currentState.activeConv) {
+    babyVisibility.syncConv(currentState.activeConv);
+  }
   const autoExecMode = readAutoExecutionMode();
   const snap = deriveSnapshot(currentState, now, {
     uiaApproval,
     autoExecMode,
   });
-  const hydrated = hydrateSnapshot(snap);
+  const hydrated = hydrateSnapshot(snap, {
+    dataDir,
+    prefs,
+    rawState: currentState,
+    stateRef: currentState,
+    dismissedIds: babyVisibility.dismissed,
+    recalledIds: babyVisibility.recalled,
+  });
+  babyVisibility.applyToSnapshot(hydrated);
   const cmdStart = currentState.pendingRunCmdAt || activeRootCmd?.startedAt || 0;
   hydrated.longRunningMs = longRunningMs(cmdStart, now, {
     awaitingApproval: Boolean(hydrated.awaitingApproval),
   });
   hydrated.gitDirtyCount = gitDirtyCount;
+  if (!hydrated.appearance) {
+    hydrated.appearance = resolveEffectiveAppearance(prefs, hydrated, now);
+  }
   return hydrated;
 }
+
+function readAgentDetailPayload(agentId) {
+  const cleanId = typeof agentId === 'string' ? agentId.trim() : '';
+  if (!cleanId) return null;
+  const snap = buildLiveSnapshot();
+  const known =
+    (Array.isArray(snap.knownAgents) ? snap.knownAgents.find((a) => a.id === cleanId) : null) ||
+    snap.babies?.[cleanId] ||
+    currentState.babies?.[cleanId] ||
+    null;
+
+  const isDismissed = babyVisibility.dismissed.has(cleanId);
+  const isActive = Boolean(snap.babies?.[cleanId]);
+
+  let detail = null;
+  if (typeof swarmWatcher.readAgentDetail === 'function') {
+    try {
+      detail = swarmWatcher.readAgentDetail({
+        transcriptPath: currentState.transcriptPath || '',
+        activeConv: currentState.activeConv || '',
+        childId: cleanId,
+        id: cleanId,
+        dismissed: isDismissed,
+        active: isActive,
+        streamSafe: false,
+      });
+    } catch (err) {
+      logOverlay(`readAgentDetail error: ${err?.message || err}`);
+    }
+  }
+
+  if (detail && typeof detail === 'object') {
+    return {
+      ...detail,
+      id: detail.id || cleanId,
+      dismissed: isDismissed,
+      active: isActive,
+    };
+  }
+
+  return {
+    id: cleanId,
+    label: known?.label || cleanId.slice(0, 8),
+    role: known?.role || 'helper',
+    kind: known?.kind || 'subagent',
+    model: known?.model || '',
+    modelLabel: known?.model || '',
+    workerStatus: known?.workerStatus || (isActive ? 'working' : 'done'),
+    state: known?.state || 'idle',
+    spawnedAt: known?.spawnedAt || 0,
+    lastActiveAt: known?.lastActiveAt || known?.spawnedAt || 0,
+    detail: known?.detail || '',
+    resultStatus: known?.resultStatus,
+    dismissed: isDismissed,
+    active: isActive,
+    tokens: { input: 0, cacheRead: 0, output: 0, contextUsed: 0, contextWindow: 0, costUsd: 0 },
+    recentSteps: [],
+  };
+}
+
+const agentController = createAgentWindowController({
+  createWindow: ({ title, onClosed }) =>
+    createAgentWindow({
+      BrowserWindowCtor: BrowserWindow,
+      root,
+      preloadPath: path.join(__dirname, 'preload.cjs'),
+      distHtmlPath: path.join(root, 'dist', 'agent.html'),
+      title,
+      onClosed,
+    }),
+  readDetail: readAgentDetailPayload,
+  getPrefs: () => prefs,
+  pollMs: 1200,
+});
 
 function broadcast(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
   if (dockWin && !dockWin.isDestroyed()) dockWin.webContents.send(channel, payload);
+  if (channel === 'muka:prefs-changed') {
+    agentController.sendPrefs(payload);
+  }
   if (streamWin && !streamWin.isDestroyed()) {
     const streamPayload =
       channel === 'muka:state'
         ? sanitizeSnapshotForStream(payload)
-        : channel === 'muka:work'
-          ? sanitizeWorkForStream(payload)
-          : channel === 'muka:work-update'
-            ? sanitizeWorkUpdateForStream(payload)
-            : channel === 'muka:reaction'
-              ? sanitizeReactionForStream(payload)
-              : channel === 'muka:git-event'
-                ? sanitizeGitEventForStream(payload)
-                : channel === 'muka:git-dirty'
-                  ? sanitizeGitDirtyForStream(payload)
-                  : channel === 'muka:recap'
-                    ? sanitizeRecapForStream(payload)
-                    : payload;
+        : channel === 'muka:prefs-changed'
+          ? sanitizePrefsForStream(payload)
+          : channel === 'muka:work'
+            ? sanitizeWorkForStream(payload)
+            : channel === 'muka:work-update'
+              ? sanitizeWorkUpdateForStream(payload)
+              : channel === 'muka:reaction'
+                ? sanitizeReactionForStream(payload)
+                : channel === 'muka:git-event'
+                  ? sanitizeGitEventForStream(payload)
+                  : channel === 'muka:git-dirty'
+                    ? sanitizeGitDirtyForStream(payload)
+                    : channel === 'muka:recap'
+                      ? sanitizeRecapForStream(payload)
+                      : payload;
     streamWin.webContents.send(channel, streamPayload);
   }
 }
+
+function requestAvatarRasterize(mood = 'idle', force = false) {
+  if (!win || win.isDestroyed()) return;
+  const appearance = resolveEffectiveAppearance(prefs, currentState, Date.now());
+  const safeMood =
+    mood === 'done' || mood === 'error' || mood === 'approval' || mood === 'loop' || mood === 'unlock'
+      ? mood
+      : 'idle';
+  const key = `${appearance.outfitHash}:${safeMood}`;
+  if (!force && (toastIconCache.has(key) || pendingAvatarKeys.has(key))) {
+    if (safeMood === 'idle') {
+      const cached = toastIconCache.get(key);
+      if (cached) {
+        toastIcon = cached.img;
+        updateTrayIcon(cached.img);
+      }
+    }
+    return;
+  }
+  pendingAvatarKeys.add(key);
+  const svgText = renderToastAvatarSvg(appearance, safeMood);
+  try {
+    win.webContents.send('muka:rasterize-avatar', {
+      hash: appearance.outfitHash,
+      mood: safeMood,
+      svgText,
+    });
+  } catch {
+    pendingAvatarKeys.delete(key);
+  }
+}
+
+function scheduleToastAvatarRefresh(force = false) {
+  const appearance = resolveEffectiveAppearance(prefs, currentState, Date.now());
+  if (!force && appearance.outfitHash === lastAvatarHash && toastIconCache.has(`${appearance.outfitHash}:idle`)) {
+    return;
+  }
+  lastAvatarHash = appearance.outfitHash;
+  if (avatarRefreshTimer) clearTimeout(avatarRefreshTimer);
+  avatarRefreshTimer = setTimeout(() => {
+    avatarRefreshTimer = null;
+    requestAvatarRasterize('idle', force);
+  }, 180);
+  avatarRefreshTimer.unref();
+}
+
+function resolveToastIconForMood(mood = 'idle') {
+  const appearance = resolveEffectiveAppearance(prefs, currentState, Date.now());
+  const exact = toastIconCache.get(`${appearance.outfitHash}:${mood}`);
+  if (exact) return exact.img;
+  if (mood !== 'idle') {
+    requestAvatarRasterize(mood, false);
+  }
+  const idleMatch = toastIconCache.get(`${appearance.outfitHash}:idle`);
+  if (idleMatch) return idleMatch.img;
+  return toastIcon || undefined;
+}
+
+function updateTrayIcon(img) {
+  if (!tray || tray.isDestroyed() || !img) return;
+  try {
+    tray.setImage(img.resize({ width: 32, height: 32 }));
+  } catch {
+    // ignore tray icon resize issues
+  }
+}
+
+function rebuildTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const now = Date.now();
+  const sprintRunning = Boolean(prefs.sprintEndsAt > now && !(prefs.sprintPausedRemainingMs > 0));
+  const sprintPaused = Boolean(prefs.sprintPausedRemainingMs > 0);
+  const lv = currentState.stats?.level || 1;
+  const st = currentState.liveState || 'idle';
+  tray.setToolTip(`Nene & Muka · lv ${lv} · ${st}`);
+
+  const sprintItems = sprintRunning
+    ? [
+        { label: 'Pause Sprint', click: () => sprintController.handleAction({ action: 'pause' }) },
+        { label: 'End Sprint', click: () => sprintController.handleAction({ action: 'end' }) },
+      ]
+    : sprintPaused
+      ? [
+          { label: 'Resume Sprint', click: () => sprintController.handleAction({ action: 'resume' }) },
+          { label: 'End Sprint', click: () => sprintController.handleAction({ action: 'end' }) },
+        ]
+      : [
+          {
+            label: `Start Focus Sprint (${prefs.sprintPreset || 25}m)`,
+            click: () => sprintController.handleAction({ action: 'start', presetMin: prefs.sprintPreset || 25 }),
+          },
+        ];
+
+  const menu = Menu.buildFromTemplate([
+    { label: `Nene & Muka (lv ${lv} · ${st})`, enabled: false },
+    { type: 'separator' },
+    {
+      label: userHidden ? 'Show Overlay (Ctrl+Alt+N)' : 'Hide Overlay (Ctrl+Alt+N)',
+      click: () => {
+        userHidden = !userHidden;
+        evaluatePresence(true);
+        rebuildTrayMenu();
+      },
+    },
+    {
+      label: 'Focus Mode',
+      type: 'checkbox',
+      checked: Boolean(prefs.focusMode),
+      click: () => {
+        saveOverlayPrefs({ focusMode: !prefs.focusMode });
+      },
+    },
+    ...sprintItems,
+    { type: 'separator' },
+    {
+      label: 'Focus Antigravity IDE (Ctrl+Alt+F)',
+      click: () => {
+        void focusAntigravity();
+      },
+    },
+    {
+      label: 'Quit Nene & Muka',
+      click: () => {
+        saveOverlayPrefs({ dismissedAt: Date.now() });
+        quitOverlay();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  if (tray && !tray.isDestroyed()) return;
+  try {
+    const baseImg = toastIcon
+      ? toastIcon.resize({ width: 32, height: 32 })
+      : nativeImage.createEmpty();
+    tray = new Tray(baseImg);
+    tray.on('click', () => {
+      if (userHidden) {
+        userHidden = false;
+        evaluatePresence(true);
+        rebuildTrayMenu();
+      } else {
+        void focusAntigravity();
+      }
+    });
+    rebuildTrayMenu();
+  } catch (err) {
+    logOverlay(`tray init skipped: ${err?.message || err}`);
+    tray = null;
+  }
+}
+
+function applyPrefsUpdate(nextPrefs, { fromExternal = false } = {}) {
+  prefs = nextPrefs;
+  if (fromExternal) {
+    lastLocalPrefsRev = Math.max(lastLocalPrefsRev, prefs.rev || 0);
+  }
+  syncStreamWindow();
+  sprintController.sync(prefs);
+  broadcast('muka:prefs-changed', prefs);
+  evaluatePresence(true);
+  scheduleToastAvatarRefresh(false);
+  rebuildTrayMenu();
+  pushState(false);
+}
+
+function saveOverlayPrefs(patch, { validateUnlock = false } = {}) {
+  const raw = patch && typeof patch === 'object' ? { ...patch } : {};
+  if (validateUnlock) {
+    const validated = sanitizePrefsPatch(raw, currentState);
+    if ('outfit' in raw) {
+      if (validated.outfit) raw.outfit = validated.outfit;
+      else delete raw.outfit;
+    }
+    if ('paperTheme' in raw) {
+      if ('paperTheme' in validated) raw.paperTheme = validated.paperTheme;
+      else delete raw.paperTheme;
+    }
+    if ('outfitPresets' in raw) {
+      if ('outfitPresets' in validated) raw.outfitPresets = validated.outfitPresets;
+      else delete raw.outfitPresets;
+    }
+  }
+  const saved = savePrefs(dataDir, raw, { updatedBy: 'overlay' });
+  lastLocalPrefsRev = Math.max(lastLocalPrefsRev, saved.rev || 0);
+  applyPrefsUpdate(saved, { fromExternal: false });
+  return saved;
+}
+
+const sprintController = createSprintController({
+  getPrefs: () => prefs,
+  savePrefsPatch: (patch) => saveOverlayPrefs(patch),
+  emitCare: (care) => emitCareAndPush(care),
+  notify: ({ title, body, mood }) => {
+    if (prefs.focusMode) return;
+    showDesktopNotification(title, body, mood || 'done');
+  },
+  broadcastEvent: (ev) => {
+    broadcast('muka:sprint-event', ev);
+    rebuildTrayMenu();
+  },
+});
 
 function emitMomentum(reactions, isChild = false) {
   if (Array.isArray(reactions)) {
@@ -263,7 +606,7 @@ function emitMomentum(reactions, isChild = false) {
         if (info) {
           lastLoopToastAt = now;
           pulseDock('loop');
-          showDesktopNotification(info.title, info.body);
+          showDesktopNotification(info.title, info.body, 'loop');
         }
       }
     }
@@ -304,22 +647,22 @@ function sendMemoryLineIfReady() {
     lastMemoryDate: prefs.lastMemoryDate,
   });
   if (!line) return;
-  prefs = savePrefs(dataDir, { lastMemoryDate: today });
-  broadcast('muka:prefs-changed', prefs);
+  saveOverlayPrefs({ lastMemoryDate: today });
   win.webContents.send('muka:memory', { line });
 }
 
-function showDesktopNotification(title, body) {
+function showDesktopNotification(title, body, mood = 'idle') {
   if (!Notification.isSupported()) return;
   try {
+    const icon = resolveToastIconForMood(mood);
     const n = new Notification({
       title,
       body,
-      icon: toastIcon || undefined,
+      icon,
       silent: false,
     });
     n.on('click', () => {
-      focusAntigravity();
+      void focusAntigravity();
     });
     n.show();
   } catch (err) {
@@ -339,7 +682,7 @@ function checkApprovalToast(snap) {
   });
   if (info) {
     approvalNotified = true;
-    showDesktopNotification(info.title, info.body);
+    showDesktopNotification(info.title, info.body, 'approval');
   }
 }
 
@@ -350,8 +693,8 @@ function checkLevelUnlocks(snap) {
     lastKnownLevel = lv;
     for (const item of unlockedItems) {
       broadcast('muka:unlock', item);
-      if (!prefs.focusMode) {
-        showDesktopNotification('Nene & Muka', `unlocked: ${item.label.toLowerCase()}`);
+      if (!prefs.focusMode && !isSprintFocusActive()) {
+        showDesktopNotification('Nene & Muka', `unlocked: ${item.label.toLowerCase()}`, 'unlock');
       }
     }
   } else if (lv < lastKnownLevel) {
@@ -371,6 +714,11 @@ function syncGitWatcher(ws) {
     gitDirtyPoller = null;
   }
   watchedWs = nextWs;
+  tracker?.setWorkspace?.(nextWs);
+  if (gitDirtyCount !== 0) {
+    gitDirtyCount = 0;
+    broadcast('muka:git-dirty', { count: 0 });
+  }
   const handleDirty = (count) => {
     const safe = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
     if (safe !== gitDirtyCount) {
@@ -412,7 +760,7 @@ function syncStreamWindow() {
       streamWin.webContents.on('did-finish-load', () => {
         if (!streamWin || streamWin.isDestroyed()) return;
         streamWin.webContents.send('muka:bounds', { width: STREAM_WIDTH, height: STREAM_HEIGHT });
-        streamWin.webContents.send('muka:prefs-changed', prefs);
+        streamWin.webContents.send('muka:prefs-changed', sanitizePrefsForStream(prefs));
         streamWin.webContents.send('muka:visibility', true);
         pushState(true);
       });
@@ -428,7 +776,8 @@ function syncStreamWindow() {
 
 function pollSpawnedChild({ transcriptPath, sinceIso, parentConv, fallbackRole }) {
   if (!transcriptPath) return;
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + 60_000;
+  let linkedCount = 0;
   const timer = setInterval(() => {
     if (Date.now() > deadline) {
       clearInterval(timer);
@@ -436,76 +785,33 @@ function pollSpawnedChild({ transcriptPath, sinceIso, parentConv, fallbackRole }
       return;
     }
     const excludeIds = new Set(Object.keys(currentState.babies || {}));
-    const found = findSpawnedConversation(transcriptPath, sinceIso, excludeIds);
-    if (found && found.conversationId) {
-      clearInterval(timer);
-      spawnPollers.delete(timer);
-      emitCareAndPush({
-        action: 'baby_link',
-        childId: found.conversationId,
-        label: found.role || fallbackRole || 'agent',
-        parent: parentConv || '',
-        parentTranscript: transcriptPath,
-      });
+    const matches =
+      typeof findAllSpawnedConversations === 'function'
+        ? findAllSpawnedConversations(transcriptPath, sinceIso, excludeIds)
+        : (() => {
+            const one = findSpawnedConversation(transcriptPath, sinceIso, excludeIds);
+            return one ? [one] : [];
+          })();
+    if (matches.length > 0) {
+      for (const found of matches) {
+        if (!found?.conversationId) continue;
+        linkedCount++;
+        emitCareAndPush({
+          action: 'baby_link',
+          childId: found.conversationId,
+          label: found.role || fallbackRole || 'agent',
+          parent: parentConv || '',
+          parentTranscript: transcriptPath,
+        });
+      }
+      if (linkedCount > 0) {
+        clearInterval(timer);
+        spawnPollers.delete(timer);
+      }
     }
-  }, 900);
+  }, 1200);
   timer.unref();
   spawnPollers.add(timer);
-}
-
-const BABY_REPORT_TAIL_BYTES = 256 * 1024;
-
-function readTranscriptTailRecords(transcriptPath) {
-  if (!transcriptPath || typeof transcriptPath !== 'string') return [];
-  try {
-    const stat = fs.statSync(transcriptPath);
-    if (!stat.isFile() || stat.size === 0) return [];
-    const readBytes = Math.min(stat.size, BABY_REPORT_TAIL_BYTES);
-    const fd = fs.openSync(transcriptPath, 'r');
-    const buf = Buffer.alloc(readBytes);
-    let bytesRead = 0;
-    try {
-      bytesRead = fs.readSync(fd, buf, 0, readBytes, stat.size - readBytes);
-    } finally {
-      fs.closeSync(fd);
-    }
-    const lines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
-    const startIdx = readBytes < stat.size ? 1 : 0;
-    const out = [];
-    for (let i = startIdx; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      try {
-        const rec = JSON.parse(line);
-        if (rec && typeof rec.content === 'string') {
-          const recMs = typeof rec.created_at === 'string' ? Date.parse(rec.created_at) : NaN;
-          out.push({ recMs, rawCreatedAt: rec.created_at || '', content: rec.content });
-        }
-      } catch {
-        // ignore partial/corrupt line
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-function hasChildReportInRecords(records, childId, sinceMs, sinceIso) {
-  const needle = `sender=${childId}`;
-  for (let i = records.length - 1; i >= 0; i--) {
-    const rec = records[i];
-    if (sinceIso) {
-      if (!rec.rawCreatedAt) continue;
-      if (!Number.isNaN(sinceMs) && !Number.isNaN(rec.recMs)) {
-        if (rec.recMs < sinceMs) continue;
-      } else if (rec.rawCreatedAt < sinceIso) {
-        continue;
-      }
-    }
-    if (rec.content.includes(needle)) return true;
-  }
-  return false;
 }
 
 function pollAwayBabies() {
@@ -513,7 +819,6 @@ function pollAwayBabies() {
   if (!babies || typeof babies !== 'object') return;
   const stageVisible = Boolean(win && !win.isDestroyed() && win.isVisible());
   const now = Date.now();
-  const tailCache = new Map();
 
   for (const [childId, b] of Object.entries(babies)) {
     if (!b) continue;
@@ -522,18 +827,17 @@ function pollAwayBabies() {
       emitCareAndPush({ action: 'baby_home', childId });
       continue;
     }
-    if (b.phase !== 'away' && b.phase !== 'out' && b.phase !== 'hatch') continue;
+    // Swarm workers reconcile automatically via swarm-watcher inside hydrateSnapshot().
+    if (b.kind === 'swarm') continue;
+    if (b.phase !== 'away' && b.phase !== 'out' && b.phase !== 'hatch' && b.phase !== 'hatching' && b.phase !== 'working') {
+      continue;
+    }
     const tPath = b.parentTranscript || currentState.transcriptPath || '';
     if (!tPath) continue;
-    let records = tailCache.get(tPath);
-    if (!records) {
-      records = readTranscriptTailRecords(tPath);
-      tailCache.set(tPath, records);
-    }
     const rawSinceMs = Math.max(0, (b.spawnedAt || 0) - 5000);
     const flooredSinceMs = Math.floor(rawSinceMs / 1000) * 1000;
     const sinceIso = new Date(flooredSinceMs).toISOString();
-    if (hasChildReportInRecords(records, childId, flooredSinceMs, sinceIso)) {
+    if (findChildReport(tPath, childId, sinceIso)) {
       emitCareAndPush({ action: 'baby_returning', childId });
     }
   }
@@ -558,11 +862,28 @@ function pushState(force = false, prebuiltSnap = null) {
   const snap = prebuiltSnap || buildLiveSnapshot();
   checkApprovalToast(snap);
   checkLevelUnlocks(snap);
+  uiaTracker?.setBusy?.(Boolean(snap.lockedIn));
 
   const babiesSig = Object.entries(snap.babies || {})
-    .map(([id, b]) => `${id}:${b.phase}:${b.state}`)
+    .map(([id, b]) => `${id}:${b.phase}:${b.state}:${b.workerStatus || ''}:${b.detail || ''}:${b.recalled ? 1 : 0}`)
     .sort()
     .join('|');
+  const knownAgentsSig = Array.isArray(snap.knownAgents)
+    ? snap.knownAgents
+        .map((a) => `${a.id}:${a.active ? 1 : 0}:${a.workerStatus || ''}:${a.state || ''}`)
+        .join('|')
+    : '';
+  const dismissedSig = Array.isArray(snap.dismissedBabies) ? snap.dismissedBabies.join(',') : '';
+  const recalledSig = Array.isArray(snap.recalledBabies) ? snap.recalledBabies.join(',') : '';
+  const swarmSig = snap.swarm
+    ? `${snap.swarm.active ? 1 : 0}:${snap.swarm.total}:${snap.swarm.working}:${snap.swarm.waiting}:${snap.swarm.done}:${snap.swarm.boardSeq || 0}`
+    : '';
+  const ctxSig = snap.context
+    ? `${snap.context.project?.name || ''}:${snap.context.project?.archetype || ''}:${snap.context.activity?.intent || ''}:${snap.context.activity?.activeFile || ''}`
+    : '';
+  const usageSig = snap.usage
+    ? `${snap.usage.model || ''}:${snap.usage.contextLeftPct ?? ''}:${Math.round((snap.usage.daily?.costUsd || 0) * 10000)}:${snap.usage.compactions || 0}`
+    : '';
   const sig = JSON.stringify({
     state: snap.state,
     awaitingApproval: snap.awaitingApproval,
@@ -571,6 +892,9 @@ function pushState(force = false, prebuiltSnap = null) {
     activeFile: snap.activeFile ? `${snap.activeFile.fullPath}:${snap.activeFile.line || 1}` : '',
     reaction: snap.reaction?.ts || 0,
     level: snap.stats.level,
+    stars: snap.stats.stars ?? 0,
+    owned: Array.isArray(snap.stats.ownedItems) ? snap.stats.ownedItems.length : 0,
+    badges: Array.isArray(snap.stats.badges) ? snap.stats.badges.length : 0,
     affection: snap.stats.affection,
     energy: snap.stats.energy,
     xp: snap.stats.xp,
@@ -584,10 +908,22 @@ function pushState(force = false, prebuiltSnap = null) {
     gitDirty: snap.gitDirtyCount || 0,
     dots: (snap.turnDots || []).length,
     babies: babiesSig,
+    knownAgents: knownAgentsSig,
+    dismissedBabies: dismissedSig,
+    recalledBabies: recalledSig,
+    swarm: swarmSig,
+    ctx: ctxSig,
+    usage: usageSig,
+    appearance: snap.appearance?.outfitHash || '',
+    prefsRev: prefs.rev || 0,
   });
   if (force || sig !== lastSentJson) {
     lastSentJson = sig;
     broadcast('muka:state', snap);
+    if (snap.appearance?.outfitHash && snap.appearance.outfitHash !== lastAvatarHash) {
+      scheduleToastAvatarRefresh(false);
+    }
+    rebuildTrayMenu();
   }
 }
 
@@ -657,7 +993,7 @@ function pollCommandOutput(cmdInfo) {
         ...buildCommandErrorMeta(cmdInfo.errorText || '', exitCode, cmdInfo.failed, cmdInfo.ws),
       });
     }
-  }, 500);
+  }, 600);
   timer.unref();
   commandPollers.add(timer);
 }
@@ -680,7 +1016,7 @@ function maybeNotifyLongCommand(startedAt, command, ok) {
   if (info) {
     lastToastAt = now;
     pulseDock('long-cmd');
-    showDesktopNotification(info.title, info.body);
+    showDesktopNotification(info.title, info.body, ok ? 'done' : 'error');
   }
 }
 
@@ -690,26 +1026,14 @@ function maybeNotifyToast(ev) {
   const info = toastFor(ev, snap, {
     agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
     focusMode: Boolean(prefs.focusMode),
+    sprintActive: isSprintFocusActive(now),
     lastToastAt,
     now,
   });
   if (!info || !Notification.isSupported()) return;
 
   lastToastAt = now;
-  try {
-    const n = new Notification({
-      title: info.title,
-      body: info.body,
-      icon: toastIcon || undefined,
-      silent: false,
-    });
-    n.on('click', () => {
-      focusAntigravity();
-    });
-    n.show();
-  } catch (err) {
-    logOverlay(`toast error: ${err?.message || err}`);
-  }
+  showDesktopNotification(info.title, info.body, info.kind === 'error' ? 'error' : 'done');
 }
 
 function consumeLocalCare(ev) {
@@ -742,17 +1066,17 @@ function handleEvent(ev) {
   if (ev.conv && currentState.activeConv && ev.conv !== currentState.activeConv) return;
 
   emitMomentum(momentum.onEvent(ev));
-
   syncGitWatcher(ev.ws || currentState.workspacePath);
 
   if (ev.kind === 'invoke' && Number(ev.inv || 0) === 0) {
     recapTracker.onPrompt();
-    if (win && !win.isDestroyed()) win.webContents.send('muka:recap', null);
+    broadcast('muka:recap', null);
   }
 
   const convKey = ev.conv || '';
   if (ev.kind === 'tool_pre') {
     const toolName = String(ev.tool || '');
+    const bareTool = toolName.includes(':') ? toolName.slice(toolName.lastIndexOf(':') + 1) : toolName;
     if (isSpawnToolEvent(toolName, ev.args)) {
       const transcriptPath = ev.transcript || currentState.transcriptPath || '';
       const fallbackRole =
@@ -766,7 +1090,7 @@ function handleEvent(ev) {
         parentConv: convKey,
         fallbackRole,
       });
-    } else if (/^swarm$/i.test(toolName) && String(ev.args?.action || '').toLowerCase() === 'kill') {
+    } else if (/^swarm$/i.test(bareTool) && String(ev.args?.action || '').toLowerCase() === 'kill') {
       const targetName = typeof ev.args?.name === 'string' ? ev.args.name.trim().toLowerCase() : '';
       if (targetName) {
         for (const [childId, b] of Object.entries(currentState.babies || {})) {
@@ -779,16 +1103,14 @@ function handleEvent(ev) {
       }
     }
     const rawItem = toWorkItem(ev);
-    const editLineHint = Number.isFinite(Number(ev.editLine)) && Number(ev.editLine) > 1 ? Math.floor(Number(ev.editLine)) : 0;
+    const editLineHint =
+      Number.isFinite(Number(ev.editLine)) && Number(ev.editLine) > 1 ? Math.floor(Number(ev.editLine)) : 0;
     const item =
       rawItem && rawItem.kind === 'edit' && editLineHint && rawItem.line <= 1
         ? { ...rawItem, line: editLineHint }
         : rawItem;
     if (item) {
-      if (win && !win.isDestroyed()) win.webContents.send('muka:work', item);
-      if (streamWin && !streamWin.isDestroyed()) {
-        streamWin.webContents.send('muka:work', sanitizeWorkForStream(item));
-      }
+      broadcast('muka:work', item);
       if (item.kind === 'command') {
         const startedAt = ev.ts || Date.now();
         const ws = ev.ws || currentState.workspacePath || '';
@@ -829,6 +1151,14 @@ function handleEvent(ev) {
     }
   } else if (ev.kind === 'tool_post') {
     const tool = String(ev.tool || '').toLowerCase();
+    if (
+      tool.includes('edit_file') ||
+      tool.includes('write_file') ||
+      tool.includes('write_to_file') ||
+      tool.includes('replace_file')
+    ) {
+      gitDirtyPoller?.check(false);
+    }
     if (tool.includes('run_command')) {
       const queue = pendingCommands.get(convKey);
       const pending = queue?.shift();
@@ -941,19 +1271,66 @@ function syncStageBounds(info) {
     height: Math.max(220, Math.round(dipRect.height)),
   };
 
-  const cur = win.getBounds();
+  const cur = cachedStageBounds || win.getBounds();
   if (
     cur.x !== targetBounds.x ||
     cur.y !== targetBounds.y ||
     cur.width !== targetBounds.width ||
     cur.height !== targetBounds.height
   ) {
+    cachedStageBounds = targetBounds;
     win.setBounds(targetBounds, false);
     win.webContents.send('muka:bounds', {
       width: targetBounds.width,
       height: targetBounds.height,
     });
+    uiaTracker?.requestScan?.();
+  } else {
+    cachedStageBounds = targetBounds;
   }
+}
+
+function stopDockCursorTimer() {
+  if (dockCursorTimer) {
+    clearInterval(dockCursorTimer);
+    dockCursorTimer = null;
+  }
+}
+
+function syncDockCursorTimer() {
+  if (currentPresence === 'dock') {
+    if (!dockCursorTimer) {
+      dockCursorTimer = setInterval(() => {
+        if (currentPresence === 'dock') {
+          positionDockForCursor(true);
+        } else {
+          stopDockCursorTimer();
+        }
+      }, 450);
+      dockCursorTimer.unref();
+    }
+  } else {
+    stopDockCursorTimer();
+  }
+}
+
+function stopStageCursorTimer() {
+  if (stageCursorTimer) {
+    clearTimeout(stageCursorTimer);
+    stageCursorTimer = null;
+  }
+}
+
+function scheduleStageCursor(delayMs = 50) {
+  stopStageCursorTimer();
+  if (currentPresence !== 'stage' || !win || win.isDestroyed() || !win.isVisible()) return;
+  if (isCalibrating || menuOpen) return;
+  stageCursorTimer = setTimeout(() => {
+    stageCursorTimer = null;
+    const nextDelay = sendStageCursor(false);
+    if (nextDelay > 0) scheduleStageCursor(nextDelay);
+  }, delayMs);
+  stageCursorTimer.unref();
 }
 
 function clearPendingTransition() {
@@ -974,20 +1351,22 @@ function finishShowStage() {
     if (wasHidden) {
       win.showInactive();
       win.setAlwaysOnTop(true, 'pop-up-menu');
-      // Re-apply mouse-ignore state after showInactive() so Windows restores forwarding cleanly.
-      setWinIgnoreMouse(winIgnoreMouse, true);
-      lastPolledCursorKey = '';
-      sendStageCursor(true);
+      setWinIgnoreMouse(winIgnoreMouse, true, 'show-stage', true);
+      lastPolledCursor = null;
     }
     win.webContents.send('muka:visibility', true);
     if (wasHidden) {
       win.webContents.send('muka:enter');
     }
     pushState(true);
+    const nextDelay = sendStageCursor(true);
+    if (nextDelay > 0) scheduleStageCursor(nextDelay);
   }
+  syncDockCursorTimer();
 }
 
 function finishShowDock() {
+  stopStageCursorTimer();
   clearDragState();
   if (win && !win.isDestroyed()) {
     if (win.isVisible()) win.hide();
@@ -1002,9 +1381,12 @@ function finishShowDock() {
     dockWin.webContents.send('muka:dock-enter');
     pushState(true);
   }
+  syncDockCursorTimer();
 }
 
 function finishHideAll() {
+  stopStageCursorTimer();
+  stopDockCursorTimer();
   clearDragState();
   if (win && !win.isDestroyed()) {
     if (win.isVisible()) win.hide();
@@ -1027,6 +1409,7 @@ function applyPresence(next) {
   }
 
   if (prev === 'stage' && next === 'dock' && win && !win.isDestroyed() && win.isVisible()) {
+    stopStageCursorTimer();
     pendingTransition = { kind: 'stage->dock', finish: finishShowDock };
     win.webContents.send('muka:exit');
     transitionTimer = setTimeout(() => {
@@ -1064,8 +1447,6 @@ function clearDebounceTimer() {
 }
 
 function evaluatePresence(immediate = false) {
-  // Keep stage active while our own overlay menu/calibration/grace window is active
-  // or while clicking Nene on stage, without letting dock focus masquerade as stage.
   const agFound = Boolean(lastTrack?.found);
   const selfOnStage = Boolean(lastTrack?.selfFocused && currentPresence === 'stage');
   const inMenuGrace = Date.now() < menuGraceUntil;
@@ -1076,13 +1457,14 @@ function evaluatePresence(immediate = false) {
         ? 'hidden'
         : 'dock'
       : nextPresence({
-        agFound,
-        agMinimized: Boolean(lastTrack?.minimized),
-        agFocused: Boolean(lastTrack?.focused),
-        overlayFocused: isCalibrating || menuOpen || inMenuGrace || selfOnStage,
-        userHidden,
-        dockEnabled: Boolean(prefs.dockEnabled),
-      });
+          agFound,
+          agMinimized: Boolean(lastTrack?.minimized),
+          agFocused: Boolean(lastTrack?.focused),
+          overlayFocused: isCalibrating || menuOpen || inMenuGrace || selfOnStage,
+          userHidden,
+          dockEnabled: Boolean(prefs.dockEnabled),
+          onlyInAntigravity: prefs.onlyInAntigravity !== false,
+        });
 
   if (immediate) {
     clearDebounceTimer();
@@ -1096,7 +1478,6 @@ function evaluatePresence(immediate = false) {
     clearDebounceTimer();
     applyPresence(stable);
   } else if (desired !== currentPresence && !debounceTimer) {
-    // Re-evaluate right after the 250ms debounce window instead of waiting for cursorTimer.
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       evaluatePresence(false);
@@ -1156,8 +1537,8 @@ function applyWindowTrack(info) {
   } else if (agActive !== lastAgFocused) {
     lastAgFocused = agActive;
     const recap = recapTracker.onFocusChange(agActive, Date.now());
-    if (recap && win && !win.isDestroyed()) {
-      win.webContents.send('muka:recap', recap);
+    if (recap) {
+      broadcast('muka:recap', recap);
     }
   }
   if (agActive) {
@@ -1211,9 +1592,17 @@ function registerHotkeys() {
   const okHide = globalShortcut.register('CommandOrControl+Alt+N', () => {
     userHidden = !userHidden;
     evaluatePresence(true);
+    rebuildTrayMenu();
   });
   if (!okHide) {
     logOverlay('failed to register global shortcut Ctrl+Alt+N');
+  }
+
+  const okFocus = globalShortcut.register('CommandOrControl+Alt+F', () => {
+    void focusAntigravity();
+  });
+  if (!okFocus) {
+    logOverlay('failed to register global shortcut Ctrl+Alt+F');
   }
 
   const okSummon = globalShortcut.register('CommandOrControl+Alt+M', () => {
@@ -1221,7 +1610,7 @@ function registerHotkeys() {
     const pt = screen.getCursorScreenPoint();
     if (win && !win.isDestroyed() && lastTrack?.found && !lastTrack.minimized) {
       syncStageBounds(lastTrack);
-      const b = win.getBounds();
+      const b = cachedStageBounds || win.getBounds();
       const inside =
         pt.x >= b.x && pt.x <= b.x + b.width && pt.y >= b.y && pt.y <= b.y + b.height;
       if (inside) {
@@ -1255,30 +1644,23 @@ function registerHotkeys() {
   }
 }
 
-function setWinIgnoreMouse(ignore, syncRenderer = false, reason = '') {
+function setWinIgnoreMouse(ignore, syncRenderer = false, reason = '', forceApply = false) {
   if (!win || win.isDestroyed()) return;
-  // Main-initiated locks (menu close, calibration end, reset) also reset the renderer's stored
-  // preference so a later zone exit can't leave the window stuck accepting clicks.
   if (ignore && reason !== 'renderer' && !reason.startsWith('zone')) {
     rendererWantsIgnore = true;
   }
   const want = isDraggingInMain ? false : Boolean(ignore) && !cursorInGrabZone;
   const changed = want !== winIgnoreMouse;
   winIgnoreMouse = want;
-  if (want) {
-    win.setIgnoreMouseEvents(true, { forward: true });
-  } else {
-    win.setIgnoreMouseEvents(false);
+  if (changed || forceApply) {
+    if (want) {
+      win.setIgnoreMouseEvents(true, { forward: true });
+    } else {
+      win.setIgnoreMouseEvents(false);
+    }
   }
   if (syncRenderer || changed) {
     win.webContents.send('muka:ignore-mouse-sync', want);
-  }
-}
-
-function stopDragCursorPoll() {
-  if (dragCursorTimer) {
-    clearInterval(dragCursorTimer);
-    dragCursorTimer = null;
   }
 }
 
@@ -1286,24 +1668,33 @@ function clearDragState() {
   isDraggingInMain = false;
   cursorInGrabZone = false;
   rendererWantsIgnore = true;
-  stopDragCursorPoll();
   if (win && !win.isDestroyed()) {
     try {
-      setWinIgnoreMouse(true, true, 'clear-drag');
+      setWinIgnoreMouse(true, true, 'clear-drag', true);
     } catch {
       // ignore
     }
   }
 }
 
-function pointInActorBox(x, y, extra = 0) {
-  if (!actorBox) return false;
+function pointInBox(x, y, box, extra = 0) {
+  if (!box) return false;
+  const bw = box.width ?? box.w ?? 0;
+  const bh = box.height ?? box.h ?? 0;
   return (
-    x >= actorBox.x - extra &&
-    x <= actorBox.x + actorBox.width + extra &&
-    y >= actorBox.y - extra &&
-    y <= actorBox.y + actorBox.height + extra
+    x >= box.x - extra &&
+    x <= box.x + bw + extra &&
+    y >= box.y - extra &&
+    y <= box.y + bh + extra
   );
+}
+
+function pointNearInteractive(x, y, extra = 0) {
+  if (pointInBox(x, y, actorBox, extra)) return true;
+  for (let i = 0; i < interactiveBoxes.length; i++) {
+    if (pointInBox(x, y, interactiveBoxes[i], extra)) return true;
+  }
+  return false;
 }
 
 function setGrabZone(inZone) {
@@ -1315,25 +1706,48 @@ function setGrabZone(inZone) {
 function sendStageCursor(force = false) {
   if (currentPresence !== 'stage' || !win || win.isDestroyed() || !win.isVisible()) {
     cursorInGrabZone = false;
-    return;
+    return 0;
   }
-  if (isCalibrating || menuOpen) return;
+  if (isCalibrating || menuOpen) return 0;
   try {
     const pt = screen.getCursorScreenPoint();
-    const b = win.getBounds();
+    const b = cachedStageBounds || win.getBounds();
     const rx = Math.round(pt.x - b.x);
     const ry = Math.round(pt.y - b.y);
     const inside = rx >= 0 && ry >= 0 && rx <= b.width && ry <= b.height;
-    // Hysteresis: enter at the padded box, leave only past an extra margin so edge jitter can't flap.
     const inZone =
-      inside && (cursorInGrabZone ? pointInActorBox(rx, ry, GRAB_ZONE_EXIT_EXTRA) : pointInActorBox(rx, ry));
+      inside &&
+      (cursorInGrabZone
+        ? pointInBox(rx, ry, actorBox, GRAB_ZONE_EXIT_EXTRA)
+        : pointInBox(rx, ry, actorBox, 0));
     setGrabZone(inZone);
-    const key = inside ? `${rx},${ry}` : 'out';
-    if (!force && key === lastPolledCursorKey) return;
-    lastPolledCursorKey = key;
-    win.webContents.send('muka:cursor', inside || isDraggingInMain ? { x: rx, y: ry } : null);
+
+    const nearHot = isDraggingInMain || (inside && pointNearInteractive(rx, ry, CURSOR_HALO_PAD));
+    const nextDelay = nearHot ? 16 : 66;
+
+    if (!inside && !isDraggingInMain) {
+      if (force || lastPolledCursor !== null) {
+        lastPolledCursor = null;
+        win.webContents.send('muka:cursor', null);
+      }
+      return nextDelay;
+    }
+
+    const movedEnough =
+      force ||
+      !lastPolledCursor ||
+      (nearHot
+        ? rx !== lastPolledCursor.x || ry !== lastPolledCursor.y
+        : Math.abs(rx - lastPolledCursor.x) >= FAR_FIELD_MOVE_PX ||
+          Math.abs(ry - lastPolledCursor.y) >= FAR_FIELD_MOVE_PX);
+
+    if (movedEnough) {
+      lastPolledCursor = { x: rx, y: ry };
+      win.webContents.send('muka:cursor', { x: rx, y: ry });
+    }
+    return nextDelay;
   } catch {
-    // ignore cursor query errors
+    return 66;
   }
 }
 
@@ -1377,16 +1791,32 @@ function cleanup() {
   clearPendingTransition();
   clearDebounceTimer();
   clearMissingQuitTimer();
+  stopStageCursorTimer();
+  stopDockCursorTimer();
+  sprintController.stop();
+  setFocusTracker(null);
+  if (avatarRefreshTimer) {
+    clearTimeout(avatarRefreshTimer);
+    avatarRefreshTimer = null;
+  }
   try {
     globalShortcut.unregisterAll();
   } catch {
     // ignore
+  }
+  if (tray && !tray.isDestroyed()) {
+    tray.destroy();
+    tray = null;
   }
   if (tracker) tracker.stop();
   if (uiaTracker) uiaTracker.stop();
   if (stopWatcher) {
     stopWatcher();
     stopWatcher = null;
+  }
+  if (stopPrefsWatcher) {
+    stopPrefsWatcher();
+    stopPrefsWatcher = null;
   }
   if (stopGitWatch) {
     stopGitWatch();
@@ -1396,6 +1826,7 @@ function cleanup() {
     gitDirtyPoller.stop();
     gitDirtyPoller = null;
   }
+  agentController.close();
   if (streamWin && !streamWin.isDestroyed()) {
     streamWin.close();
     streamWin = null;
@@ -1404,19 +1835,10 @@ function cleanup() {
     clearInterval(slowTimer);
     slowTimer = null;
   }
-  if (cursorTimer) {
-    clearInterval(cursorTimer);
-    cursorTimer = null;
-  }
-  if (stageCursorTimer) {
-    clearInterval(stageCursorTimer);
-    stageCursorTimer = null;
-  }
   if (snapshotSyncTimer) {
     clearTimeout(snapshotSyncTimer);
     snapshotSyncTimer = null;
   }
-  stopDragCursorPoll();
   if (dockMoveTimer) {
     clearInterval(dockMoveTimer);
     dockMoveTimer = null;
@@ -1460,8 +1882,14 @@ function createWindow() {
     },
   });
 
+  cachedStageBounds = {
+    x: workArea.x,
+    y: workArea.y,
+    width: workArea.width,
+    height: workArea.height,
+  };
   win.setAlwaysOnTop(true, 'pop-up-menu');
-  setWinIgnoreMouse(true, false);
+  setWinIgnoreMouse(true, false, 'init', true);
   win.loadFile(path.join(root, 'dist', 'overlay.html'));
 
   dockWin = createDockWindow({
@@ -1470,9 +1898,11 @@ function createWindow() {
     initialBounds: dockBounds(workArea),
   });
 
+  createTray();
+
   win.webContents.on('did-finish-load', () => {
     resetCalibrationState();
-    const b = win.getBounds();
+    const b = cachedStageBounds || win.getBounds();
     win.webContents.send('muka:bounds', { width: b.width, height: b.height });
     win.webContents.send('muka:prefs-changed', prefs);
     if (latestLayout) win.webContents.send('muka:layout', latestLayout);
@@ -1482,12 +1912,15 @@ function createWindow() {
     if (lastStruggling) win.webContents.send('muka:struggle', true);
     sendMemoryLineIfReady();
 
-    // Rasterize assets/logo.svg once inside the renderer canvas for Windows toast icons.
+    // Rasterize dynamic outfit-aware Nene & Muka avatar immediately for Windows toasts & Tray icon.
+    lastAvatarHash = resolveEffectiveAppearance(prefs, currentState, Date.now()).outfitHash;
+    requestAvatarRasterize('idle', true);
+    // Keep legacy logo rasterizer as fallback in case renderer has not upgraded yet.
     try {
       const svgText = fs.readFileSync(path.join(root, 'assets', 'logo.svg'), 'utf8');
       win.webContents.send('muka:rasterize-logo', svgText);
     } catch {
-      // optional toast icon
+      // optional fallback icon
     }
   });
 
@@ -1495,7 +1928,6 @@ function createWindow() {
     logOverlay(`render-process-gone reason=${details?.reason || '?'} exit=${details?.exitCode ?? '?'}`);
     resetCalibrationState();
   });
-  // Electron 45 passes a single event object; older builds passed positional args.
   win.webContents.on('console-message', (...args) => {
     const ev = args[0] || {};
     const level = typeof ev.level === 'string' ? ev.level : args[1];
@@ -1518,12 +1950,13 @@ function createWindow() {
       win.setFocusable(isCalibrating);
       win.setAlwaysOnTop(true, 'pop-up-menu');
       if (!isCalibrating) {
-        setWinIgnoreMouse(true, true);
+        setWinIgnoreMouse(true, true, 'blur', true);
       }
     } catch {
       // ignore focus errors
     }
     evaluatePresence(false);
+    if (currentPresence === 'stage') scheduleStageCursor(20);
   });
 
   dockWin.webContents.on('did-finish-load', () => {
@@ -1535,6 +1968,10 @@ function createWindow() {
   });
 
   tracker = new AntigravityWindowTracker(process.pid);
+  setFocusTracker(tracker);
+  if (currentState.workspacePath) {
+    tracker.setWorkspace(currentState.workspacePath);
+  }
   tracker.on('update', applyWindowTrack);
   tracker.on('error', (err) => logOverlay(`window-tracker error: ${err?.message || err}`));
   tracker.start();
@@ -1544,8 +1981,18 @@ function createWindow() {
   uiaTracker.start();
 
   stopWatcher = watchEvents(dataDir, handleEvent, { fromEnd: true });
+  stopPrefsWatcher = watchPrefs(dataDir, (diskRaw) => {
+    const merged = mergePrefs(DEFAULT_PREFS, diskRaw);
+    if ((merged.rev || 0) > 0 && merged.rev <= lastLocalPrefsRev && merged.updatedBy === 'overlay') {
+      return;
+    }
+    if (JSON.stringify(merged) === JSON.stringify(prefs)) return;
+    applyPrefsUpdate(merged, { fromExternal: true });
+  });
+
   syncGitWatcher(currentState.workspacePath);
   syncStreamWindow();
+  sprintController.sync(prefs);
   registerHotkeys();
 
   slowTimer = setInterval(() => {
@@ -1570,22 +2017,8 @@ function createWindow() {
     pollAwayBabies();
     evaluatePresence(false);
     pushState(false);
-  }, 1500);
+  }, 1800);
   slowTimer.unref();
-
-  cursorTimer = setInterval(() => {
-    if (currentPresence === 'dock') {
-      positionDockForCursor(true);
-    }
-    evaluatePresence(false);
-  }, 400);
-  cursorTimer.unref();
-
-  // Poll OS cursor while on stage so Windows { forward: true } drops over Chromium widgets never block grabbing.
-  stageCursorTimer = setInterval(() => {
-    if (!isDraggingInMain) sendStageCursor(false);
-  }, 20);
-  stageCursorTimer.unref();
 }
 
 ipcMain.on('muka:actor-box', (e, box) => {
@@ -1604,6 +2037,34 @@ ipcMain.on('muka:actor-box', (e, box) => {
   }
 });
 
+ipcMain.on('muka:set-interactive-boxes', (e, boxes) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  if (!Array.isArray(boxes)) {
+    interactiveBoxes = [];
+    return;
+  }
+  const clean = [];
+  for (let i = 0; i < Math.min(boxes.length, 16); i++) {
+    const b = boxes[i];
+    if (
+      b &&
+      typeof b.x === 'number' &&
+      typeof b.y === 'number' &&
+      typeof (b.w ?? b.width) === 'number' &&
+      typeof (b.h ?? b.height) === 'number'
+    ) {
+      clean.push({
+        id: typeof b.id === 'string' ? b.id : String(i),
+        x: b.x,
+        y: b.y,
+        w: b.w ?? b.width,
+        h: b.h ?? b.height,
+      });
+    }
+  }
+  interactiveBoxes = clean;
+});
+
 ipcMain.on('muka:set-dragging', (e, dragging) => {
   if (!win || win.isDestroyed()) return;
   if (e.sender !== win.webContents) return;
@@ -1611,13 +2072,11 @@ ipcMain.on('muka:set-dragging', (e, dragging) => {
   if (next === isDraggingInMain) return;
   isDraggingInMain = next;
   if (next) {
-    setWinIgnoreMouse(false, false, 'drag-start');
-    stopDragCursorPoll();
-    dragCursorTimer = setInterval(() => sendStageCursor(false), 16);
-    dragCursorTimer.unref();
+    setWinIgnoreMouse(false, false, 'drag-start', true);
+    scheduleStageCursor(16);
   } else {
-    stopDragCursorPoll();
-    setWinIgnoreMouse(rendererWantsIgnore, true, 'drag-end');
+    setWinIgnoreMouse(rendererWantsIgnore, true, 'drag-end', true);
+    scheduleStageCursor(16);
   }
 });
 
@@ -1647,18 +2106,51 @@ ipcMain.on('muka:dock-exit-done', () => {
 ipcMain.on('muka:icon-data-url', (_e, dataUrl) => {
   if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
     try {
-      toastIcon = nativeImage.createFromDataURL(dataUrl);
-      registerToastIdentity({ dataDir, iconPng: toastIcon.toPNG() });
+      const img = nativeImage.createFromDataURL(dataUrl);
+      if (!toastIcon) {
+        toastIcon = img;
+        updateTrayIcon(img);
+        registerToastIdentity({ dataDir, iconPng: img.toPNG() });
+      }
     } catch {
-      toastIcon = null;
+      // ignore fallback icon errors
     }
   }
 });
 
+ipcMain.on('muka:avatar-icon-ready', (_e, payload) => {
+  if (!payload || typeof payload !== 'object') return;
+  const hash = typeof payload.hash === 'string' ? payload.hash.trim() : '';
+  const mood = typeof payload.mood === 'string' && payload.mood.trim() ? payload.mood.trim() : 'idle';
+  const dataUrl = typeof payload.dataUrl === 'string' ? payload.dataUrl : '';
+  const key = `${hash}:${mood}`;
+  pendingAvatarKeys.delete(key);
+  if (!hash || !dataUrl.startsWith('data:image/png;base64,')) return;
+  try {
+    const img = nativeImage.createFromDataURL(dataUrl);
+    const png = img.toPNG();
+    if (!png || png.length === 0) return;
+
+    let filePath = '';
+    if (mood === 'idle') {
+      const reg = registerToastIdentity({ dataDir, iconPng: png, iconHash: hash });
+      filePath = reg.iconPath || '';
+      toastIcon = img;
+      updateTrayIcon(img);
+    }
+
+    toastIconCache.set(key, { img, filePath });
+    if (toastIconCache.size > MAX_TOAST_ICON_CACHE) {
+      const oldest = toastIconCache.keys().next().value;
+      if (oldest !== undefined) toastIconCache.delete(oldest);
+    }
+  } catch (err) {
+    logOverlay(`avatar icon error: ${err?.message || err}`);
+  }
+});
+
 ipcMain.on('muka:follow-focus', (_e, flag) => {
-  prefs = savePrefs(dataDir, { onlyInAntigravity: Boolean(flag) });
-  broadcast('muka:prefs-changed', prefs);
-  evaluatePresence(true);
+  saveOverlayPrefs({ onlyInAntigravity: Boolean(flag) });
 });
 
 ipcMain.on('muka:set-calibrating', (_e, active) => {
@@ -1668,8 +2160,9 @@ ipcMain.on('muka:set-calibrating', (_e, active) => {
   isCalibrating = on;
   try {
     if (on) {
+      stopStageCursorTimer();
       win.setFocusable(true);
-      setWinIgnoreMouse(false, true);
+      setWinIgnoreMouse(false, true, 'calib-start', true);
       win.focus();
       evaluatePresence(true);
     } else if (!menuOpen) {
@@ -1677,8 +2170,9 @@ ipcMain.on('muka:set-calibrating', (_e, active) => {
       if (win.isFocused()) win.blur();
       win.setFocusable(false);
       win.setAlwaysOnTop(true, 'pop-up-menu');
-      setWinIgnoreMouse(true, true);
+      setWinIgnoreMouse(true, true, 'calib-end', true);
       evaluatePresence(false);
+      if (currentPresence === 'stage') scheduleStageCursor(20);
     }
   } catch {
     // ignore focus errors on platforms where setFocusable is restricted
@@ -1697,22 +2191,22 @@ ipcMain.on('muka:set-menu-focus', (e, payload) => {
   menuOpen = on;
   try {
     if (on) {
+      stopStageCursorTimer();
       menuGraceUntil = 0;
       win.setFocusable(true);
-      setWinIgnoreMouse(false, true);
+      setWinIgnoreMouse(false, true, 'menu-open', true);
       win.focus();
       evaluatePresence(true);
     } else if (!isCalibrating) {
-      // Blurring returns focus to Antigravity synchronously (<1ms) without spawning a PowerShell AppActivate
-      // that would race the presence debouncer or steal focus from another window.
       menuGraceUntil = wasOpen && restoreFocus && currentPresence === 'stage' ? Date.now() + 900 : 0;
       if (restoreFocus && win.isFocused()) {
         win.blur();
       }
       win.setFocusable(false);
       win.setAlwaysOnTop(true, 'pop-up-menu');
-      setWinIgnoreMouse(true, true);
+      setWinIgnoreMouse(true, true, 'menu-close', true);
       evaluatePresence(false);
+      if (currentPresence === 'stage') scheduleStageCursor(20);
     }
   } catch {
     // ignore focus errors on platforms where setFocusable is restricted
@@ -1720,7 +2214,6 @@ ipcMain.on('muka:set-menu-focus', (e, payload) => {
 });
 
 ipcMain.on('muka:baby-home', (e, childId) => {
-  // Ignore completions from streamWin so the smaller 480x300 window cannot vanish babies mid-scurry on win.
   if (win && !win.isDestroyed() && e.sender !== win.webContents) return;
   if (typeof childId === 'string' && childId) {
     emitCareAndPush({ action: 'baby_home', childId });
@@ -1736,13 +2229,81 @@ ipcMain.on('muka:notify', (e, payload) => {
   if (agFocused) return;
   const title = typeof payload.title === 'string' ? payload.title.trim().slice(0, 80) : '';
   const body = typeof payload.body === 'string' ? payload.body.trim().slice(0, 160) : '';
+  const mood = typeof payload.mood === 'string' ? payload.mood : 'idle';
   if (!title && !body) return;
-  showDesktopNotification(title || 'Nene & Muka', body);
+  showDesktopNotification(title || 'Nene & Muka', body, mood);
 });
 
-ipcMain.on('muka:quit', () => {
-  prefs = savePrefs(dataDir, { dismissedAt: Date.now() });
+ipcMain.on('muka:quit', (e) => {
+  // Dismiss from stream or agent inspector window closes only that window instead of quitting the overlay.
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    saveOverlayPrefs({ streamWindow: false });
+    return;
+  }
+  const agentWin = agentController.getWindow();
+  if (agentWin && e.sender === agentWin.webContents) {
+    agentController.close();
+    return;
+  }
+  saveOverlayPrefs({ dismissedAt: Date.now() });
   quitOverlay();
+});
+
+ipcMain.handle('muka:open-agent-window', (e, id) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return { ok: false, error: 'disabled in stream mode' };
+  }
+  return agentController.open(id);
+});
+
+ipcMain.handle('muka:dismiss-baby', (e, id) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return { ok: false, error: 'disabled in stream mode' };
+  }
+  const ok = babyVisibility.dismiss(id);
+  pushState(true);
+  agentController.refresh(true);
+  return { ok, dismissedBabies: [...babyVisibility.dismissed] };
+});
+
+ipcMain.handle('muka:dismiss-all-babies', (e) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return { ok: false, error: 'disabled in stream mode' };
+  }
+  const snap = buildLiveSnapshot();
+  const count = babyVisibility.dismissAll(snap.babies);
+  pushState(true);
+  agentController.refresh(true);
+  return { ok: true, count, dismissedBabies: [...babyVisibility.dismissed] };
+});
+
+ipcMain.handle('muka:respawn-baby', (e, id = '') => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return { ok: false, error: 'disabled in stream mode' };
+  }
+  const snap = buildLiveSnapshot();
+  const restored = babyVisibility.respawn(id, snap.knownAgents);
+  pushState(true);
+  agentController.refresh(true);
+  return {
+    ok: true,
+    restored,
+    dismissedBabies: [...babyVisibility.dismissed],
+    recalledBabies: [...babyVisibility.recalled],
+  };
+});
+
+ipcMain.handle('muka:sprint-action', (_e, payload) => {
+  try {
+    return sprintController.handleAction(payload || {});
+  } catch {
+    return { ok: false, prefs };
+  }
+});
+
+ipcMain.handle('muka:open-pane', async () => {
+  const ok = await focusAntigravity();
+  return { ok };
 });
 
 ipcMain.handle('muka:get-turn', (e) => {
@@ -1778,14 +2339,15 @@ ipcMain.handle('muka:open-file', (e, target) => {
   });
 });
 
-ipcMain.handle('muka:prefs-get', () => prefs);
+ipcMain.handle('muka:prefs-get', (e) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return sanitizePrefsForStream(prefs);
+  }
+  return prefs;
+});
 
 ipcMain.handle('muka:prefs-set', (_e, patch) => {
-  prefs = savePrefs(dataDir, patch || {});
-  syncStreamWindow();
-  broadcast('muka:prefs-changed', prefs);
-  evaluatePresence(true);
-  return prefs;
+  return saveOverlayPrefs(patch || {}, { validateUnlock: true });
 });
 
 ipcMain.handle('muka:focus-ag', () => focusAntigravity());

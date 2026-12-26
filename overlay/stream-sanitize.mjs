@@ -20,6 +20,7 @@ const SAFE_STAT_KEYS = [
 ];
 
 const SAFE_PREF_KEYS = [
+  'rev',
   'focusMode',
   'dockEnabled',
   'voice',
@@ -35,6 +36,10 @@ const SAFE_PREF_KEYS = [
   'breakNudges',
   'autostart',
   'sprintEndsAt',
+  'sprintPausedRemainingMs',
+  'sprintAutoBreak',
+  'sprintAutoFocus',
+  'sprintsCompletedToday',
   'ambient',
   'seasonal',
   'narration',
@@ -42,6 +47,9 @@ const SAFE_PREF_KEYS = [
   'sprintPreset',
   'sprintPhase',
 ];
+
+const SAFE_DONE_RECAP_RE =
+  /^(all done|\d+ files?( · \+\d+ −\d+)?( · tests (green|red))?|\+\d+ −\d+( · tests (green|red))?|tests (green|red))$/i;
 
 function sanitizeStatsForStream(stats) {
   if (!stats || typeof stats !== 'object') return undefined;
@@ -57,7 +65,21 @@ function sanitizeStatsForStream(stats) {
   return out;
 }
 
-function sanitizePrefsForStream(prefs) {
+function sanitizeOutfitObj(v) {
+  if (!v || typeof v !== 'object') return null;
+  const outfit = {
+    head: typeof v.head === 'string' ? v.head : null,
+    neck: typeof v.neck === 'string' ? v.neck : null,
+    outerwear: typeof v.outerwear === 'string' ? v.outerwear : null,
+    hoodie: typeof v.hoodie === 'string' ? v.hoodie : null,
+    muka: typeof v.muka === 'string' ? v.muka : null,
+  };
+  if ('desk' in v) outfit.desk = typeof v.desk === 'string' ? v.desk : null;
+  if ('mukaSkin' in v) outfit.mukaSkin = typeof v.mukaSkin === 'string' ? v.mukaSkin : null;
+  return outfit;
+}
+
+export function sanitizePrefsForStream(prefs) {
   if (!prefs || typeof prefs !== 'object') return undefined;
   const out = {};
   for (const k of SAFE_PREF_KEYS) {
@@ -66,15 +88,7 @@ function sanitizePrefsForStream(prefs) {
     if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
       out[k] = v;
     } else if (k === 'outfit' && v && typeof v === 'object') {
-      const outfit = {
-        head: typeof v.head === 'string' ? v.head : null,
-        neck: typeof v.neck === 'string' ? v.neck : null,
-        muka: typeof v.muka === 'string' ? v.muka : null,
-        hoodie: typeof v.hoodie === 'string' ? v.hoodie : null,
-      };
-      if ('desk' in v) outfit.desk = typeof v.desk === 'string' ? v.desk : null;
-      if ('mukaSkin' in v) outfit.mukaSkin = typeof v.mukaSkin === 'string' ? v.mukaSkin : null;
-      out.outfit = outfit;
+      out.outfit = sanitizeOutfitObj(v);
     }
   }
   return out;
@@ -107,7 +121,14 @@ export function sanitizeCommandForStream(cmd) {
     id: typeof cmd.id === 'string' ? cmd.id : '',
     ts: typeof cmd.ts === 'number' ? cmd.ts : 0,
     kind: 'command',
-    status: typeof cmd.status === 'string' ? cmd.status : typeof cmd.exitCode === 'number' ? (cmd.exitCode === 0 ? 'ok' : 'error') : 'running',
+    status:
+      typeof cmd.status === 'string'
+        ? cmd.status
+        : typeof cmd.exitCode === 'number'
+          ? cmd.exitCode === 0
+            ? 'ok'
+            : 'error'
+          : 'running',
   };
   if (typeof cmd.exitCode === 'number') out.exitCode = cmd.exitCode;
   if (typeof cmd.finishedAt === 'number') out.finishedAt = cmd.finishedAt;
@@ -121,9 +142,30 @@ export function sanitizeBabyForStream(baby) {
     phase: typeof baby.phase === 'string' ? baby.phase : 'hatch',
     state: typeof baby.state === 'string' ? baby.state : 'idle',
   };
+  if (typeof baby.id === 'string') out.id = baby.id;
   if (typeof baby.label === 'string') out.label = baby.label;
+  if (typeof baby.role === 'string') out.role = baby.role;
+  if (typeof baby.kind === 'string') out.kind = baby.kind;
+  if (typeof baby.workerStatus === 'string') out.workerStatus = baby.workerStatus;
+  if (typeof baby.resultStatus === 'string') out.resultStatus = baby.resultStatus;
   if (typeof baby.spawnedAt === 'number') out.spawnedAt = baby.spawnedAt;
   if (typeof baby.returningAt === 'number') out.returningAt = baby.returningAt;
+  if (typeof baby.recalled === 'boolean') out.recalled = baby.recalled;
+  return out;
+}
+
+export function sanitizeKnownAgentForStream(agent) {
+  if (!agent || typeof agent !== 'object') return null;
+  const out = {
+    id: typeof agent.id === 'string' ? agent.id : '',
+    active: Boolean(agent.active),
+  };
+  if (typeof agent.label === 'string') out.label = agent.label;
+  if (typeof agent.role === 'string') out.role = agent.role;
+  if (typeof agent.kind === 'string') out.kind = agent.kind;
+  if (typeof agent.workerStatus === 'string') out.workerStatus = agent.workerStatus;
+  if (typeof agent.state === 'string') out.state = agent.state;
+  if (typeof agent.resultStatus === 'string') out.resultStatus = agent.resultStatus;
   return out;
 }
 
@@ -152,10 +194,23 @@ export function sanitizeReactionForStream(r) {
 
 export function sanitizeRecapForStream(recap) {
   if (!recap || typeof recap !== 'object') return null;
+  const kind = typeof recap.kind === 'string' ? recap.kind : 'done';
+  let text = '';
+  if (typeof recap.streamText === 'string') {
+    text = recap.streamText;
+  } else if (kind === 'error') {
+    text = 'failed a step';
+  } else if (kind === 'welcome') {
+    text = 'welcome back';
+  } else if (typeof recap.text === 'string' && SAFE_DONE_RECAP_RE.test(recap.text.trim())) {
+    text = recap.text.trim();
+  } else if (kind === 'done') {
+    text = 'all done';
+  }
   return {
-    kind: typeof recap.kind === 'string' ? recap.kind : 'done',
+    kind,
     ts: typeof recap.ts === 'number' ? recap.ts : 0,
-    text: typeof recap.streamText === 'string' ? recap.streamText : '',
+    text,
   };
 }
 
@@ -207,6 +262,56 @@ export function sanitizeGitDirtyForStream(payload) {
   if (!payload || typeof payload !== 'object') return { count: 0 };
   const n = Number(payload.count);
   return { count: Number.isFinite(n) && n > 0 ? Math.floor(n) : 0 };
+}
+
+function sanitizeContextForStream(ctx) {
+  if (!ctx || typeof ctx !== 'object') return undefined;
+  const project = {};
+  if (typeof ctx.project?.archetype === 'string') project.archetype = ctx.project.archetype;
+  if (typeof ctx.project?.propHint === 'string') project.propHint = ctx.project.propHint;
+  const activity = {};
+  if (typeof ctx.activity?.intent === 'string') activity.intent = ctx.activity.intent;
+  if (typeof ctx.activity?.fileRole === 'string') activity.fileRole = ctx.activity.fileRole;
+  return { project, activity };
+}
+
+function sanitizeUsageForStream(usage) {
+  if (!usage || typeof usage !== 'object') return undefined;
+  const out = {};
+  if (typeof usage.contextLeftPct === 'number' && Number.isFinite(usage.contextLeftPct)) {
+    out.contextLeftPct = usage.contextLeftPct;
+  }
+  if (typeof usage.contextUsedPct === 'number' && Number.isFinite(usage.contextUsedPct)) {
+    out.contextUsedPct = usage.contextUsedPct;
+  }
+  if (typeof usage.estimated === 'boolean') {
+    out.estimated = usage.estimated;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function sanitizeSwarmForStream(swarm) {
+  if (!swarm || typeof swarm !== 'object') return undefined;
+  return {
+    active: Boolean(swarm.active),
+    total: Number.isFinite(swarm.total) ? Math.max(0, Math.floor(swarm.total)) : 0,
+    working: Number.isFinite(swarm.working) ? Math.max(0, Math.floor(swarm.working)) : 0,
+    waiting: Number.isFinite(swarm.waiting) ? Math.max(0, Math.floor(swarm.waiting)) : 0,
+    done: Number.isFinite(swarm.done) ? Math.max(0, Math.floor(swarm.done)) : 0,
+  };
+}
+
+function sanitizeAppearanceForStream(appearance) {
+  if (!appearance || typeof appearance !== 'object') return undefined;
+  return {
+    outfit: sanitizeOutfitObj(appearance.outfit) || {},
+    blanket: Boolean(appearance.blanket),
+    headphones: Boolean(appearance.headphones),
+    paperTheme: typeof appearance.paperTheme === 'string' ? appearance.paperTheme : 'default',
+    focusMode: Boolean(appearance.focusMode),
+    sprintActive: Boolean(appearance.sprintActive),
+    outfitHash: typeof appearance.outfitHash === 'string' ? appearance.outfitHash : '',
+  };
 }
 
 export function sanitizeSnapshotForStream(snap) {
@@ -265,6 +370,24 @@ export function sanitizeSnapshotForStream(snap) {
   }
   if (snap.prefs && typeof snap.prefs === 'object') out.prefs = sanitizePrefsForStream(snap.prefs);
   if (snap.recap && typeof snap.recap === 'object') out.recap = sanitizeRecapForStream(snap.recap);
+  if (snap.context && typeof snap.context === 'object') out.context = sanitizeContextForStream(snap.context);
+  if (snap.usage && typeof snap.usage === 'object') {
+    const safeUsage = sanitizeUsageForStream(snap.usage);
+    if (safeUsage) out.usage = safeUsage;
+  }
+  if (snap.swarm && typeof snap.swarm === 'object') out.swarm = sanitizeSwarmForStream(snap.swarm);
+  if (Array.isArray(snap.knownAgents)) {
+    out.knownAgents = snap.knownAgents.map(sanitizeKnownAgentForStream).filter(Boolean);
+  }
+  if (Array.isArray(snap.dismissedBabies)) {
+    out.dismissedBabies = snap.dismissedBabies.filter((x) => typeof x === 'string');
+  }
+  if (Array.isArray(snap.recalledBabies)) {
+    out.recalledBabies = snap.recalledBabies.filter((x) => typeof x === 'string');
+  }
+  if (snap.appearance && typeof snap.appearance === 'object') {
+    out.appearance = sanitizeAppearanceForStream(snap.appearance);
+  }
   if (snap.sprint && typeof snap.sprint === 'object') {
     const sprint = {};
     for (const k of ['active', 'mode', 'kind', 'phase', 'preset', 'startedAt', 'endsAt', 'durationMs', 'remainingMs']) {

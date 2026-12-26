@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { STATE_LABELS, bubbleHead } from '../overlay/bubble-copy.ts';
+import { STATE_LABELS, bubbleHead, contextBubbleHint } from '../overlay/bubble-copy.ts';
 
 test('bubbleHead produces lowercase editorial labels for approval, error, active steps, and idle', () => {
   const base = {
@@ -26,5 +26,13 @@ test('bubbleHead produces lowercase editorial labels for approval, error, active
     const head = bubbleHead({ ...base, state }, 0);
     assert.equal(head, head.toLowerCase(), `bubbleHead(${state}) must never contain uppercase letters`);
   }
+
+  // Context hints remain lowercase and strip private project names in streamSafe mode
+  const ctx = {
+    project: { name: 'SecretApp', archetype: 'Desktop Plugin' },
+    activity: { intent: 'Styling', why: 'Updating SecretApp menu' },
+  };
+  assert.equal(contextBubbleHint(ctx, false), 'updating secretapp menu');
+  assert.equal(contextBubbleHint(ctx, true), 'desktop plugin · styling');
 });
 

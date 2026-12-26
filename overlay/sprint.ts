@@ -88,3 +88,29 @@ export function formatSprintChipLabel(ms: number, phase: unknown = 'focus'): str
   const left = formatSprintLeft(ms);
   return normalizeSprintPhase(phase) === 'break' ? `break ${left}` : left;
 }
+
+export function formatSprintClock(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0:00';
+  const totalSec = Math.ceil(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function pauseSprint(
+  endsAt: number,
+  now: number
+): { sprintEndsAt: number; sprintPausedRemainingMs: number } {
+  const rem = Number.isFinite(endsAt) && Number.isFinite(now) ? Math.max(0, Math.floor(endsAt - now)) : 0;
+  return { sprintEndsAt: 0, sprintPausedRemainingMs: rem };
+}
+
+export function resumeSprint(
+  pausedRemainingMs: number,
+  now: number
+): { sprintEndsAt: number; sprintPausedRemainingMs: number } {
+  const rem = Number.isFinite(pausedRemainingMs) ? Math.max(0, Math.floor(pausedRemainingMs)) : 0;
+  if (rem <= 0) return { sprintEndsAt: 0, sprintPausedRemainingMs: 0 };
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  return { sprintEndsAt: safeNow + rem, sprintPausedRemainingMs: 0 };
+}

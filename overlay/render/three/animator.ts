@@ -43,10 +43,20 @@ const _qA = new THREE.Quaternion();
 const _qB = new THREE.Quaternion();
 const _qOut = new THREE.Quaternion();
 
-export function blendRot(a: Rot, b: Rot, t: number): Rot {
+function blendRotInto(a: Rot, b: Rot, t: number, out: Rot): void {
   const clamped = Math.max(0, Math.min(1, t));
-  if (clamped <= 0) return [a[0], a[1], a[2]];
-  if (clamped >= 1) return [b[0], b[1], b[2]];
+  if (clamped <= 0 || (a[0] === b[0] && a[1] === b[1] && a[2] === b[2])) {
+    out[0] = a[0];
+    out[1] = a[1];
+    out[2] = a[2];
+    return;
+  }
+  if (clamped >= 1) {
+    out[0] = b[0];
+    out[1] = b[1];
+    out[2] = b[2];
+    return;
+  }
 
   _eA.set(a[0] * DEG2RAD, a[1] * DEG2RAD, a[2] * DEG2RAD, 'XYZ');
   _eB.set(b[0] * DEG2RAD, b[1] * DEG2RAD, b[2] * DEG2RAD, 'XYZ');
@@ -54,22 +64,44 @@ export function blendRot(a: Rot, b: Rot, t: number): Rot {
   _qB.setFromEuler(_eB);
   _qOut.slerpQuaternions(_qA, _qB, clamped);
   _eOut.setFromQuaternion(_qOut, 'XYZ');
-  return [_eOut.x * RAD2DEG, _eOut.y * RAD2DEG, _eOut.z * RAD2DEG];
+  out[0] = _eOut.x * RAD2DEG;
+  out[1] = _eOut.y * RAD2DEG;
+  out[2] = _eOut.z * RAD2DEG;
 }
 
-function samplePose(def: PoseDef, phase: number, runCycle = true): Record<JointId, Rot> {
-  const out = {} as Record<JointId, Rot>;
-  const dyn = runCycle && def.cycle ? def.cycle(phase) : null;
-  for (const j of ANIMATED_JOINTS) {
-    out[j] = dyn?.[j] ?? def.base[j] ?? [0, 0, 0];
-  }
+export function blendRot(a: Rot, b: Rot, t: number): Rot {
+  const out: Rot = [0, 0, 0];
+  blendRotInto(a, b, t, out);
   return out;
 }
 
-function zeroRots(): Record<JointId, Rot> {
+function makeRotMap(): Record<JointId, Rot> {
   const out = {} as Record<JointId, Rot>;
   for (const j of ANIMATED_JOINTS) out[j] = [0, 0, 0];
   return out;
+}
+
+function samplePoseInto(
+  def: PoseDef,
+  phase: number,
+  runCycle: boolean,
+  out: Record<JointId, Rot>
+): void {
+  const dyn = runCycle && def.cycle ? def.cycle(phase) : null;
+  for (let i = 0; i < ANIMATED_JOINTS.length; i++) {
+    const j = ANIMATED_JOINTS[i];
+    const src = dyn?.[j] ?? def.base[j];
+    const dst = out[j];
+    if (src) {
+      dst[0] = src[0];
+      dst[1] = src[1];
+      dst[2] = src[2];
+    } else {
+      dst[0] = 0;
+      dst[1] = 0;
+      dst[2] = 0;
+    }
+  }
 }
 
 function smoothstep(t: number): number {
@@ -79,15 +111,32 @@ function smoothstep(t: number): number {
 
 function mirrorArmsAndHead(targetRots: Record<JointId, Rot>): void {
   const h = targetRots.head;
-  targetRots.head = [h[0], -h[1], -h[2]];
+  h[1] = -h[1];
+  h[2] = -h[2];
+
   const uL = targetRots.upperArmL;
   const uR = targetRots.upperArmR;
-  targetRots.upperArmL = [uR[0], -uR[1], -uR[2]];
-  targetRots.upperArmR = [uL[0], -uL[1], -uL[2]];
+  const uLx = uL[0];
+  const uLy = uL[1];
+  const uLz = uL[2];
+  uL[0] = uR[0];
+  uL[1] = -uR[1];
+  uL[2] = -uR[2];
+  uR[0] = uLx;
+  uR[1] = -uLy;
+  uR[2] = -uLz;
+
   const fL = targetRots.forearmL;
   const fR = targetRots.forearmR;
-  targetRots.forearmL = [fR[0], -fR[1], -fR[2]];
-  targetRots.forearmR = [fL[0], -fL[1], -fL[2]];
+  const fLx = fL[0];
+  const fLy = fL[1];
+  const fLz = fL[2];
+  fL[0] = fR[0];
+  fL[1] = -fR[1];
+  fL[2] = -fR[2];
+  fR[0] = fLx;
+  fR[1] = -fLy;
+  fR[2] = -fLz;
 }
 
 export interface AnimatorHandle {
@@ -103,8 +152,12 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
   let cyclePhase = 0;
   let currentPose: PoseId = 'stand';
   let blendT = 1;
-  let blendFromRots: Record<JointId, Rot> = zeroRots();
-  let lastAppliedRots: Record<JointId, Rot> = samplePose(POSES.stand, 0);
+  // Pre-allocated joint rotation buffers avoid per-frame GC churn.
+  const blendFromRots = makeRotMap();
+  const targetRots = makeRotMap();
+  const lastAppliedRots = makeRotMap();
+  samplePoseInto(POSES.stand, 0, true, lastAppliedRots);
+
   let blendFromHipsY = BASE_HIPS_Y;
   let lastAppliedHipsY = BASE_HIPS_Y;
   let blendFromArmStretch = 1;
@@ -176,23 +229,36 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       const safeDt = Math.min(0.1, Math.max(0, dt));
       elapsed += safeDt;
 
-      // Secondary velocity estimate (computed before phase update so climb hold knows if moving).
       const movedDist =
         prevPosX !== null && prevPosY !== null
           ? Math.hypot(frame.pos.x - prevPosX, frame.pos.y - prevPosY)
           : 0;
-      const vx = prevPosX !== null && safeDt > 1e-4 ? (frame.pos.x - prevPosX) / safeDt : 0;
-      const vy = prevPosY !== null && safeDt > 1e-4 ? (frame.pos.y - prevPosY) / safeDt : 0;
+      const rawVx =
+        typeof frame.speedX === 'number'
+          ? frame.speedX
+          : prevPosX !== null && safeDt > 1e-4
+            ? (frame.pos.x - prevPosX) / safeDt
+            : 0;
+      // Suppress synthetic velocity spikes when entering/exiting peek edge offsets.
+      const vx = movedDist > 50 && (frame.pose === 'peek' || currentPose === 'peek') ? 0 : rawVx;
+      const vy =
+        typeof frame.velY === 'number'
+          ? frame.velY
+          : prevPosY !== null && safeDt > 1e-4
+            ? (frame.pos.y - prevPosY) / safeDt
+            : 0;
       prevPosX = frame.pos.x;
       prevPosY = frame.pos.y;
 
       if (frame.pose !== currentPose) {
         const prevPose = currentPose;
-        // Snapshot the currently visible blended posture so mid-blend transitions never pop.
-        blendFromRots = {} as Record<JointId, Rot>;
-        for (const j of ANIMATED_JOINTS) {
+        for (let i = 0; i < ANIMATED_JOINTS.length; i++) {
+          const j = ANIMATED_JOINTS[i];
           const prev = lastAppliedRots[j];
-          blendFromRots[j] = [prev[0], prev[1], prev[2]];
+          const dst = blendFromRots[j];
+          dst[0] = prev[0];
+          dst[1] = prev[1];
+          dst[2] = prev[2];
         }
         blendFromHipsY = lastAppliedHipsY;
         blendFromArmStretch = lastArmStretch;
@@ -200,7 +266,12 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         currentPose = frame.pose;
         blendT = 0;
 
-        // Preserve cyclePhase across walk <-> run transitions so feet never hitch.
+        // Subtle anticipation/follow-through impulse on jump launch or landing.
+        if (currentPose === 'fall' && vy < -200) {
+          squishSpring.value = -0.1;
+          squishSpring.vel = 0;
+        }
+
         const wasWalkRun = prevPose === 'walk' || prevPose === 'run';
         const isWalkRun = currentPose === 'walk' || currentPose === 'run';
         if ((isWalkRun && !wasWalkRun) || currentPose === 'climb') {
@@ -214,23 +285,26 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       const climbMoving = currentPose !== 'climb' || Math.abs(vy) > 4;
       if (climbMoving) {
         const dir = currentPose === 'climb' && vy > 4 ? -1 : 1;
-        const gait = currentPose === 'walk' ? Math.max(0.5, Math.min(2, frame.gait ?? 1)) : 1;
+        let gait = 1;
+        if (currentPose === 'walk') {
+          gait =
+            typeof frame.speedX === 'number' && Math.abs(frame.speedX) > 2
+              ? Math.max(0.45, Math.min(2.0, Math.abs(frame.speedX) / 54))
+              : Math.max(0.5, Math.min(2, frame.gait ?? 1));
+        }
         cyclePhase += safeDt * Math.PI * 2 * (curDef.hz ?? 1) * gait * dir;
       }
 
-      const targetRots = samplePose(curDef, cyclePhase, climbMoving);
-      // Mirror peek outward away from gripped wall (facing=1 means wall on right).
+      samplePoseInto(curDef, cyclePhase, climbMoving, targetRots);
+
       if (currentPose === 'peek' && frame.facing === 1) {
         mirrorArmsAndHead(targetRots);
       }
-      // Mirror lean arm/head so she always leans toward her facing side.
       if (currentPose === 'lean' && frame.facing === -1) {
         mirrorArmsAndHead(targetRots);
       }
-      // Counter-turn head slightly toward the viewer during 3/4 walk/run so her face stays readable.
       if (currentPose === 'walk' || currentPose === 'run') {
-        const h = targetRots.head;
-        targetRots.head = [h[0], h[1] - frame.facing * 14, h[2]];
+        targetRots.head[1] -= frame.facing * 14;
       }
 
       const rawLook = headLook(frame, cursor ?? null);
@@ -240,19 +314,26 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       const smoothTilt = lookTiltSpring.step(rawLook.tilt, safeDt);
       const smoothPitch = lookPitchSpring.step(rawLook.pitch, safeDt);
       if (LOOK_POSES.has(currentPose)) {
-        const h = targetRots.head;
-        targetRots.head = [h[0] + smoothPitch, h[1] + smoothYaw, h[2] + smoothTilt];
+        targetRots.head[0] += smoothPitch;
+        targetRots.head[1] += smoothYaw;
+        targetRots.head[2] += smoothTilt;
       }
 
       const easeT = smoothstep(blendT);
-      for (const j of ANIMATED_JOINTS) {
-        const r = easeT < 1 ? blendRot(blendFromRots[j], targetRots[j], easeT) : targetRots[j];
-        lastAppliedRots[j] = r;
-        const joint = rig.joints[j];
-        joint.rotation.set(r[0] * DEG2RAD, r[1] * DEG2RAD, r[2] * DEG2RAD);
+      for (let i = 0; i < ANIMATED_JOINTS.length; i++) {
+        const j = ANIMATED_JOINTS[i];
+        const dst = lastAppliedRots[j];
+        if (easeT < 1) {
+          blendRotInto(blendFromRots[j], targetRots[j], easeT, dst);
+        } else {
+          const src = targetRots[j];
+          dst[0] = src[0];
+          dst[1] = src[1];
+          dst[2] = src[2];
+        }
+        rig.joints[j].rotation.set(dst[0] * DEG2RAD, dst[1] * DEG2RAD, dst[2] * DEG2RAD);
       }
 
-      // Stretch upperArm only during ceiling hang (1.22x) and counter-scale hands so hands stay round.
       const targetArmStretch = frame.pose === 'hang' ? 1.22 : 1;
       const armStretch = blendFromArmStretch + (targetArmStretch - blendFromArmStretch) * easeT;
       lastArmStretch = armStretch;
@@ -264,14 +345,12 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       rig.joints.handL.scale.set(1, invHandY, 1);
       rig.joints.handR.scale.set(1, invHandY, 1);
 
-      // Gently flare hoodie/coat hem during seated poses so forward-rotated thighs tuck underneath.
       const targetSitHem =
         frame.pose === 'sit' || frame.pose === 'sit-ledge' || frame.pose === 'sleep' ? 1 : 0;
       const sitHem = blendFromSitHem + (targetSitHem - blendFromSitHem) * easeT;
       lastSitHem = sitHem;
       rig.setSitHem(sitHem);
 
-      // Hips height + phase-accurate walk/cheer bob, smoothly blended across transitions.
       const bobAmp = curDef.hipsBob ?? 0;
       const bob =
         bobAmp > 0
@@ -287,9 +366,10 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       const breath = 1 + Math.sin(elapsed * Math.PI * 2 * 0.35) * 0.015;
       rig.joints.chest.scale.set(breath, breath, breath);
 
-      // Landing + pet squish (multiplied by 1.15x during approval glass-knock)
       const landSquish = frame.pose === 'land' ? 0.18 * Math.max(0, 1 - frame.poseT / 0.3) : 0;
-      const sq = squishSpring.step(0, safeDt) + landSquish;
+      const airStretch =
+        frame.pose === 'fall' ? -Math.min(0.08, Math.max(0, (Math.abs(vy) - 180) / 4500)) : 0;
+      const sq = squishSpring.step(0, safeDt) + landSquish + airStretch;
       const tapScale = frame.behavior === 'tap-glass' && frame.pose === 'knock' ? 1.15 : 1;
       rig.root.scale.set(
         (1 + sq) * tapScale,
@@ -297,7 +377,6 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         (1 + sq * 0.5) * tapScale
       );
 
-      // Facing yaw: deeper 3/4 profile while walking/running so orthographic stride reads clearly.
       const targetYaw =
         frame.pose === 'climb'
           ? 0
@@ -308,7 +387,6 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
               : frame.facing * 25 * DEG2RAD;
       rig.root.rotation.y += (targetYaw - rig.root.rotation.y) * Math.min(1, safeDt * 14);
 
-      // Smooth root.rotation.z transition (~0.14s settle) instead of 1-frame snap; snap on first frame or teleport.
       const targetRotZ = -frame.rotation * DEG2RAD;
       lastTargetRotZ = targetRotZ;
       if (!hasApplied || movedDist > 80) {
@@ -319,58 +397,59 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       }
       hasApplied = true;
 
-      // Ground shadow hidden when off the floor/ledge
-      rig.setGrounded(!['climb', 'hang', 'fall', 'held'].includes(frame.pose));
+      // Desk props stay anchored on stationary grounded poses and never skate along during walk/run.
+      const grounded = !['climb', 'hang', 'fall', 'held'].includes(frame.pose);
+      const locomoting = frame.pose === 'walk' || frame.pose === 'run' || frame.pose === 'peek';
+      rig.setGrounded(grounded);
+      rig.props.setDeskMoving(locomoting);
+      rig.props.deskHolder.rotation.y = -rig.root.rotation.y;
 
-      // Secondary springs driven by movement velocity & gravity
       const fallLift = frame.pose === 'fall' ? 0.45 : Math.max(-0.25, Math.min(0.35, vy * 0.0005));
       const sway = Math.max(-0.35, Math.min(0.35, -vx * 0.0012));
 
-      const ahogeVal = ahogeSpring.step(sway * 1.4 + Math.sin(elapsed * 2.1) * 0.08 + fallLift * 0.8, safeDt);
-      rig.springs.ahoge.rotation.z = ahogeVal;
-
-      const hL = hairLSpring.step(sway + fallLift, safeDt);
-      const hR = hairRSpring.step(sway - fallLift, safeDt);
-      rig.springs.hairL.rotation.z = hL;
-      rig.springs.hairR.rotation.z = hR;
-
-      const backVal = backHairSpring.step(sway * 0.9 + fallLift * 0.55, safeDt);
-      rig.springs.backHair.rotation.z = backVal;
+      rig.springs.ahoge.rotation.z = ahogeSpring.step(
+        sway * 1.4 + Math.sin(elapsed * 2.1) * 0.08 + fallLift * 0.8,
+        safeDt
+      );
+      rig.springs.hairL.rotation.z = hairLSpring.step(sway + fallLift, safeDt);
+      rig.springs.hairR.rotation.z = hairRSpring.step(sway - fallLift, safeDt);
+      rig.springs.backHair.rotation.z = backHairSpring.step(sway * 0.9 + fallLift * 0.55, safeDt);
       rig.springs.backHair.rotation.x = Math.max(-0.18, Math.min(0.28, fallLift * 0.6));
 
-      // Phase-offset drawstrings + torso lean pitch
       const torsoPitchRad = (lastAppliedRots.spine[0] + lastAppliedRots.chest[0]) * DEG2RAD;
       const strL = stringLSpring.step(sway * 1.2 + Math.sin(elapsed * 2.8) * 0.055, safeDt);
       const strR = stringRSpring.step(sway * 1.15 + Math.sin(elapsed * 2.8 + 0.4) * 0.055, safeDt);
       rig.springs.stringL.rotation.set(-torsoPitchRad * 0.6, 0, strL);
       rig.springs.stringR.rotation.set(-torsoPitchRad * 0.6, 0, strR);
 
-      const scarfVal = scarfTailSpring.step(sway * 1.35 + Math.sin(elapsed * 2.3 + 0.6) * 0.06, safeDt);
-      rig.springs.scarfTail.rotation.z = scarfVal;
+      rig.springs.scarfTail.rotation.z = scarfTailSpring.step(
+        sway * 1.35 + Math.sin(elapsed * 2.3 + 0.6) * 0.06,
+        safeDt
+      );
 
-      // Props, headphones, glasses
       const prop = frame.prop ?? curDef.prop ?? null;
       rig.setProp(prop);
       rig.setHeadphones(forcedHeadphones || Boolean(curDef.headphones));
       rig.setGlasses(Boolean(curDef.glasses));
 
-      // Blink scheduler with 45ms half-blink transition frames on entry and exit
       if (elapsed >= nextBlinkAt) {
         blinkStartAt = elapsed;
         blinkUntil = elapsed + BLINK_TOTAL_SEC;
-        nextBlinkAt = elapsed + 2.6 + ((Math.sin(elapsed * 12.9898) * 43758.5453) % 1 + 1) * 1.4;
+        nextBlinkAt = elapsed + 2.6 + (((Math.sin(elapsed * 12.9898) * 43758.5453) % 1) + 1) * 1.4;
       }
 
       const rawExpr: ExprId = frame.expr !== 'default' ? frame.expr : curDef.expr ?? 'default';
       let finalExpr: FaceExprId = rawExpr;
-      if (elapsed < blinkUntil && (rawExpr === 'default' || rawExpr === 'focused')) {
+      if (
+        elapsed < blinkUntil &&
+        (rawExpr === 'default' || rawExpr === 'focused' || rawExpr === 'curious' || rawExpr === 'drowsy')
+      ) {
         const intoBlink = elapsed - blinkStartAt;
         const leftInBlink = blinkUntil - elapsed;
         finalExpr =
           intoBlink < BLINK_HALF_SEC || leftInBlink < BLINK_HALF_SEC ? 'blink-half' : 'blink';
       }
 
-      // Contextual pose glances + 2D cursor gaze (15-step: -2..2 X, -1..1 Y)
       let lookX = 0;
       let lookY = 0;
       if (currentPose === 'read') {

@@ -60,6 +60,18 @@ export function createBrain(rng: () => number): BrainHandle {
   const events: ActorEvent[] = [];
   let lastSurfaces: Surface[] = [];
   let lastNow = 0;
+  let prevSnapState = '';
+  let prevLockedIn = false;
+  let prevAwaitingApproval = false;
+  let prevParked = false;
+
+  function clonePoints(pts: Vec[]): Vec[] {
+    const out: Vec[] = new Array(pts.length);
+    for (let i = 0; i < pts.length; i++) {
+      out[i] = { x: pts[i].x, y: pts[i].y };
+    }
+    return out;
+  }
 
   function recordImpact(impact: Impact | undefined, now: number) {
     if (!impact) return;
@@ -175,11 +187,13 @@ export function createBrain(rng: () => number): BrainHandle {
         rotation: 0,
         bubbleAnchor: { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height },
         muka: {
-          points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
+          points: clonePoints(mukaPoints),
           mode,
           facing: mukaFacing,
         },
         behavior: 'held',
+        speedX: 0,
+        velY: 0,
       };
     }
 
@@ -253,11 +267,13 @@ export function createBrain(rng: () => number): BrainHandle {
         rotation,
         bubbleAnchor,
         muka: {
-          points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
+          points: clonePoints(mukaPoints),
           mode: intent.mode,
           facing: mukaFacing,
         },
         behavior: 'reflex',
+        speedX: body.vel.x,
+        velY: body.vel.y,
       };
     }
 
@@ -303,17 +319,29 @@ export function createBrain(rng: () => number): BrainHandle {
         rotation: 0,
         bubbleAnchor: { x: anchorX, y: Math.max(80, res.framePos.y - ACTOR_BOX.height) },
         muka: {
-          points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
+          points: clonePoints(mukaPoints),
           mode: res.mukaMode,
           facing: mukaFacing,
         },
         behavior: 'intro',
         introPhase: res.phase,
+        speedX: body.vel.x,
+        velY: body.vel.y,
       };
     }
 
-    // Re-evaluate every 500ms (allowing high-priority preemption) or when no behavior is active.
-    const shouldEval = !active || c.now - lastEvalAt >= EVAL_INTERVAL_MS;
+    // Re-evaluate immediately when high-priority task/approval/park state changes, else every 500ms.
+    const urgentTransition =
+      c.snap.state !== prevSnapState ||
+      Boolean(c.snap.lockedIn) !== prevLockedIn ||
+      Boolean(c.snap.awaitingApproval) !== prevAwaitingApproval ||
+      Boolean(c.parked) !== prevParked;
+    prevSnapState = c.snap.state;
+    prevLockedIn = Boolean(c.snap.lockedIn);
+    prevAwaitingApproval = Boolean(c.snap.awaitingApproval);
+    prevParked = Boolean(c.parked);
+
+    const shouldEval = !active || urgentTransition || c.now - lastEvalAt >= EVAL_INTERVAL_MS;
     if (shouldEval) {
       lastEvalAt = c.now;
       const candidate = pickBehavior(ctx);
@@ -368,6 +396,13 @@ export function createBrain(rng: () => number): BrainHandle {
       pose = 'fall';
     } else if (c.now < landUntil && body.mode === 'ground' && !c.snap.lockedIn) {
       pose = 'land';
+    } else if (
+      pose === 'stand' &&
+      body.mode === 'ground' &&
+      Math.abs(body.vel.x) > 16 &&
+      active?.id !== 'lock-in'
+    ) {
+      pose = 'walk';
     }
 
     if (pose !== lastPose) {
@@ -383,7 +418,7 @@ export function createBrain(rng: () => number): BrainHandle {
       rotation = surf?.kind === 'wall-left' ? 90 : -90;
     }
 
-    const expr: ExprId =
+    let expr: ExprId =
       stepRes.expr ||
       (c.snap.state === 'error'
         ? 'error'
@@ -392,6 +427,14 @@ export function createBrain(rng: () => number): BrainHandle {
           : c.snap.state === 'celebrating'
             ? 'happy'
             : 'default');
+    if (
+      expr === 'default' &&
+      c.daypart === 'late' &&
+      !c.snap.lockedIn &&
+      (pose === 'sit' || pose === 'sit-ledge' || pose === 'sip')
+    ) {
+      expr = 'drowsy';
+    }
 
     const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
     const intent = mukaDirector.step(
@@ -449,12 +492,16 @@ export function createBrain(rng: () => number): BrainHandle {
       rotation,
       bubbleAnchor,
       muka: {
-        points: mukaPoints.map((p) => ({ x: p.x, y: p.y })),
+        points: clonePoints(mukaPoints),
         mode: mMode,
         facing: mukaFacing,
       },
       behavior: active?.id || 'wander',
       gait: zoomed && pose === 'walk' ? ZOOM_SPEED_MUL : 1,
+      speedX: body.vel.x,
+      velY: body.vel.y,
+      propHint: c.propHint ?? c.snap.context?.project?.propHint ?? null,
+      projectArchetype: c.projectArchetype ?? c.snap.context?.project?.archetype ?? null,
     };
   }
 

@@ -799,6 +799,138 @@ test('stickers evaluate on stop, care, and checkin and award +25 stars once per 
   assert.ok(s.stats.badges.includes('snack-connoisseur'));
 });
 
+test('isSpawnToolEvent excludes swarm_wait/read_board/post_message and strips namespace prefixes', async () => {
+  const { isSpawnToolEvent } = await import('../server/reducer.mjs');
+  assert.equal(isSpawnToolEvent('swarm_wait', { since: 4 }), false);
+  assert.equal(isSpawnToolEvent('read_board', { since: 4 }), false);
+  assert.equal(isSpawnToolEvent('post_message', { text: 'hi' }), false);
+  assert.equal(isSpawnToolEvent('default_api:swarm', { action: 'add', name: 'w1' }), true);
+  assert.equal(isSpawnToolEvent('default_api:swarm', { action: 'status' }), false);
+  assert.equal(classifyTool('swarm_wait', { since: 1 }).state, 'thinking');
+  assert.equal(classifyTool('post_message', { text: 'done' }).state, 'delegating');
+  assert.equal(classifyTool('run_workflow', { Description: 'fan out' }).state, 'delegating');
+});
+
+test('overlapping commands settle by callId or FIFO, daemon commands survive stop, and stickers evaluate on tool_pre/tool_post', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, {
+    v: 1,
+    ts: 2000,
+    kind: 'tool_pre',
+    conv: 'c1',
+    tool: 'run_command',
+    callId: 'cmd-1',
+    args: { CommandLine: 'npm run dev', IsDaemon: true },
+  });
+  s = reduce(s, {
+    v: 1,
+    ts: 2100,
+    kind: 'tool_pre',
+    conv: 'c1',
+    tool: 'run_command',
+    callId: 'cmd-2',
+    args: { CommandLine: 'npm test' },
+  });
+  s = reduce(s, {
+    v: 1,
+    ts: 2500,
+    kind: 'tool_post',
+    conv: 'c1',
+    tool: 'run_command',
+    callId: 'cmd-2',
+  });
+  // cmd-2 finished, daemon cmd-1 still running even after stop
+  assert.equal(s.commands.c1[0].callId, 'cmd-2');
+  assert.equal(s.commands.c1[0].status, 'ok');
+  assert.equal(s.commands.c1[1].callId, 'cmd-1');
+  assert.equal(s.commands.c1[1].status, 'running');
+
+  s = reduce(s, { v: 1, ts: 3000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' });
+  assert.equal(s.commands.c1[1].status, 'running', 'daemon command must stay running across turn stop');
+
+  // Stickers trigger directly on tool_pre (squad-leader) and tool_post (bug-squasher)
+  for (let i = 0; i < 3; i++) {
+    s = reduce(s, {
+      v: 1,
+      ts: 4000 + i * 10,
+      kind: 'tool_pre',
+      conv: 'c1',
+      tool: 'swarm',
+      args: { action: 'add', name: `w${i}` },
+    });
+  }
+  assert.ok(s.stats.badges.includes('squad-leader'));
+
+  for (let i = 0; i < 10; i++) {
+    s = reduce(s, {
+      v: 1,
+      ts: 5000 + i * 10,
+      kind: 'tool_post',
+      conv: 'c1',
+      tool: 'run_command',
+      error: `err ${i}`,
+    });
+  }
+  assert.ok(s.stats.badges.includes('bug-squasher'));
+});
+
+test('sanitizePrefsPatch supports outerwear, legacy winter-coat migration, outfitPresets, and sprint fields', async () => {
+  const { sanitizePrefsPatch } = await import('../server/state.mjs');
+  const s = createDefaultState(1000);
+  s.stats.level = 15;
+  s.stats.ownedItems = ['muka-crown', 'theme-midnight'];
+
+  const clean = sanitizePrefsPatch(
+    {
+      focusMode: true,
+      sprintPausedRemainingMs: 120_000,
+      sprintAutoBreak: false,
+      sprintAutoFocus: true,
+      pinnedNoteId: 'note-1',
+      paperTheme: 'midnight',
+      outfit: { neck: 'winter-coat', head: 'beret', muka: 'muka-crown' },
+      outfitPresets: [{ name: 'cozy', outfit: { outerwear: 'cardigan-knit' }, paperTheme: 'midnight' }, null, null],
+    },
+    s
+  );
+
+  assert.equal(clean.outfit.outerwear, 'winter-coat');
+  assert.equal(clean.outfit.neck, null);
+  assert.equal(clean.outfit.head, 'beret');
+  assert.equal(clean.outfit.muka, 'muka-crown');
+  assert.equal(clean.paperTheme, 'midnight');
+  assert.equal(clean.sprintPausedRemainingMs, 120_000);
+  assert.equal(clean.sprintAutoBreak, false);
+  assert.equal(clean.sprintAutoFocus, true);
+  assert.equal(clean.pinnedNoteId, 'note-1');
+  assert.equal(clean.outfitPresets[0].outfit.outerwear, 'cardigan-knit');
+});
+
+test('baby_return sets returning/done/resultStatus and expires in deriveSnapshot after 9s', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, {
+    v: 1,
+    ts: 2000,
+    kind: 'care',
+    care: { action: 'baby_link', childId: 'sub-9', label: 'Scout', parent: 'c1' },
+  });
+  s = reduce(s, {
+    v: 1,
+    ts: 5000,
+    kind: 'care',
+    care: { action: 'baby_return', childId: 'sub-9', resultStatus: 'ok' },
+  });
+  assert.equal(s.babies['sub-9'].phase, 'returning');
+  assert.equal(s.babies['sub-9'].workerStatus, 'done');
+  assert.equal(s.babies['sub-9'].resultStatus, 'ok');
+  assert.equal(s.babies['sub-9'].returningAt, 5000);
+
+  const mid = deriveSnapshot(s, 10_000);
+  assert.ok(mid.babies['sub-9']);
+  const after = deriveSnapshot(s, 15_000);
+  assert.equal(after.babies['sub-9'], undefined, 'returning baby must expire after 9s depart grace');
+});
+
 
 
 

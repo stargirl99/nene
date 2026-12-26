@@ -1,8 +1,20 @@
+import {
+  MUKA_SKIN_PALETTES as SHARED_MUKA_SKINS,
+  resolveMukaSkinPalette as resolveSharedMukaSkin,
+  SWATCH_COLORS,
+} from '../../ui-shared/wardrobe-palettes.mjs';
 import type { BabyActor } from '../actor/babies.ts';
 import type { ActorFrame, PetSnapshot, Vec } from '../actor/types.ts';
 
-export type DeskPropId = 'desk-cushion' | 'desk-lamp' | 'desk-fern' | 'desk-kettle';
-export type MukaSkinId = 'default' | 'muka-jade' | 'muka-indigo' | 'muka-sakura' | 'muka-amber';
+export type DeskPropId = 'desk-cushion' | 'desk-lamp' | 'desk-fern' | 'desk-kettle' | 'desk-cat';
+export type MukaSkinId =
+  | 'default'
+  | 'muka-jade'
+  | 'muka-matcha'
+  | 'muka-indigo'
+  | 'muka-sakura'
+  | 'muka-amber'
+  | 'muka-espresso';
 
 export interface MukaSkinPalette {
   head: string;
@@ -13,72 +25,41 @@ export interface MukaSkinPalette {
   stripe: string;
   legs: string;
   tip: string;
+  legOutline: string;
 }
 
-export const MUKA_SKIN_PALETTES: Record<MukaSkinId, MukaSkinPalette> = {
-  default: {
-    head: '#8A5A42',
-    body: '#6E4633',
-    dark: '#583626',
-    gradTop: '#966248',
-    gradBot: '#583626',
-    stripe: '#E2AE68',
-    legs: '#DDA968',
-    tip: '#E8B973',
-  },
-  'muka-jade': {
-    head: '#5E8E72',
-    body: '#49735B',
-    dark: '#365845',
-    gradTop: '#6B9F80',
-    gradBot: '#365845',
-    stripe: '#E4C680',
-    legs: '#C4B37B',
-    tip: '#EAD293',
-  },
-  'muka-indigo': {
-    head: '#505E8C',
-    body: '#3D4870',
-    dark: '#2B3454',
-    gradTop: '#5E6FA3',
-    gradBot: '#2B3454',
-    stripe: '#B8C9EB',
-    legs: '#99AFD9',
-    tip: '#D1DDF5',
-  },
-  'muka-sakura': {
-    head: '#C97F94',
-    body: '#AD657A',
-    dark: '#8A4C5E',
-    gradTop: '#D68FA3',
-    gradBot: '#8A4C5E',
-    stripe: '#FCE1E8',
-    legs: '#EBBAC7',
-    tip: '#FFEBF0',
-  },
-  'muka-amber': {
-    head: '#C99346',
-    body: '#AD7933',
-    dark: '#8A5C22',
-    gradTop: '#D9A45B',
-    gradBot: '#8A5C22',
-    stripe: '#FBE6BE',
-    legs: '#E8C587',
-    tip: '#FFF0CE',
-  },
-};
+export const MUKA_SKIN_PALETTES: Record<Exclude<MukaSkinId, 'muka-matcha'>, MukaSkinPalette> =
+  SHARED_MUKA_SKINS as Record<Exclude<MukaSkinId, 'muka-matcha'>, MukaSkinPalette>;
+
+export { SWATCH_COLORS };
 
 export function resolveMukaSkinPalette(outfit?: { mukaSkin?: string | null } | null): MukaSkinPalette {
-  const key = outfit?.mukaSkin;
-  if (key && key in MUKA_SKIN_PALETTES) {
-    return MUKA_SKIN_PALETTES[key as MukaSkinId];
+  return resolveSharedMukaSkin(outfit) as MukaSkinPalette;
+}
+
+export const BABY_ACCENT_PALETTE = [
+  '#7EA88C', // sage
+  '#89A3C7', // slate
+  '#D9A45B', // amber
+  '#D4747C', // rose
+  '#B096C2', // lavender
+  '#6CA8A5', // teal
+] as const;
+
+export function pickBabyAccentColor(seed: string): string {
+  const s = String(seed || 'worker');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  return MUKA_SKIN_PALETTES.default;
+  return BABY_ACCENT_PALETTE[Math.abs(h) % BABY_ACCENT_PALETTE.length];
 }
 
 export interface RendererOutfit {
   head?: string | null;
   neck?: string | null;
+  outerwear?: string | null;
   muka?: string | null;
   hoodie?: string | null;
   desk?: string | null;
@@ -92,6 +73,7 @@ export interface Renderer {
   mount(el: HTMLElement): void;
   draw(frame: ActorFrame, snap: PetSnapshot, dt: number): void;
   hitTest(p: Vec): 'nene' | 'muka' | null;
+  hitTestBaby?(x: number, y: number): string | null;
   resize(w: number, h: number): void;
   destroy(): void;
   setOpacity?(alpha: number): void;

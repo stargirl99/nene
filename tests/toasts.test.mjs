@@ -8,6 +8,8 @@ import {
   APP_USER_MODEL_ID,
   ICON_FILENAME,
   buildToastRegCommands,
+  buildToastXml,
+  pruneOldToastIcons,
   registerToastIdentity,
 } from '../overlay/toast-identity.mjs';
 import {
@@ -56,6 +58,10 @@ test('no toast when focused, in focusMode, throttled, canceled, or non-active co
   );
   assert.equal(
     toastFor(stopEv, snap, { agFocused: false, focusMode: true, lastToastAt: 0, now: 10000 }),
+    null
+  );
+  assert.equal(
+    toastFor(stopEv, snap, { agFocused: false, focusMode: false, sprintActive: true, lastToastAt: 0, now: 10000 }),
     null
   );
   assert.equal(
@@ -134,6 +140,35 @@ test('registerToastIdentity writes PNG icon and registers HKCU AppUserModelId on
 
     const cmdsNoIcon = buildToastRegCommands({ iconPath: '' });
     assert.equal(cmdsNoIcon.length, 2);
+
+    // Content-hashed outfit icons prune stale hashed PNGs cleanly
+    const hashedCalls = [];
+    const h1 = registerToastIdentity({
+      dataDir: dir,
+      iconPng: fakePng,
+      iconHash: 'abcd1234',
+      platform: 'win32',
+      runReg: (args) => hashedCalls.push(args),
+    });
+    assert.ok(h1.iconPath.endsWith('nene-toast-abcd1234.png'));
+    assert.equal(fs.existsSync(h1.iconPath), true);
+
+    const h2 = registerToastIdentity({
+      dataDir: dir,
+      iconPng: fakePng,
+      iconHash: 'ef567890',
+      platform: 'win32',
+      runReg: (args) => hashedCalls.push(args),
+    });
+    assert.ok(h2.iconPath.endsWith('nene-toast-ef567890.png'));
+    assert.equal(fs.existsSync(h2.iconPath), true);
+    assert.equal(fs.existsSync(h1.iconPath), false, 'stale hashed toast icon should be pruned');
+    assert.equal(pruneOldToastIcons(dir, 'nene-toast-ef567890.png'), 0);
+
+    const xml = buildToastXml({ title: 'Nene & Muka', body: 'a < b', iconPath: h2.iconPath });
+    assert.ok(xml.includes('Nene &amp; Muka'));
+    assert.ok(xml.includes('a &lt; b'));
+    assert.ok(xml.includes('appLogoOverride'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

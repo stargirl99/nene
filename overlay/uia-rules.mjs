@@ -1,4 +1,4 @@
-// Data-driven UIA region classification rules for Antigravity.
+// Data-driven UIA region classification rules for Antigravity IDE and App.
 export const DEFAULT_UIA_RULES = [
   {
     region: 'chatInput',
@@ -9,14 +9,20 @@ export const DEFAULT_UIA_RULES = [
   {
     region: 'sidePane',
     role: 'Document',
-    aidRe: '^RootWebArea$',
-    zone: 'right',
+    aidRe: '^active-frame$',
+    nameRe: '^agent$',
     maxWidthFrac: 0.85,
   },
   {
     region: 'sidePane',
     role: 'Group|Pane',
     aidRe: '^workbench\\.parts\\.auxiliarybar$',
+    maxWidthFrac: 0.85,
+  },
+  {
+    region: 'sidePane',
+    role: 'Document',
+    aidRe: '^RootWebArea$',
     zone: 'right',
     maxWidthFrac: 0.85,
   },
@@ -44,4 +50,3 @@ export const DEFAULT_UIA_RULES = [
     nameRe: '^(accept|allow|run|approve|always allow)\\b',
   },
 ];
-

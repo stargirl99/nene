@@ -1,10 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('mukaOverlay', {
+const overlayBridge = {
   isDebug: process.env.MUKA_DEBUG === '1',
   setIgnoreMouse: (ignore) => ipcRenderer.send('muka:ignore-mouse', Boolean(ignore)),
   setDragging: (dragging) => ipcRenderer.send('muka:set-dragging', Boolean(dragging)),
   setActorBox: (box) => ipcRenderer.send('muka:actor-box', box || null),
+  setInteractiveBoxes: (boxes) =>
+    ipcRenderer.send('muka:set-interactive-boxes', Array.isArray(boxes) ? boxes : []),
   pet: (target) => ipcRenderer.invoke('muka:pet', target),
   feed: (snack) => ipcRenderer.invoke('muka:feed', snack),
   buyItem: (itemId) => ipcRenderer.invoke('muka:buy', itemId),
@@ -12,9 +14,16 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
   setPreview: (state) => ipcRenderer.invoke('muka:preview', state),
   getPrefs: () => ipcRenderer.invoke('muka:prefs-get'),
   setPrefs: (patch) => ipcRenderer.invoke('muka:prefs-set', patch),
+  sprintAction: (payload) => ipcRenderer.invoke('muka:sprint-action', payload || {}),
+  openPane: () => ipcRenderer.invoke('muka:open-pane'),
+  openAgentWindow: (id) => ipcRenderer.invoke('muka:open-agent-window', String(id || '')),
+  dismissBaby: (id) => ipcRenderer.invoke('muka:dismiss-baby', String(id || '')),
+  dismissAllBabies: () => ipcRenderer.invoke('muka:dismiss-all-babies'),
+  respawnBaby: (id) => ipcRenderer.invoke('muka:respawn-baby', typeof id === 'string' ? id : ''),
   focusAntigravity: () => ipcRenderer.invoke('muka:focus-ag'),
   openFile: (target) => ipcRenderer.invoke('muka:open-file', target),
   sendIconDataUrl: (url) => ipcRenderer.send('muka:icon-data-url', String(url || '')),
+  sendAvatarIconReady: (payload) => ipcRenderer.send('muka:avatar-icon-ready', payload || {}),
   ackExit: () => ipcRenderer.send('muka:exit-done'),
   ackDockExit: () => ipcRenderer.send('muka:dock-exit-done'),
   setFollowFocus: (onlyWhenFocused) => ipcRenderer.send('muka:follow-focus', Boolean(onlyWhenFocused)),
@@ -85,6 +94,16 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
     ipcRenderer.on('muka:rasterize-logo', handler);
     return () => ipcRenderer.removeListener('muka:rasterize-logo', handler);
   },
+  onRasterizeAvatar: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('muka:rasterize-avatar', handler);
+    return () => ipcRenderer.removeListener('muka:rasterize-avatar', handler);
+  },
+  onSprintEvent: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('muka:sprint-event', handler);
+    return () => ipcRenderer.removeListener('muka:sprint-event', handler);
+  },
   onDebugAction: (cb) => {
     const handler = (_e, action) => cb(action);
     ipcRenderer.on('muka:debug-action', handler);
@@ -150,4 +169,12 @@ contextBridge.exposeInMainWorld('mukaOverlay', {
     ipcRenderer.on('muka:memory', handler);
     return () => ipcRenderer.removeListener('muka:memory', handler);
   },
-});
+  onAgentDetail: (cb) => {
+    const handler = (_e, detail) => cb(detail);
+    ipcRenderer.on('muka:agent-detail', handler);
+    return () => ipcRenderer.removeListener('muka:agent-detail', handler);
+  },
+};
+
+contextBridge.exposeInMainWorld('mukaOverlay', overlayBridge);
+contextBridge.exposeInMainWorld('muka', overlayBridge);

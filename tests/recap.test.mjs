@@ -174,9 +174,11 @@ test('mountRecapPill renders lowercase interactive pill, positions inside bounds
   // Clamps to left/top edge
   pill.position({ x: 5, y: 5 }, { w: 1200, h: 800 }, true);
   assert.equal(host.style.transform, 'translate3d(10px, 10px, 0)');
+  assert.deepEqual(pill.getBox(), { x: 10, y: 10, w: 200, h: 28 });
 
   // Click hides pill
   host.dispatch('click');
   assert.equal(pill.visible(), false);
   assert.equal(host.hidden, true);
+  assert.equal(pill.getBox(), null);
 });

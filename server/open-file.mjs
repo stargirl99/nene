@@ -208,31 +208,56 @@ function buildSpawnInvocation(spec, rawArgs, env) {
   };
 }
 
+let cachedDefaultEditorSpec = undefined;
+let cachedDefaultEditorEnvKey = '';
+
+export function clearEditorSpecCache() {
+  cachedDefaultEditorSpec = undefined;
+  cachedDefaultEditorEnvKey = '';
+}
+
 export function findEditorLaunchSpec(opts = {}) {
-  const platform = opts.platform || process.platform;
+  const isDefaultCall =
+    !opts.platform && !opts.env && !opts.existsSync && !opts.whereSync;
   const env = opts.env || process.env;
+  const envKey = isDefaultCall
+    ? `${env.MUKA_EDITOR_BIN || ''}\0${env.PATH || env.Path || ''}`
+    : '';
+  if (isDefaultCall && cachedDefaultEditorSpec !== undefined && cachedDefaultEditorEnvKey === envKey) {
+    return cachedDefaultEditorSpec;
+  }
+
+  const platform = opts.platform || process.platform;
   const existsSync = opts.existsSync || fs.existsSync;
   const whereSync = opts.whereSync || (opts.existsSync ? null : defaultWhereSync);
+
+  const finish = (spec) => {
+    if (isDefaultCall) {
+      cachedDefaultEditorSpec = spec;
+      cachedDefaultEditorEnvKey = envKey;
+    }
+    return spec;
+  };
 
   const customBin = typeof env.MUKA_EDITOR_BIN === 'string' ? env.MUKA_EDITOR_BIN.trim() : '';
   if (customBin) {
     if (platform === 'win32' && !/[\\/]/.test(customBin) && !/\.[a-z0-9]+$/i.test(customBin)) {
       const resolvedCustom = resolveOnWinPath([customBin], env, existsSync);
       if (resolvedCustom) {
-        return {
+        return finish({
           command: resolvedCustom,
           prefixArgs: [],
           extraEnv: null,
           isCmd: WIN_CMD_EXT_RE.test(resolvedCustom),
-        };
+        });
       }
     }
-    return {
+    return finish({
       command: customBin,
       prefixArgs: [],
       extraEnv: null,
       isCmd: platform === 'win32' && WIN_CMD_EXT_RE.test(customBin),
-    };
+    });
   }
 
   if (platform === 'win32') {
@@ -256,42 +281,42 @@ export function findEditorLaunchSpec(opts = {}) {
         const cliJs = path.win32.join(installDir, 'resources', 'app', 'out', 'cli.js');
         if (existsSync(cliJs)) {
           // Matches bin/antigravity-ide.cmd without spawning cmd.exe or flashing a console window.
-          return {
+          return finish({
             command: exePath,
             prefixArgs: [cliJs],
             extraEnv: { ELECTRON_RUN_AS_NODE: '1', VSCODE_DEV: '' },
             isCmd: false,
-          };
+          });
         }
-        return { command: exePath, prefixArgs: [], extraEnv: null, isCmd: false };
+        return finish({ command: exePath, prefixArgs: [], extraEnv: null, isCmd: false });
       }
     }
 
     const fromPath = resolveOnWinPath(WIN_EDITOR_CANDIDATES, env, existsSync);
     if (fromPath) {
-      return {
+      return finish({
         command: fromPath,
         prefixArgs: [],
         extraEnv: null,
         isCmd: WIN_CMD_EXT_RE.test(fromPath),
-      };
+      });
     }
 
     if (typeof whereSync === 'function') {
       for (const name of WIN_EDITOR_CANDIDATES) {
         const found = whereSync(name);
         if (found) {
-          return {
+          return finish({
             command: found,
             prefixArgs: [],
             extraEnv: null,
             isCmd: WIN_CMD_EXT_RE.test(found),
-          };
+          });
         }
       }
     }
 
-    return null;
+    return finish(null);
   }
 
   if (platform === 'darwin') {
@@ -301,11 +326,11 @@ export function findEditorLaunchSpec(opts = {}) {
       '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
     ];
     for (const bin of macBins) {
-      if (existsSync(bin)) return { command: bin, prefixArgs: [], extraEnv: null, isCmd: false };
+      if (existsSync(bin)) return finish({ command: bin, prefixArgs: [], extraEnv: null, isCmd: false });
     }
   }
 
-  return { command: 'antigravity-ide', prefixArgs: [], extraEnv: null, isCmd: false };
+  return finish({ command: 'antigravity-ide', prefixArgs: [], extraEnv: null, isCmd: false });
 }
 
 function prepareOpenFile(target, deps = {}) {

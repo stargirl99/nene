@@ -20,6 +20,7 @@ public class AgyUiaScanner {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
@@ -29,19 +30,35 @@ public class AgyUiaScanner {
     "Edit", "ComboBox", "Document", "Tab", "TabItem", "Pane", "Group", "Button", "ToolBar", "Custom"
   };
 
+  private static readonly Dictionary<uint, Tuple<string, long>> _procCache = new Dictionary<uint, Tuple<string, long>>();
+  private static readonly Stopwatch _clock = Stopwatch.StartNew();
+  private static readonly AutoResetEvent _wake = new AutoResetEvent(false);
+
   private static volatile bool _paused = true;
+  private static volatile bool _busy = false;
   private static volatile bool _stopped = false;
+
+  private static string GetProcName(uint pid) {
+    if (pid == 0) return "";
+    long now = _clock.ElapsedMilliseconds;
+    Tuple<string, long> cached;
+    if (_procCache.TryGetValue(pid, out cached) && (now - cached.Item2) < 10000) return cached.Item1;
+    if (_procCache.Count > 256) _procCache.Clear();
+    string name = "";
+    try {
+      using (var p = Process.GetProcessById((int)pid)) {
+        name = p.ProcessName ?? "";
+      }
+    } catch { }
+    _procCache[pid] = Tuple.Create(name, now);
+    return name;
+  }
 
   private static bool IsAntigravityWindow(IntPtr hWnd) {
     if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd)) return false;
     uint pid = 0;
     GetWindowThreadProcessId(hWnd, out pid);
-    string procName = "";
-    try {
-      using (var p = Process.GetProcessById((int)pid)) {
-        procName = p.ProcessName ?? "";
-      }
-    } catch { }
+    string procName = GetProcName(pid);
     return procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
   }
 
@@ -59,6 +76,17 @@ public class AgyUiaScanner {
     return sb.ToString();
   }
 
+  private static bool ShouldPrune(string role, string aid, string cls) {
+    if (role == "Tree" || role == "MenuBar" || role == "StatusBar") return true;
+    if (aid == "workbench.parts.titlebar" || aid == "workbench.parts.activitybar" || aid == "workbench.parts.sidebar" || aid == "workbench.parts.statusbar") return true;
+    if (cls.Length == 0) return false;
+    if (cls.Contains("editor-instance") || cls.Contains("monaco-list") || cls.Contains("sticky-widget") ||
+        cls.Contains("monaco-aria-container") || cls.Contains("titlebar-drag-region") ||
+        cls.Contains("part sidebar") || cls.Contains("part activitybar") ||
+        cls.Contains("minimap") || cls.Contains("breadcrumbs")) return true;
+    return false;
+  }
+
   private static string ScanForeground(int maxDepth, int maxNodes) {
     IntPtr fg = GetForegroundWindow();
     if (!IsAntigravityWindow(fg)) return null;
@@ -72,13 +100,30 @@ public class AgyUiaScanner {
     int winH = Math.Max(0, wr.Bottom - wr.Top);
     if (winW <= 300 || winH <= 200) return null;
 
+    // Root directly at Chrome_RenderWidgetHostHWND in Electron/IDE windows to save 8 Win32 chrome depth levels.
+    IntPtr renderHwnd = FindWindowEx(fg, IntPtr.Zero, "Chrome_RenderWidgetHostHWND", null);
+    IntPtr scanHwnd = renderHwnd != IntPtr.Zero ? renderHwnd : fg;
+
+    // Batch-fetch element + direct children properties in one COM round-trip per expanded parent.
+    var cacheReq = new CacheRequest();
+    cacheReq.Add(AutomationElement.ControlTypeProperty);
+    cacheReq.Add(AutomationElement.NameProperty);
+    cacheReq.Add(AutomationElement.AutomationIdProperty);
+    cacheReq.Add(AutomationElement.ClassNameProperty);
+    cacheReq.Add(AutomationElement.BoundingRectangleProperty);
+    cacheReq.TreeScope = TreeScope.Element | TreeScope.Children;
+    cacheReq.TreeFilter = Automation.ControlViewCondition;
+
     AutomationElement root = null;
-    try { root = AutomationElement.FromHandle(fg); } catch { return null; }
+    try {
+      using (cacheReq.Activate()) {
+        root = AutomationElement.FromHandle(scanHwnd);
+      }
+    } catch { return null; }
     if (root == null) return null;
 
-    var walker = TreeWalker.ControlViewWalker;
-    var stack = new Stack<Tuple<AutomationElement, int>>();
-    stack.Push(Tuple.Create(root, 0));
+    var stack = new Stack<Tuple<AutomationElement, int, bool>>();
+    stack.Push(Tuple.Create(root, 0, true));
 
     var els = new StringBuilder(4096);
     els.Append('[');
@@ -89,6 +134,7 @@ public class AgyUiaScanner {
       var cur = stack.Pop();
       var el = cur.Item1;
       int depth = cur.Item2;
+      bool hasChildrenCached = cur.Item3;
       visited++;
 
       string role = "";
@@ -98,14 +144,14 @@ public class AgyUiaScanner {
       int l = 0, t = 0, w = 0, h = 0;
 
       try {
-        var ct = el.Current.ControlType;
+        var ct = el.Cached.ControlType;
         role = ct != null ? ct.ProgrammaticName : "";
         if (role.StartsWith("ControlType.")) role = role.Substring(12);
-        name = el.Current.Name ?? "";
+        name = el.Cached.Name ?? "";
         if (name.Length > 100) name = name.Substring(0, 100);
-        aid = el.Current.AutomationId ?? "";
-        cls = el.Current.ClassName ?? "";
-        Rect r = el.Current.BoundingRectangle;
+        aid = el.Cached.AutomationId ?? "";
+        cls = el.Cached.ClassName ?? "";
+        Rect r = el.Cached.BoundingRectangle;
         if (!r.IsEmpty && !double.IsInfinity(r.Left) && !double.IsNaN(r.Left)) {
           l = (int)Math.Round(r.Left);
           t = (int)Math.Round(r.Top);
@@ -128,24 +174,24 @@ public class AgyUiaScanner {
            .Append("\",\"rect\":[").Append(l).Append(',').Append(t).Append(',').Append(w).Append(',').Append(h).Append("]}");
       }
 
-      // Prune heavy non-layout subtrees to stay well under the 3% CPU budget.
-      if (role == "Tree" || role == "MenuBar" || role == "StatusBar") continue;
-      if (cls.Contains("editor-instance") || cls.Contains("monaco-list") || cls.Contains("sticky-widget")) continue;
+      if (ShouldPrune(role, aid, cls)) continue;
       if (depth >= maxDepth) continue;
 
-      var children = new List<AutomationElement>();
+      AutomationElementCollection kids = null;
       try {
-        AutomationElement child = walker.GetFirstChild(el);
-        int guard = 0;
-        while (child != null && guard < 250) {
-          children.Add(child);
-          child = walker.GetNextSibling(child);
-          guard++;
+        if (hasChildrenCached) {
+          kids = el.CachedChildren;
+        } else {
+          var updated = el.GetUpdatedCache(cacheReq);
+          kids = updated.CachedChildren;
         }
       } catch { }
 
-      for (int i = children.Count - 1; i >= 0; i--) {
-        stack.Push(Tuple.Create(children[i], depth + 1));
+      if (kids != null) {
+        int count = Math.Min(kids.Count, 250);
+        for (int i = count - 1; i >= 0; i--) {
+          stack.Push(Tuple.Create(kids[i], depth + 1, false));
+        }
       }
     }
 
@@ -165,12 +211,16 @@ public class AgyUiaScanner {
         string line;
         while ((line = Console.In.ReadLine()) != null) {
           string cmd = line.Trim();
-          if (cmd == "pause") _paused = true;
-          else if (cmd == "resume") _paused = false;
-          else if (cmd == "quit") { _stopped = true; break; }
+          if (cmd == "pause") { _paused = true; }
+          else if (cmd == "resume") { _paused = false; _wake.Set(); }
+          else if (cmd == "busy") { _busy = true; _wake.Set(); }
+          else if (cmd == "idle") { _busy = false; }
+          else if (cmd == "scan") { _wake.Set(); }
+          else if (cmd == "quit") { _stopped = true; _wake.Set(); break; }
         }
       } catch { }
       _stopped = true;
+      _wake.Set();
     });
     reader.IsBackground = true;
     reader.Start();
@@ -181,13 +231,14 @@ public class AgyUiaScanner {
 
     while (!_stopped) {
       if (_paused) {
-        Thread.Sleep(100);
+        _wake.WaitOne(250);
         continue;
       }
 
       sw.Restart();
       string body = null;
-      try { body = ScanForeground(18, 700); } catch { body = null; }
+      // Depth 24 from Chrome_RenderWidgetHostHWND reaches depth 32 from window root (catches IDE Agent chatInput & approvals).
+      try { body = ScanForeground(24, 1400); } catch { body = null; }
       if (body != null) {
         string hash = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(body)));
         if (hash != prevHash) {
@@ -198,12 +249,12 @@ public class AgyUiaScanner {
         }
       }
       sw.Stop();
-      int sleepMs = (int)Math.Max(200, 2000 - sw.ElapsedMilliseconds);
-      Thread.Sleep(sleepMs);
+      int targetPeriod = _busy ? 1200 : 4000;
+      int sleepMs = (int)Math.Max(250, targetPeriod - sw.ElapsedMilliseconds);
+      _wake.WaitOne(sleepMs);
     }
   }
 }
 "@ -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase
 
 [AgyUiaScanner]::RunLoop()
-

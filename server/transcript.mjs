@@ -1,23 +1,46 @@
 import fs from 'node:fs';
 import { redact } from './redact.mjs';
 
-const TAIL_BYTES = 64 * 1024;
-const COMMANDS_TAIL_BYTES = 128 * 1024;
-const MAX_CACHED_TRANSCRIPTS = 16;
+const MAX_CACHED_TRANSCRIPTS = 32;
 const MAX_RESOLVED_PER_TRANSCRIPT = 64;
-const EXIT_RE = /Command exited with code (\d+)/;
+const MAX_EXIT_RECORDS = 64;
+const MAX_SPAWN_RECORDS = 64;
+const MAX_REASONING_RECORDS = 24;
+const MAX_PLANNER_HISTORY = 16;
+const FULL_SCAN_MAX_BYTES = 2 * 1024 * 1024;
+const LARGE_TAIL_BYTES = 512 * 1024;
+const WORKER_PEEK_BYTES = 8 * 1024;
 
-const transcriptCommandCache = new Map();
+const EXIT_RE = /Command exited with code (\d+)/;
+const UUID_RE_G = /"conversation(?:Id|_id)"\s*:\s*"([0-9a-f-]{8,64})"/gi;
+const SWARM_ADDED_RE = /"status"\s*:\s*"added"/i;
+const INLINE_NAME_RE = /"name"\s*:\s*"([^"\\]{1,40})"/;
+const SENDER_RE = /sender=([0-9a-f-]{8,64})/gi;
+const SPAWN_CALL_RE = /invoke_subagent|browser_subagent|run_workflow|(?:^|:)swarm$/i;
+
+const EXIT_RECORD_TYPES = new Set(['GENERIC', 'RUN_COMMAND']);
+const SPAWN_RECORD_TYPES = new Set(['GENERIC', 'BROWSER_SUBAGENT', 'SUBAGENT', 'INVOKE_SUBAGENT']);
+
+const transcriptCache = new Map();
+const workerPeekCache = new Map();
 
 function floorSecMs(ms) {
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) * 1000 : 0;
 }
 
-function parseExitRecord(rec) {
-  if (rec?.type !== 'GENERIC' || typeof rec.content !== 'string' || typeof rec.created_at !== 'string') {
+function recAfterSince(recMs, rawCreatedAt, sinceIso, sinceMs) {
+  if (!sinceIso) return true;
+  if (!rawCreatedAt) return false;
+  if (!Number.isNaN(sinceMs) && !Number.isNaN(recMs)) {
+    return recMs >= sinceMs;
+  }
+  return rawCreatedAt >= sinceIso;
+}
+
+function parseExitRecord(rec, recMs) {
+  if (!EXIT_RECORD_TYPES.has(rec?.type) || typeof rec.content !== 'string' || typeof rec.created_at !== 'string') {
     return null;
   }
-  const recMs = Date.parse(rec.created_at);
   if (Number.isNaN(recMs)) return null;
   const match = rec.content.match(EXIT_RE);
   if (!match) return null;
@@ -35,11 +58,320 @@ function parseExitRecord(rec) {
   }
   const output = outLines.slice(-15).join('\n');
   const summaryOutput = outLines.slice(-400).join('\n');
-  return { recMs, exitCode, output, summaryOutput };
+  return { recMs, rawCreatedAt: rec.created_at, exitCode, output, summaryOutput };
+}
+
+function extractInlineNameNear(content, matchIndex) {
+  const winStart = Math.max(0, matchIndex - 220);
+  const winEnd = Math.min(content.length, matchIndex + 160);
+  const slice = content.slice(winStart, winEnd);
+  return (slice.match(INLINE_NAME_RE)?.[1] || '').trim();
+}
+
+function createTranscriptEntry(stat) {
+  return {
+    ino: stat.ino,
+    size: 0,
+    mtimeMs: 0,
+    readOffset: 0,
+    remainder: '',
+    exitRecords: [],
+    resolvedById: new Map(),
+    spawnRecords: [],
+    spawnSeenIds: new Set(),
+    childReports: new Map(),
+    reasoningRecords: [],
+    recentPlannerCalls: [],
+    usageRecords: [],
+    compactions: 0,
+    lastModel: '',
+    lastContextUsed: 0,
+    hasExactTokens: false,
+    estimatedCharsSinceCheckpoint: 0,
+    lastStepIndex: -1,
+  };
+}
+
+function ingestRecord(entry, rec) {
+  if (!rec || typeof rec !== 'object') return;
+  const type = rec.type;
+  const rawCreatedAt = typeof rec.created_at === 'string' ? rec.created_at : '';
+  const recMs = rawCreatedAt ? Date.parse(rawCreatedAt) : NaN;
+  const stepIdx = typeof rec.step_index === 'number' && Number.isFinite(rec.step_index) ? rec.step_index : -1;
+  if (stepIdx > entry.lastStepIndex) {
+    entry.lastStepIndex = stepIdx;
+  }
+
+  if (typeof rec.content === 'string') {
+    entry.estimatedCharsSinceCheckpoint += rec.content.length;
+    if (rec.content.includes('sender=')) {
+      SENDER_RE.lastIndex = 0;
+      let sm;
+      while ((sm = SENDER_RE.exec(rec.content)) !== null) {
+        const senderId = sm[1];
+        const prev = entry.childReports.get(senderId);
+        const tsVal = Number.isNaN(recMs) ? Date.now() : recMs;
+        if (!prev || tsVal >= prev.recMs) {
+          entry.childReports.set(senderId, { recMs: tsVal, rawCreatedAt });
+        }
+      }
+    }
+  }
+
+  if (type === 'CHECKPOINT') {
+    entry.compactions += 1;
+    entry.estimatedCharsSinceCheckpoint = typeof rec.content === 'string' ? rec.content.length : 0;
+    return;
+  }
+
+  if (type === 'USER_INPUT') {
+    entry.reasoningRecords.push({ kind: 'user', recMs, rawCreatedAt, text: '' });
+    if (entry.reasoningRecords.length > MAX_REASONING_RECORDS) entry.reasoningRecords.shift();
+    return;
+  }
+
+  if (type === 'PLANNER_RESPONSE') {
+    if (typeof rec.thinking === 'string') {
+      entry.estimatedCharsSinceCheckpoint += rec.thinking.length;
+    }
+    if (Array.isArray(rec.tool_calls) && rec.tool_calls.length) {
+      entry.recentPlannerCalls.push(rec.tool_calls);
+      if (entry.recentPlannerCalls.length > MAX_PLANNER_HISTORY) {
+        entry.recentPlannerCalls.shift();
+      }
+    }
+
+    let thinkingText = '';
+    let fallbackText = '';
+    if (typeof rec.thinking === 'string' && rec.thinking.trim()) {
+      thinkingText = distillReasoning(redact(rec.thinking).text, 220);
+    } else {
+      if (Array.isArray(rec.tool_calls)) {
+        for (const tc of rec.tool_calls) {
+          const focus = tc?.args?.focus || tc?.args?.toolSummary || tc?.args?.Description;
+          if (typeof focus === 'string' && focus.trim()) {
+            fallbackText = distillReasoning(redact(focus).text, 180);
+            break;
+          }
+        }
+      }
+      if (!fallbackText && typeof rec.content === 'string' && rec.content.trim()) {
+        fallbackText = distillReasoning(redact(rec.content).text, 190);
+      }
+    }
+    entry.reasoningRecords.push({
+      kind: 'planner',
+      recMs,
+      rawCreatedAt,
+      thinkingText,
+      fallbackText,
+    });
+    if (entry.reasoningRecords.length > MAX_REASONING_RECORDS) entry.reasoningRecords.shift();
+
+    const model = typeof rec.model === 'string' ? rec.model.trim() : '';
+    const hasTokens =
+      typeof rec.input_tokens === 'number' ||
+      typeof rec.output_tokens === 'number' ||
+      typeof rec.cache_read_tokens === 'number';
+    if (model) entry.lastModel = model;
+    if (hasTokens) {
+      const inputTokens = Math.max(0, Number(rec.input_tokens) || 0);
+      const cacheReadTokens = Math.max(0, Number(rec.cache_read_tokens) || 0);
+      const outputTokens = Math.max(0, Number(rec.output_tokens) || 0);
+      const ctxTotal = inputTokens + cacheReadTokens + outputTokens;
+      if (entry.lastContextUsed > 40_000 && ctxTotal > 0 && ctxTotal < entry.lastContextUsed * 0.55) {
+        // Detect compaction drops even if a CHECKPOINT line wasn't recorded.
+        entry.compactions += 1;
+      }
+      if (ctxTotal > 0) entry.lastContextUsed = ctxTotal;
+      entry.hasExactTokens = true;
+      entry.usageRecords.push({
+        stepIndex: stepIdx >= 0 ? stepIdx : entry.usageRecords.length,
+        createdAt: rawCreatedAt,
+        recMs: Number.isNaN(recMs) ? Date.now() : recMs,
+        model: model || entry.lastModel,
+        inputTokens,
+        cacheReadTokens,
+        outputTokens,
+      });
+    } else if (model) {
+      entry.usageRecords.push({
+        stepIndex: stepIdx >= 0 ? stepIdx : entry.usageRecords.length,
+        createdAt: rawCreatedAt,
+        recMs: Number.isNaN(recMs) ? Date.now() : recMs,
+        model,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        estimated: true,
+      });
+    }
+    return;
+  }
+
+  if (EXIT_RECORD_TYPES.has(type) && typeof rec.content === 'string') {
+    const exitRec = parseExitRecord(rec, recMs);
+    if (exitRec) {
+      entry.exitRecords.push(exitRec);
+      if (entry.exitRecords.length > MAX_EXIT_RECORDS) entry.exitRecords.shift();
+    }
+  }
+
+  if (SPAWN_RECORD_TYPES.has(type) && typeof rec.content === 'string') {
+    UUID_RE_G.lastIndex = 0;
+    const matches = [];
+    let m;
+    while ((m = UUID_RE_G.exec(rec.content)) !== null) {
+      matches.push({ id: m[1], index: m.index });
+    }
+    if (matches.length) {
+      const isSwarmAdded = SWARM_ADDED_RE.test(rec.content);
+      const contentSpawnHint =
+        isSwarmAdded ||
+        type === 'BROWSER_SUBAGENT' ||
+        /created the following subagent|subagent/i.test(rec.content);
+
+      let plannerCall = null;
+      for (let i = entry.recentPlannerCalls.length - 1; i >= 0; i--) {
+        const calls = entry.recentPlannerCalls[i];
+        const found = calls.find((tc) => SPAWN_CALL_RE.test(String(tc?.name || '')));
+        if (found) {
+          plannerCall = found;
+          break;
+        }
+      }
+
+      if (contentSpawnHint || plannerCall) {
+        for (const item of matches) {
+          let role = isSwarmAdded ? extractInlineNameNear(rec.content, item.index) : '';
+          if (!role && plannerCall?.args) {
+            role = String(
+              plannerCall.args.Role ||
+                plannerCall.args.TypeName ||
+                plannerCall.args.name ||
+                ''
+            ).trim();
+          }
+          if (!role && type === 'BROWSER_SUBAGENT') role = 'Browser';
+          const cleanRole = redact(role || 'Helper').text.slice(0, 40) || 'Helper';
+          entry.spawnRecords.push({
+            recMs,
+            rawCreatedAt,
+            conversationId: item.id,
+            role: cleanRole,
+          });
+          entry.spawnSeenIds.add(item.id);
+          if (entry.spawnRecords.length > MAX_SPAWN_RECORDS) entry.spawnRecords.shift();
+        }
+      }
+    }
+  }
+}
+
+function readChunkIntoEntry(transcriptPath, stat, entry, startPos, skipFirstPartial) {
+  const bytesToRead = stat.size - startPos;
+  if (bytesToRead <= 0) {
+    entry.size = stat.size;
+    entry.mtimeMs = stat.mtimeMs;
+    return;
+  }
+
+  let fd;
+  let bytesRead = 0;
+  const buf = Buffer.allocUnsafe(bytesToRead);
+  try {
+    fd = fs.openSync(transcriptPath, 'r');
+    bytesRead = fs.readSync(fd, buf, 0, bytesToRead, startPos);
+  } catch {
+    return;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+
+  const slice = buf.subarray(0, bytesRead);
+  const lastNl = slice.lastIndexOf(0x0a);
+
+  let text;
+  if (lastNl >= 0) {
+    text = entry.remainder + slice.subarray(0, lastNl + 1).toString('utf8');
+    entry.remainder = slice.subarray(lastNl + 1).toString('utf8');
+    entry.readOffset = startPos + lastNl + 1;
+  } else {
+    entry.remainder += slice.toString('utf8');
+    entry.readOffset = startPos;
+    entry.size = stat.size;
+    entry.mtimeMs = stat.mtimeMs;
+    return;
+  }
+
+  const lines = text.split(/\r?\n/);
+  const firstIdx = skipFirstPartial ? 1 : 0;
+  for (let i = firstIdx; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    try {
+      ingestRecord(entry, JSON.parse(line));
+    } catch {
+      // skip corrupt or torn line
+    }
+  }
+
+  entry.size = stat.size;
+  entry.mtimeMs = stat.mtimeMs;
+}
+
+export function readTranscriptIncremental(transcriptPath) {
+  if (!transcriptPath || typeof transcriptPath !== 'string') return null;
+
+  let stat;
+  try {
+    stat = fs.statSync(transcriptPath);
+  } catch {
+    transcriptCache.delete(transcriptPath);
+    return null;
+  }
+  if (!stat.isFile() || stat.size === 0) return null;
+
+  const prev = transcriptCache.get(transcriptPath);
+  if (prev && prev.ino === stat.ino && prev.size === stat.size && prev.mtimeMs === stat.mtimeMs) {
+    // Refresh LRU order on cache hit with zero disk reads.
+    transcriptCache.delete(transcriptPath);
+    transcriptCache.set(transcriptPath, prev);
+    return prev;
+  }
+
+  let entry;
+  if (prev && prev.ino === stat.ino && stat.size >= prev.size && prev.readOffset <= stat.size) {
+    entry = prev;
+    readChunkIntoEntry(transcriptPath, stat, entry, entry.readOffset, false);
+  } else {
+    entry = createTranscriptEntry(stat);
+    if (prev?.resolvedById) {
+      entry.resolvedById = prev.resolvedById;
+    }
+    const useTail = stat.size > FULL_SCAN_MAX_BYTES;
+    const startPos = useTail ? Math.max(0, stat.size - LARGE_TAIL_BYTES) : 0;
+    readChunkIntoEntry(transcriptPath, stat, entry, startPos, useTail && startPos > 0);
+  }
+
+  transcriptCache.delete(transcriptPath);
+  transcriptCache.set(transcriptPath, entry);
+  if (transcriptCache.size > MAX_CACHED_TRANSCRIPTS) {
+    const oldestKey = transcriptCache.keys().next().value;
+    if (oldestKey !== undefined) transcriptCache.delete(oldestKey);
+  }
+  return entry;
 }
 
 export function clearTranscriptCache() {
-  transcriptCommandCache.clear();
+  transcriptCache.clear();
+  workerPeekCache.clear();
 }
 
 export function hydrateCommandsFromTranscript(transcriptPath, commands) {
@@ -50,44 +382,10 @@ export function hydrateCommandsFromTranscript(transcriptPath, commands) {
   const needsHydration = commands.some((cmd) => cmd && typeof cmd.output !== 'string');
   if (!needsHydration) return commands;
 
-  let stat;
-  try {
-    stat = fs.statSync(transcriptPath);
-  } catch {
-    return commands;
-  }
-  if (!stat.isFile() || stat.size === 0) return commands;
+  const entry = readTranscriptIncremental(transcriptPath);
+  if (!entry) return commands;
 
-  let entry = transcriptCommandCache.get(transcriptPath);
-  if (!entry || entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs) {
-    const lines = readTailLines(transcriptPath, COMMANDS_TAIL_BYTES);
-    const records = [];
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line) continue;
-      try {
-        const parsed = parseExitRecord(JSON.parse(line));
-        if (parsed) records.push(parsed);
-      } catch {
-        // skip corrupt line
-      }
-    }
-    const prevResolved = entry ? entry.resolvedById : new Map();
-    entry = {
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      records,
-      resolvedById: prevResolved,
-    };
-    transcriptCommandCache.delete(transcriptPath);
-    transcriptCommandCache.set(transcriptPath, entry);
-    if (transcriptCommandCache.size > MAX_CACHED_TRANSCRIPTS) {
-      const oldestKey = transcriptCommandCache.keys().next().value;
-      if (oldestKey !== undefined) transcriptCommandCache.delete(oldestKey);
-    }
-  }
-
-  const { records, resolvedById } = entry;
+  const { exitRecords: records, resolvedById } = entry;
   const usedRecordIndices = new Set();
   const hydratedByIndex = new Array(commands.length);
 
@@ -181,29 +479,6 @@ export function hydrateSnapshot(snap) {
   return snap;
 }
 
-function readTailLines(transcriptPath, maxBytes = TAIL_BYTES) {
-  if (!transcriptPath || typeof transcriptPath !== 'string') return [];
-  try {
-    const stat = fs.statSync(transcriptPath);
-    if (!stat.isFile() || stat.size === 0) return [];
-    const readBytes = Math.min(stat.size, maxBytes);
-    const fd = fs.openSync(transcriptPath, 'r');
-    const buf = Buffer.alloc(readBytes);
-    let bytesRead = 0;
-    try {
-      bytesRead = fs.readSync(fd, buf, 0, readBytes, stat.size - readBytes);
-    } finally {
-      fs.closeSync(fd);
-    }
-
-    const lines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
-    const startIdx = readBytes < stat.size ? 1 : 0;
-    return lines.slice(startIdx);
-  } catch {
-    return [];
-  }
-}
-
 export function distillReasoning(rawText, maxLen = 220) {
   if (!rawText || typeof rawText !== 'string') return '';
   let text = rawText
@@ -246,189 +521,171 @@ export function distillReasoning(rawText, maxLen = 220) {
 }
 
 export function extractLatestReasoningFromTranscript(transcriptPath, sinceMs = 0) {
-  const lines = readTailLines(transcriptPath, 32 * 1024);
-  if (!lines.length) return '';
+  const entry = readTranscriptIncremental(transcriptPath);
+  if (!entry || !entry.reasoningRecords.length) return '';
 
   // Transcript created_at has whole-second precision; floor sinceMs so same-second responses pass.
   const floorMs = typeof sinceMs === 'number' && sinceMs > 0 ? Math.floor(sinceMs / 1000) * 1000 : 0;
 
   let fallbackSummary = '';
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let rec;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      continue;
+  const list = entry.reasoningRecords;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const rec = list[i];
+    if (rec.kind === 'user') break;
+    if (floorMs > 0) {
+      if (!rec.rawCreatedAt || Number.isNaN(rec.recMs)) continue;
+      if (rec.recMs < floorMs) break;
     }
-
-    // Never cross a USER_INPUT boundary into a previous turn's reasoning.
-    if (rec.type === 'USER_INPUT') {
-      break;
-    }
-
-    if (rec.type === 'PLANNER_RESPONSE') {
-      if (floorMs > 0) {
-        if (typeof rec.created_at !== 'string') continue;
-        const recMs = Date.parse(rec.created_at);
-        if (Number.isNaN(recMs) || recMs < floorMs) break;
-      }
-      if (typeof rec.thinking === 'string' && rec.thinking.trim()) {
-        return distillReasoning(redact(rec.thinking).text, 220);
-      }
-      if (!fallbackSummary && Array.isArray(rec.tool_calls)) {
-        for (const tc of rec.tool_calls) {
-          const focus = tc?.args?.focus || tc?.args?.toolSummary || tc?.args?.Description;
-          if (typeof focus === 'string' && focus.trim()) {
-            fallbackSummary = distillReasoning(redact(focus).text, 180);
-            break;
-          }
-        }
-      }
-      if (!fallbackSummary && typeof rec.content === 'string' && rec.content.trim()) {
-        fallbackSummary = distillReasoning(redact(rec.content).text, 190);
-      }
+    if (rec.thinkingText) return rec.thinkingText;
+    if (!fallbackSummary && rec.fallbackText) {
+      fallbackSummary = rec.fallbackText;
     }
   }
   return fallbackSummary;
 }
 
 export function findToolOutput(transcriptPath, sinceIso) {
-  const lines = readTailLines(transcriptPath, TAIL_BYTES);
-  if (!lines.length) return null;
+  const entry = readTranscriptIncremental(transcriptPath);
+  if (!entry || !entry.exitRecords.length) return null;
 
-  // Transcript created_at has 1s precision; floor sinceMs so same-second command outputs match.
   const rawSinceMs = sinceIso ? Date.parse(sinceIso) : 0;
-  const sinceMs = !Number.isNaN(rawSinceMs) && rawSinceMs > 0 ? Math.floor(rawSinceMs / 1000) * 1000 : rawSinceMs;
+  const sinceMs = !Number.isNaN(rawSinceMs) && rawSinceMs > 0 ? floorSecMs(rawSinceMs) : rawSinceMs;
 
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let rec;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      continue;
-    }
-
-    if (rec.type !== 'GENERIC' || typeof rec.content !== 'string') continue;
-
-    if (sinceIso) {
-      if (typeof rec.created_at !== 'string') continue;
-      const recMs = Date.parse(rec.created_at);
-      if (!Number.isNaN(sinceMs) && !Number.isNaN(recMs)) {
-        if (recMs < sinceMs) continue;
-      } else if (rec.created_at < sinceIso) {
-        continue;
-      }
-    }
-
-    const match = rec.content.match(EXIT_RE);
-    if (!match) continue;
-
-    const exitCode = Number(match[1]);
-    const marker = 'Command output:';
-    const idx = rec.content.indexOf(marker);
-    let rawOut = idx >= 0 ? rec.content.slice(idx + marker.length) : '';
-    rawOut = rawOut.replace(/^\r?\n/, '').replace(/\r\n/g, '\n');
-
-    const redacted = redact(rawOut).text;
-    const outLines = redacted ? redacted.split('\n') : [];
-    while (outLines.length && outLines[outLines.length - 1] === '') {
-      outLines.pop();
-    }
-    const output = outLines.slice(-15).join('\n');
-    const summaryOutput = outLines.slice(-400).join('\n');
-
-    return { exitCode, output, summaryOutput };
+  const list = entry.exitRecords;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const rec = list[i];
+    if (!recAfterSince(rec.recMs, rec.rawCreatedAt, sinceIso, sinceMs)) continue;
+    return { exitCode: rec.exitCode, output: rec.output, summaryOutput: rec.summaryOutput };
   }
-
   return null;
 }
 
-const UUID_RE = /"conversation(?:Id|_id)"\s*:\s*"([0-9a-f-]{8,64})"/i;
-const SWARM_ADDED_RE = /"status"\s*:\s*"added"/i;
-const INLINE_NAME_RE = /"name"\s*:\s*"([^"\\]{1,40})"/;
-const SPAWN_TAIL_BYTES = 256 * 1024;
+export function findAllSpawnedConversations(transcriptPath, sinceIso, excludeIds = null) {
+  const entry = readTranscriptIncremental(transcriptPath);
+  if (!entry || !entry.spawnRecords.length) return [];
 
-function recAfterSince(rec, sinceIso, sinceMs) {
-  if (!sinceIso) return true;
-  if (typeof rec.created_at !== 'string') return false;
-  const recMs = Date.parse(rec.created_at);
-  if (!Number.isNaN(sinceMs) && !Number.isNaN(recMs)) {
-    return recMs >= sinceMs;
+  const rawSinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  const sinceMs = !Number.isNaN(rawSinceMs) && rawSinceMs > 0 ? floorSecMs(rawSinceMs) : rawSinceMs;
+
+  const seen = new Set();
+  const out = [];
+  const list = entry.spawnRecords;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const rec = list[i];
+    if (!recAfterSince(rec.recMs, rec.rawCreatedAt, sinceIso, sinceMs)) continue;
+    if (excludeIds && typeof excludeIds.has === 'function' && excludeIds.has(rec.conversationId)) {
+      continue;
+    }
+    if (seen.has(rec.conversationId)) continue;
+    seen.add(rec.conversationId);
+    out.push({ conversationId: rec.conversationId, role: rec.role });
   }
-  return rec.created_at >= sinceIso;
+  return out;
 }
 
 export function findSpawnedConversation(transcriptPath, sinceIso, excludeIds = null) {
-  const lines = readTailLines(transcriptPath, SPAWN_TAIL_BYTES);
-  if (!lines.length) return null;
-
-  const rawSinceMs = sinceIso ? Date.parse(sinceIso) : 0;
-  const sinceMs = !Number.isNaN(rawSinceMs) && rawSinceMs > 0 ? floorSecMs(rawSinceMs) : rawSinceMs;
-  const parsed = [];
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    try {
-      parsed.push(JSON.parse(line));
-    } catch {
-      // skip corrupt line
-    }
-  }
-
-  for (let i = parsed.length - 1; i >= 0; i--) {
-    const rec = parsed[i];
-    if (rec?.type !== 'GENERIC') continue;
-    if (!recAfterSince(rec, sinceIso, sinceMs)) continue;
-    if (typeof rec.content !== 'string') continue;
-    const match = rec.content.match(UUID_RE);
-    if (!match) continue;
-    const conversationId = match[1];
-    if (excludeIds && typeof excludeIds.has === 'function' && excludeIds.has(conversationId)) {
-      continue;
-    }
-
-    // Require a nearby spawn tool call or subagent/swarm creation response so arbitrary JSON in read_file is ignored.
-    const isSwarmAdded = SWARM_ADDED_RE.test(rec.content);
-    let role = isSwarmAdded ? (rec.content.match(INLINE_NAME_RE)?.[1] || '').trim() : '';
-    let hasSpawnCall = isSwarmAdded || /created the following subagent|subagent/i.test(rec.content);
-    if (!role || !hasSpawnCall) {
-      for (let j = i - 1; j >= Math.max(0, i - 24); j--) {
-        const prev = parsed[j];
-        if (prev?.type === 'PLANNER_RESPONSE' && Array.isArray(prev.tool_calls)) {
-          const call = prev.tool_calls.find((tc) => /invoke_subagent|swarm|run_workflow/i.test(String(tc?.name || '')));
-          if (call) {
-            hasSpawnCall = true;
-            if (!role && call.args) {
-              role = String(call.args.Role || call.args.TypeName || call.args.name || '').trim();
-            }
-            break;
-          }
-        }
-      }
-    }
-    if (!hasSpawnCall) continue;
-    return { conversationId, role: redact(role || 'Helper').text.slice(0, 40) || 'Helper' };
-  }
-
-  return null;
+  const matches = findAllSpawnedConversations(transcriptPath, sinceIso, excludeIds);
+  return matches.length ? matches[0] : null;
 }
-
-const REPORT_TAIL_BYTES = 256 * 1024;
 
 export function findChildReport(transcriptPath, childId, sinceIso) {
   if (!childId || typeof childId !== 'string') return false;
-  const lines = readTailLines(transcriptPath, REPORT_TAIL_BYTES);
-  if (!lines.length) return false;
-
-  const rawSinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  const entry = readTranscriptIncremental(transcriptPath);
+  if (!entry) return false;
+  const hit = entry.childReports.get(childId);
+  if (!hit) return false;
+  if (!sinceIso) return true;
+  const rawSinceMs = Date.parse(sinceIso);
   const sinceMs = !Number.isNaN(rawSinceMs) && rawSinceMs > 0 ? floorSecMs(rawSinceMs) : rawSinceMs;
-  const needle = `sender=${childId}`;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
+  return recAfterSince(hit.recMs, hit.rawCreatedAt, sinceIso, sinceMs);
+}
+
+function stripQuotedArg(val) {
+  if (typeof val !== 'string') return '';
+  let s = val.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(s);
+      if (typeof parsed === 'string') s = parsed.trim();
+    } catch {
+      s = s.slice(1, -1).trim();
+    }
+  }
+  return s;
+}
+
+function classifyWorkerToolName(toolName, args) {
+  const name = String(toolName || '').replace(/^[^:]+:/, '').toLowerCase();
+  if (!name) return { state: 'thinking', detail: 'thinking' };
+  if (name === 'swarm_wait') return { state: 'waiting', detail: 'waiting on board' };
+  if (name === 'post_message' || name === 'read_board' || name === 'swarm') {
+    return { state: 'delegating', detail: name === 'post_message' ? 'posting update' : 'checking board' };
+  }
+  if (/write_file|edit_file|replace_file|multi_replace|write_to_file/.test(name)) {
+    const raw = stripQuotedArg(args?.Path || args?.path || args?.TargetFile || '');
+    const short = raw ? raw.replace(/\\/g, '/').split('/').filter(Boolean).slice(-1)[0] || '' : '';
+    return { state: 'coding', detail: short ? `editing ${short}` : 'editing files' };
+  }
+  if (/read_file|view_file|view_code/.test(name)) {
+    const raw = stripQuotedArg(args?.Path || args?.path || '');
+    const short = raw ? raw.replace(/\\/g, '/').split('/').filter(Boolean).slice(-1)[0] || '' : '';
+    return { state: 'reading', detail: short ? `reading ${short}` : 'reading files' };
+  }
+  if (/run_command|command_status|manage_task/.test(name)) {
+    const sum = stripQuotedArg(args?.toolSummary || '');
+    return { state: 'running', detail: sum ? sum.slice(0, 42) : 'running command' };
+  }
+  if (/grep|find_by_name|list_dir|search_web|analyze/.test(name)) {
+    return { state: 'analyzing', detail: 'scanning codebase' };
+  }
+  if (/browser|read_url|open_url/.test(name)) {
+    return { state: 'browsing', detail: 'browsing' };
+  }
+  return { state: 'thinking', detail: `using ${name}`.slice(0, 42) };
+}
+
+export function peekWorkerTranscriptState(transcriptPath) {
+  if (!transcriptPath || typeof transcriptPath !== 'string') return null;
+  let stat;
+  try {
+    stat = fs.statSync(transcriptPath);
+  } catch {
+    workerPeekCache.delete(transcriptPath);
+    return null;
+  }
+  if (!stat.isFile() || stat.size === 0) return null;
+
+  const cached = workerPeekCache.get(transcriptPath);
+  if (cached && cached.ino === stat.ino && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+    return cached.result;
+  }
+
+  const readBytes = Math.min(stat.size, WORKER_PEEK_BYTES);
+  const startPos = stat.size - readBytes;
+  const buf = Buffer.allocUnsafe(readBytes);
+  let fd;
+  let bytesRead = 0;
+  try {
+    fd = fs.openSync(transcriptPath, 'r');
+    bytesRead = fs.readSync(fd, buf, 0, readBytes, startPos);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const rawLines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
+  const firstIdx = startPos > 0 ? 1 : 0;
+  let result = { state: 'thinking', detail: 'working', updatedAt: Math.round(stat.mtimeMs) };
+
+  for (let i = rawLines.length - 1; i >= firstIdx; i--) {
+    const line = rawLines[i].trim();
     if (!line) continue;
     let rec;
     try {
@@ -436,10 +693,30 @@ export function findChildReport(transcriptPath, childId, sinceIso) {
     } catch {
       continue;
     }
-    if (!recAfterSince(rec, sinceIso, sinceMs)) continue;
-    if (typeof rec.content === 'string' && rec.content.includes(needle)) {
-      return true;
+    if (rec?.type === 'ERROR_MESSAGE') {
+      result = { state: 'error', detail: 'hit an error', updatedAt: Math.round(stat.mtimeMs) };
+      break;
+    }
+    if (rec?.type === 'PLANNER_RESPONSE') {
+      if (Array.isArray(rec.tool_calls) && rec.tool_calls.length) {
+        const lastCall = rec.tool_calls[rec.tool_calls.length - 1];
+        const info = classifyWorkerToolName(lastCall?.name, lastCall?.args);
+        result = {
+          state: info.state,
+          detail: redact(info.detail).text.slice(0, 48),
+          updatedAt: Math.round(stat.mtimeMs),
+        };
+      } else if (typeof rec.content === 'string' && rec.content.trim()) {
+        result = { state: 'thinking', detail: 'wrapping up', updatedAt: Math.round(stat.mtimeMs) };
+      }
+      break;
     }
   }
-  return false;
+
+  workerPeekCache.set(transcriptPath, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, result });
+  if (workerPeekCache.size > 48) {
+    const oldest = workerPeekCache.keys().next().value;
+    if (oldest !== undefined) workerPeekCache.delete(oldest);
+  }
+  return result;
 }

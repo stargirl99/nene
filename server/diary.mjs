@@ -70,7 +70,7 @@ function isSprintRewardEvent(ev) {
 
 function extractFileArg(args) {
   if (!args || typeof args !== 'object') return '';
-  const raw = args.Path || args.path || args.TargetFile || args.AbsolutePath;
+  const raw = args.Path || args.path || args.TargetFile || args.AbsolutePath || args.File;
   if (typeof raw !== 'string' || !raw.trim()) return '';
   return shortFileName(raw.trim());
 }
@@ -88,12 +88,18 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
           ...createEmptyDiaryDay(evDate),
           ...day,
           files: { ...(day.files || {}) },
+          pendingCmdKinds: Array.isArray(day.pendingCmdKinds)
+            ? day.pendingCmdKinds.slice(-16)
+            : day.pendingCmdKind
+              ? [{ id: '', kind: day.pendingCmdKind }]
+              : [],
           currentStreak: Number.isFinite(day.currentStreak) ? day.currentStreak : 0,
           activeMs: Number.isFinite(day.activeMs)
             ? Math.max(0, day.activeMs)
             : Math.max(0, Number(day.activeMinutes || 0)) * 60_000,
         }
-      : createEmptyDiaryDay(evDate);
+      : { ...createEmptyDiaryDay(evDate), pendingCmdKinds: [] };
+  delete base.pendingCmdKind;
 
   if (ev.kind === 'care' && !isSprintRewardEvent(ev)) {
     return base;
@@ -141,7 +147,10 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
       }
     } else if (CMD_TOOL_RE.test(tool)) {
       base.commands += 1;
-      base.pendingCmdKind = classifyDiaryCommand(ev.args, ev.command);
+      const kind = classifyDiaryCommand(ev.args, ev.command);
+      const callId = typeof ev.callId === 'string' ? ev.callId : '';
+      base.pendingCmdKinds.push({ id: callId, kind });
+      if (base.pendingCmdKinds.length > 16) base.pendingCmdKinds.shift();
     } else if (READ_TOOL_RE.test(tool)) {
       const file = extractFileArg(ev.args);
       if (file) {
@@ -151,8 +160,19 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
   } else if (ev.kind === 'tool_post') {
     const tool = String(ev.tool || '');
     if (CMD_TOOL_RE.test(tool)) {
-      const cmdKind = classifyDiaryCommand(ev.args, ev.command) || base.pendingCmdKind || '';
-      base.pendingCmdKind = '';
+      let queuedKind = '';
+      const callId = typeof ev.callId === 'string' ? ev.callId : '';
+      if (callId) {
+        const idx = base.pendingCmdKinds.findIndex((entry) => entry && entry.id === callId);
+        if (idx >= 0) {
+          queuedKind = base.pendingCmdKinds[idx].kind || '';
+          base.pendingCmdKinds.splice(idx, 1);
+        }
+      }
+      if (!queuedKind && base.pendingCmdKinds.length > 0) {
+        queuedKind = base.pendingCmdKinds.shift()?.kind || '';
+      }
+      const cmdKind = classifyDiaryCommand(ev.args, ev.command) || queuedKind || '';
       if (cmdKind === 'commit' && !ev.error) {
         base.commits += 1;
       } else if (cmdKind === 'test') {
@@ -385,6 +405,11 @@ export function loadDiaryDay(dataDir, date, _localDate = defaultLocalDate, _now 
   const target = date.trim();
   if (!DATE_RE.test(target)) return null;
 
+  const mem = diaryMemCache.get(dataDir);
+  if (mem?.dirty && mem.day?.date === target) {
+    return stripTransientDiaryFields(mem.day);
+  }
+
   const diaryDir = path.join(dataDir, DIARY_DIR);
   const fromToday = readDiaryDayFile(path.join(diaryDir, TODAY_FILE), target);
   if (fromToday) return fromToday;
@@ -395,42 +420,113 @@ export function loadDiaryDay(dataDir, date, _localDate = defaultLocalDate, _now 
 export function loadTodayDiary(dataDir, localDate = defaultLocalDate, now = Date.now()) {
   const today = localDate(now);
   if (!dataDir) return createEmptyDiaryDay(today);
+  const mem = diaryMemCache.get(dataDir);
+  if (mem?.dirty && mem.day) {
+    return stripTransientDiaryFields(mem.day);
+  }
   const todayPath = path.join(dataDir, DIARY_DIR, TODAY_FILE);
   return readDiaryDayFile(todayPath) || createEmptyDiaryDay(today);
 }
 
-export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate) {
+const diaryMemCache = new Map();
+const DIARY_FLUSH_MS = 1500;
+
+function stripTransientDiaryFields(day) {
+  if (!day || typeof day !== 'object') return day;
+  const out = { ...day };
+  delete out.pendingCmdKind;
+  delete out.pendingCmdKinds;
+  return out;
+}
+
+function writeDiaryTodayNow(dataDir, entry) {
+  const todayPath = path.join(dataDir, DIARY_DIR, TODAY_FILE);
+  try {
+    writeFileAtomic(todayPath, JSON.stringify(stripTransientDiaryFields(entry.day)));
+    const st = fs.statSync(todayPath);
+    entry.mtimeMs = st.mtimeMs;
+    entry.size = st.size;
+    entry.dirty = false;
+  } catch {
+    // fail open
+  }
+}
+
+export function flushDiary(dataDir) {
+  if (dataDir) {
+    const entry = diaryMemCache.get(dataDir);
+    if (!entry) return;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (entry.dirty) writeDiaryTodayNow(dataDir, entry);
+    return;
+  }
+  for (const [dir, entry] of diaryMemCache.entries()) {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (entry.dirty) writeDiaryTodayNow(dir, entry);
+  }
+}
+
+export function clearDiaryCache() {
+  for (const entry of diaryMemCache.values()) {
+    if (entry.timer) clearTimeout(entry.timer);
+  }
+  diaryMemCache.clear();
+}
+
+function getCachedToday(dataDir) {
+  const todayPath = path.join(dataDir, DIARY_DIR, TODAY_FILE);
+  let st = null;
+  try {
+    st = fs.statSync(todayPath);
+  } catch {
+    st = null;
+  }
+  const hit = diaryMemCache.get(dataDir);
+  if (hit) {
+    if (hit.dirty) return hit;
+    if (st && st.mtimeMs === hit.mtimeMs && st.size === hit.size) return hit;
+    if (!st && hit.mtimeMs === -1) return hit;
+  }
+  if (!st) return null;
+  const loaded = readDiaryDayFile(todayPath);
+  if (!loaded) return null;
+  const entry = { day: loaded, mtimeMs: st.mtimeMs, size: st.size, dirty: false, timer: null };
+  diaryMemCache.set(dataDir, entry);
+  return entry;
+}
+
+export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate, opts = {}) {
   if (!dataDir || !ev || (ev.kind === 'care' && !isSprintRewardEvent(ev))) return null;
   const ts = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : Date.now();
   const evDate = localDate(ts);
   const diaryDir = path.join(dataDir, DIARY_DIR);
-  const todayPath = path.join(diaryDir, TODAY_FILE);
 
-  let current = null;
-  try {
-    const raw = fs.readFileSync(todayPath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.date === 'string' && DATE_RE.test(parsed.date)) {
-      current = parsed;
-    }
-  } catch {
-    // no prior today.json
-  }
+  const cached = getCachedToday(dataDir);
+  let current = cached ? cached.day : null;
 
   // Only roll forward on a newer local date; ignore stale/out-of-order older events so today.json is never wiped backwards.
   if (current && evDate < current.date) {
     return current;
   }
+  let rolled = false;
   if (current && evDate > current.date) {
+    rolled = true;
     const archivePath = path.join(diaryDir, `${current.date}.md`);
     const archiveJsonPath = path.join(diaryDir, `${current.date}.json`);
+    const cleanPrev = stripTransientDiaryFields(current);
     try {
-      writeFileAtomic(archivePath, renderDiary(current));
+      writeFileAtomic(archivePath, renderDiary(cleanPrev));
     } catch {
       // fail open if disk is busy
     }
     try {
-      writeFileAtomic(archiveJsonPath, JSON.stringify(current, null, 2));
+      writeFileAtomic(archiveJsonPath, JSON.stringify(cleanPrev));
     } catch {
       // fail open if disk is busy
     }
@@ -438,12 +534,50 @@ export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate) {
   }
 
   const next = foldDiary(current || createEmptyDiaryDay(evDate), ev, localDate);
-  try {
-    writeFileAtomic(todayPath, JSON.stringify(next, null, 2));
-  } catch {
-    // fail open
+  const entry = cached || { day: next, mtimeMs: -1, size: -1, dirty: true, timer: null };
+  entry.day = next;
+  entry.dirty = true;
+  diaryMemCache.set(dataDir, entry);
+
+  const defer = Boolean(opts?.deferFlush) && !rolled && ev.kind !== 'stop';
+  if (defer) {
+    if (!entry.timer) {
+      entry.timer = setTimeout(() => {
+        entry.timer = null;
+        if (entry.dirty) writeDiaryTodayNow(dataDir, entry);
+      }, DIARY_FLUSH_MS);
+      entry.timer.unref();
+    }
+  } else {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    writeDiaryTodayNow(dataDir, entry);
   }
   return next;
+}
+
+export function foldDiaryBatch(dataDir, events, localDate = defaultLocalDate) {
+  if (!dataDir || !Array.isArray(events) || events.length === 0) return null;
+  const existing = getCachedToday(dataDir)?.day || null;
+  const existingDate = existing?.date || '';
+  const existingLastTs = existing?.lastTs || 0;
+
+  let last = null;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!ev || (ev.kind === 'care' && !isSprintRewardEvent(ev))) continue;
+    const evTs = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : 0;
+    // Skip events already folded by another process (e.g. Electron overlay) to avoid double-counting.
+    if (existingLastTs > 0 && evTs > 0 && evTs <= existingLastTs && localDate(evTs) === existingDate) {
+      continue;
+    }
+    const isLast = i === events.length - 1;
+    last = recordDiaryEvent(dataDir, ev, localDate, { deferFlush: !isLast });
+  }
+  flushDiary(dataDir);
+  return last;
 }
 
 export function listDiaryDates(dataDir, localDate = defaultLocalDate, now = Date.now()) {

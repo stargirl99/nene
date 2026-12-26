@@ -43,6 +43,14 @@ test('SNACK_ICONS, WARDROBE_ICONS, STICKER_ICONS, and UI_ICONS are inline SVGs w
     assert.equal(svg.includes('#'), false, `WARDROBE_ICONS.${key} must not contain raw # hex colors`);
   }
   for (const expected of [
+    'beret',
+    'glasses-round',
+    'hair-ribbon',
+    'hoodie-midnight',
+    'cardigan-knit',
+    'muka-crown',
+    'muka-beanie',
+    'muka-espresso',
     'desk-cushion',
     'desk-lamp',
     'desk-fern',
@@ -63,7 +71,29 @@ test('SNACK_ICONS, WARDROBE_ICONS, STICKER_ICONS, and UI_ICONS are inline SVGs w
     assert.ok(typeof svg === 'string' && svg.trim().startsWith('<svg'), `STICKER_ICONS.${sticker.id} must be an <svg>`);
     assert.equal(svg.includes('#'), false, `STICKER_ICONS.${sticker.id} must not contain raw # hex colors`);
   }
-  for (const key of ['pin', 'mini', 'poses', 'focus', 'closet', 'sprint', 'ambient', 'note', 'copy', 'toy']) {
+  for (const key of [
+    'pin',
+    'mini',
+    'poses',
+    'focus',
+    'closet',
+    'sprint',
+    'ambient',
+    'note',
+    'copy',
+    'toy',
+    'volume',
+    'volumeMute',
+    'preset',
+    'swarm',
+    'context',
+    'pause',
+    'play',
+    'timeline',
+    'heart',
+    'muka',
+    'reset',
+  ]) {
     const svg = UI_ICONS[key];
     assert.ok(typeof svg === 'string' && svg.trim().startsWith('<svg'), `UI_ICONS.${key} must be an <svg>`);
     assert.equal(svg.includes('#'), false, `UI_ICONS.${key} must not contain raw # hex colors`);

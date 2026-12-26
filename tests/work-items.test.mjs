@@ -138,5 +138,18 @@ test('cardTitle formats edit, write, and command titles', () => {
   const title = cardTitle({ id: '4', ts: 1, conv: 'c', kind: 'command', command: longCmd });
   assert.equal(title.length, 48);
   assert.ok(title.endsWith('…'));
+
+  assert.equal(
+    cardTitle({
+      id: '5',
+      ts: 1,
+      conv: 'c',
+      kind: 'write',
+      file: 'b/x.ts',
+      truncated: true,
+      preview: Array.from({ length: 40 }, () => 'x').join('\n'),
+    }),
+    'b/x.ts  new · 40+ lines'
+  );
 });
 

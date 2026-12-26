@@ -188,4 +188,58 @@ test('Phase 4 prefs validate ambient, seasonal, narration, paperTheme, sprintPre
   }
 });
 
+test('prefs bump rev/updatedBy, migrate legacy winter-coat to outerwear, and validate presets + sprint fields', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-prefs-v2-'));
+  try {
+    fs.writeFileSync(
+      path.join(dir, PREFS_FILE),
+      JSON.stringify({ outfit: { neck: 'winter-coat', head: 'beret' } }),
+      'utf8'
+    );
+    const loaded = loadPrefs(dir);
+    assert.equal(loaded.outfit.outerwear, 'winter-coat');
+    assert.equal(loaded.outfit.neck, null);
+    assert.equal(loaded.outfit.head, 'beret');
+    assert.deepEqual(loaded.outfitPresets, [null, null, null]);
+
+    const s1 = savePrefs(
+      dir,
+      {
+        sprintPausedRemainingMs: 120_000,
+        sprintAutoBreak: false,
+        sprintAutoFocus: true,
+        sprintsCompletedToday: 3,
+        sprintsDate: '2026-12-26',
+        pinnedNoteId: 'note-1',
+        outfitPresets: [
+          { name: 'Cozy 2am', outfit: { neck: 'winter-coat', hoodie: 'hoodie-midnight' }, paperTheme: 'midnight' },
+          null,
+          { name: '   ', outfit: { head: 'cat-ears' }, paperTheme: 'invalid-theme' },
+        ],
+      },
+      { updatedBy: 'pane' }
+    );
+    assert.equal(s1.rev, 1);
+    assert.equal(s1.updatedBy, 'pane');
+    assert.ok(s1.updatedAt > 0);
+    assert.equal(s1.sprintPausedRemainingMs, 120_000);
+    assert.equal(s1.sprintAutoBreak, false);
+    assert.equal(s1.sprintAutoFocus, true);
+    assert.equal(s1.sprintsCompletedToday, 3);
+    assert.equal(s1.pinnedNoteId, 'note-1');
+    assert.equal(s1.outfitPresets[0].outfit.outerwear, 'winter-coat');
+    assert.equal(s1.outfitPresets[0].outfit.neck, null);
+    assert.equal(s1.outfitPresets[0].paperTheme, 'midnight');
+    assert.equal(s1.outfitPresets[1], null);
+    assert.equal(s1.outfitPresets[2].name, 'look');
+    assert.equal('paperTheme' in s1.outfitPresets[2], false);
+
+    const s2 = savePrefs(dir, { focusMode: true }, { updatedBy: 'overlay' });
+    assert.equal(s2.rev, 2);
+    assert.equal(s2.updatedBy, 'overlay');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

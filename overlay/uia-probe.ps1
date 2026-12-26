@@ -1,7 +1,7 @@
 param(
   [string]$OutPath = "docs\spikes\uia-dump.jsonl",
-  [int]$MaxDepth = 12,
-  [int]$MaxNodes = 1500,
+  [int]$MaxDepth = 26,
+  [int]$MaxNodes = 2000,
   [int]$LoopSeconds = 0
 )
 

@@ -1,5 +1,9 @@
 import {
+  assignBabyStations,
   createBabyActor,
+  hitTestBabyList,
+  isBabyFinished,
+  rehatchBaby,
   stepBaby,
   visibleBabies,
   type BabyActor,
@@ -20,6 +24,7 @@ import {
 } from './actor/layout.ts';
 import {
   BREAK_LINES,
+  contextLineFor,
   greetingFor,
   narrateDetail,
   seasonalLineFor,
@@ -44,10 +49,9 @@ import {
   type Surface,
   type Vec,
 } from './actor/types.ts';
-import { bubbleHead, STATE_LABELS } from './bubble-copy.ts';
+import { bubbleHead, contextBubbleHint, STATE_LABELS } from './bubble-copy.ts';
 import {
   createCalibrationUi,
-  layoutToNamed,
   type CalibratedLayout,
 } from './calibrate.ts';
 import { createFoley, shouldPlayFoley, type FoleyHandle, type FoleyKind } from './foley.ts';
@@ -62,21 +66,28 @@ import {
 } from './fx-plan.ts';
 import {
   buildMenuModel,
+  CLOSET_CATEGORY_ORDER,
   MENU_TABS,
   nextFocusIndex,
   paperThemeForItem,
+  visibleMenuItems,
   type ClosetCategory,
   type MenuItem,
   type MenuTab,
+  type OutfitPreset,
+  type RespawnableAgent,
 } from './menu-model.ts';
 import { mountRecapPill, type Recap } from './recap-pill.ts';
 import { SvgRenderer } from './render/svg-renderer.ts';
 import { ThreeRenderer } from './render/three-renderer.ts';
-import type { Renderer, RendererOutfit } from './render/types.ts';
+import { pickBabyAccentColor, type Renderer, type RendererOutfit } from './render/types.ts';
 import {
   formatSprintChipLabel,
+  formatSprintClock,
   normalizeSprintPhase,
   normalizeSprintPreset,
+  pauseSprint,
+  resumeSprint,
   sprintPhaseStatus,
   startBreakSprint,
   startFocusSprint,
@@ -86,7 +97,7 @@ import {
 import { mountSprintChip } from './sprint-chip.ts';
 import { createTimelinePanel, type TimelineStep } from './timeline.ts';
 import { createVoice, type VoiceHandle } from './voice.ts';
-import { toggleEquip } from './wardrobe.mjs';
+import { migrateOutfit, toggleEquip } from './wardrobe.mjs';
 import { activeMinutesFrom, wellbeing } from './wellbeing.mjs';
 import {
   clearWorkCards,
@@ -103,8 +114,14 @@ import {
   type OpenFileRequest,
   type WorkItem,
 } from './work-card-helpers.ts';
+import { resolveEffectiveAppearance } from '../ui-shared/appearance.mjs';
+import { COPY } from '../ui-shared/copy.mjs';
+import { UI_ICONS } from '../ui-shared/icons.ts';
 
 interface OverlayPrefs {
+  rev?: number;
+  updatedAt?: number;
+  updatedBy?: 'overlay' | 'pane' | 'float' | 'system';
   focusMode: boolean;
   dockEnabled: boolean;
   voice?: boolean;
@@ -120,14 +137,29 @@ interface OverlayPrefs {
   autostart?: boolean;
   renderer?: 'svg' | '3d';
   outfit?: RendererOutfit;
+  outfitPresets?: Array<OutfitPreset | null>;
   layout?: CalibratedLayout | null;
   lastMemoryDate?: string;
   sprintEndsAt?: number;
+  sprintPausedRemainingMs?: number;
   sprintPreset?: SprintPreset;
   sprintPhase?: SprintPhase;
+  sprintAutoBreak?: boolean;
+  sprintAutoFocus?: boolean;
+  sprintsCompletedToday?: number;
+  pinnedNoteId?: string | null;
   roam: boolean;
   bubble: boolean;
   onlyInAntigravity: boolean;
+}
+
+interface SprintEventPayload {
+  kind?: string;
+  endsAt?: number;
+  pausedRemainingMs?: number;
+  phase?: SprintPhase;
+  presetMin?: SprintPreset;
+  sprintsCompletedToday?: number;
 }
 
 interface GitReflogEvent {
@@ -148,6 +180,7 @@ interface OverlayApi {
   setIgnoreMouse: (ignore: boolean) => void;
   setDragging?: (dragging: boolean) => void;
   setActorBox?: (box: Box | null) => void;
+  setInteractiveBoxes?: (boxes: Array<{ id: string; x: number; y: number; w: number; h: number }>) => void;
   pet: (target: 'nene' | 'muka') => Promise<PetSnapshot>;
   feed: (snack: string) => Promise<PetSnapshot>;
   buyItem?: (itemId: string) => Promise<PetSnapshot>;
@@ -155,8 +188,18 @@ interface OverlayApi {
   setPreview: (state: string) => Promise<PetSnapshot>;
   getPrefs: () => Promise<OverlayPrefs>;
   setPrefs: (patch: Partial<OverlayPrefs>) => Promise<OverlayPrefs>;
+  sprintAction?: (payload: {
+    action: 'start' | 'pause' | 'resume' | 'break' | 'end';
+    presetMin?: SprintPreset;
+  }) => Promise<unknown>;
+  openPane?: () => Promise<unknown>;
+  openAgentWindow?: (id: string) => Promise<unknown> | void;
+  dismissBaby?: (id: string) => Promise<unknown> | void;
+  dismissAllBabies?: () => Promise<unknown> | void;
+  respawnBaby?: (id?: string) => Promise<unknown> | void;
   openFile?: (target: OpenFileRequest) => Promise<{ ok: boolean; line?: number; error?: string }>;
   sendIconDataUrl: (url: string) => void;
+  sendAvatarIconReady?: (payload: { hash: string; mood: string; dataUrl: string }) => void;
   ackExit: () => void;
   setFollowFocus: (onlyWhenFocused: boolean) => void;
   setCalibrating?: (active: boolean) => void;
@@ -185,6 +228,8 @@ interface OverlayApi {
   onEnter: (cb: () => void) => () => void;
   onSummon: (cb: (pt: { x: number; y: number }) => void) => () => void;
   onRasterizeLogo: (cb: (svgText: string) => void) => () => void;
+  onRasterizeAvatar?: (cb: (payload: { hash: string; mood: string; svgText: string }) => void) => () => void;
+  onSprintEvent?: (cb: (payload: SprintEventPayload) => void) => () => void;
   onDebugAction?: (cb: (action: 'cycle-behavior' | 'toggle-surfaces') => void) => () => void;
   onLayout?: (cb: (layout: NamedRects) => void) => () => void;
   onGitEvent?: (cb: (ev: GitReflogEvent) => void) => () => void;
@@ -260,6 +305,8 @@ const nudgeStretchBtn = document.getElementById('nudge-stretch') as HTMLButtonEl
 const nudgeLaterBtn = document.getElementById('nudge-later') as HTMLButtonElement;
 const bubbleTail = document.getElementById('bubble-tail') as HTMLElement;
 const ctxMenu = document.getElementById('ctx-menu') as HTMLElement;
+const babyCtxMenu = document.getElementById('baby-ctx-menu') as HTMLElement | null;
+const ctxWarnPill = document.getElementById('ctx-warn-pill') as HTMLButtonElement | null;
 const canvas = document.getElementById('fx-canvas') as HTMLCanvasElement;
 const fctx = canvas.getContext('2d')!;
 
@@ -274,10 +321,14 @@ const recapPillEl = document.getElementById('recap-pill') as HTMLElement | null;
 const recapPill = mountRecapPill(recapPillEl ?? document.body);
 const sprintChip = mountSprintChip(document.body, {
   onClick: () => {
-    if (!sprintActive && Date.now() < sprintBreakOfferUntil) {
+    if (!sprintActive && sprintPausedRemainingMs > 0) {
+      void resumeSprintAction();
+    } else if (!sprintActive && Date.now() < sprintBreakOfferUntil) {
       void startBreak();
     } else if (sprintActive && sprintPhase === 'break') {
       void endSprint();
+    } else if (sprintActive && sprintPhase === 'focus') {
+      void pauseSprintAction();
     }
   },
 });
@@ -339,6 +390,7 @@ let voiceEnabled = true;
 let foleyEnabled = true;
 let ambientMode: AmbientMode = 'off';
 let voiceVolume = 0.25;
+let lastNonZeroVolume = 0.25;
 let breakNudgesEnabled = true;
 let seasonalEnabled = true;
 let narrationMode: NarrationMode = 'dev';
@@ -346,15 +398,21 @@ let paperTheme = 'default';
 let streamWindowEnabled = false;
 let streamBg: 'transparent' | 'chroma' | 'dark' = 'transparent';
 let autostartEnabled = true;
+let outfitPresets: Array<OutfitPreset | null> = [null, null, null];
 let activeMenuTab: MenuTab = 'care';
 let activeClosetCat: ClosetCategory = 'nene';
 let menuFocusIdx = 0;
+let menuAnchorX = 0;
+let menuAnchorY = 0;
+let volumeCommitTimer: number | null = null;
+let isDraggingVolume = false;
 let blanketActive = false;
 let lastBreakNudgeAt = 0;
 let breakSnoozeUntil = 0;
 let breakNudgeActive = false;
 let lastWellbeingCheckAt = 0;
 let activeEventTimes: number[] = [];
+let lowContextNudgedKey = '';
 
 const reducedMotion =
   typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -412,6 +470,7 @@ let fxGates: FxGates = {
   lastBubbleAt: -Infinity,
 };
 let sprintEndsAt = 0;
+let sprintPausedRemainingMs = 0;
 let sprintPreset: SprintPreset = 25;
 let sprintPhase: SprintPhase = 'focus';
 let sprintActive = false;
@@ -421,6 +480,10 @@ let sprintBannerUntil = 0;
 let sprintBreakOfferUntil = 0;
 let activeToy: ActiveToy | null = null;
 let lastSeasonalSpawnAt = 0;
+let canvasDirty = false;
+let lastContextSig = '';
+let cachedContextLine = '';
+let lastContextRemarkAt = -Infinity;
 
 const babyActors = new Map<string, BabyActor>();
 
@@ -446,16 +509,24 @@ function getDaypart(wallNow: number): Daypart {
 }
 
 function effectiveOutfit(): RendererOutfit {
+  const appearance = resolveEffectiveAppearance(
+    {
+      outfit: currentOutfit,
+      paperTheme,
+      focusMode,
+      sprintEndsAt,
+      sprintPausedRemainingMs,
+      sprintPhase,
+    },
+    snap,
+    Date.now()
+  );
+  const migrated = migrateOutfit(appearance.outfit) as RendererOutfit;
   return {
-    head: currentOutfit?.head ?? null,
-    neck: currentOutfit?.neck ?? null,
-    muka: currentOutfit?.muka ?? null,
-    hoodie: currentOutfit?.hoodie ?? null,
-    desk: currentOutfit?.desk ?? null,
-    mukaSkin: currentOutfit?.mukaSkin ?? null,
-    coat: Boolean(currentOutfit?.coat || currentOutfit?.neck === 'winter-coat'),
-    blanket: blanketActive,
-    headphones: isFocusSprintActive(),
+    ...migrated,
+    coat: Boolean(migrated.outerwear === 'winter-coat' || currentOutfit?.coat),
+    blanket: Boolean(appearance.blanket || blanketActive),
+    headphones: Boolean(appearance.headphones || isFocusSprintActive() || focusMode),
   };
 }
 
@@ -485,13 +556,15 @@ function ensureAudioContext(): AudioContext | null {
 }
 
 function syncAmbientAudio() {
+  // Keep ambient audio alive during brief alt-tabs when dock is active outside Antigravity.
+  const keepAliveBehindDock = dockEnabled && !exiting;
   const gate = {
     mode: ambientMode,
     focusMode,
     streamMode: isStreamMode,
     sprintActive,
     sprintPhase,
-    muted: !isOverlayVisible || exiting,
+    muted: (!isOverlayVisible && !keepAliveBehindDock) || exiting,
     volume: voiceVolume,
   };
   if (!shouldPlayAmbient(gate)) {
@@ -613,6 +686,12 @@ function executeFx(result: { plan: FxPlan; gates: FxGates }, now = performance.n
 }
 
 function checkSprintStatus(wallNow: number) {
+  if (sprintPausedRemainingMs > 0) {
+    sprintActive = false;
+    wasSprintActive = false;
+    sprintChipText = `paused ${formatSprintClock(sprintPausedRemainingMs)}`;
+    return;
+  }
   if (sprintEndsAt <= 0 && !wasSprintActive) {
     if (sprintBreakOfferUntil > 0 && wallNow >= sprintBreakOfferUntil) {
       sprintBreakOfferUntil = 0;
@@ -647,7 +726,7 @@ function checkSprintStatus(wallNow: number) {
       }
       lastBreakNudgeAt = wallNow;
       breakNudgeActive = false;
-      if (!isStreamMode) {
+      if (!isStreamMode && !window.mukaOverlay?.sprintAction) {
         window.mukaOverlay?.reward?.('sprint').then((updated) => {
           if (updated) applySnapshot(updated);
         });
@@ -668,17 +747,20 @@ function checkSprintStatus(wallNow: number) {
         reactionText = BREAK_LINES.done;
         reactionUntil = performance.now() + 3200;
       }
-      if (!isStreamMode) {
+      if (!isStreamMode && !window.mukaOverlay?.sprintAction) {
         window.mukaOverlay?.setPrefs({ sprintEndsAt: 0, sprintPhase: 'focus' });
       }
     }
     syncAmbientAudio();
+    if (!ctxMenu.hidden) refreshOpenMenu();
   }
 }
 
 async function startSprint(presetOverride?: SprintPreset) {
-  const started = startFocusSprint(Date.now(), presetOverride ?? sprintPreset);
+  const targetPreset = presetOverride ?? sprintPreset;
+  const started = startFocusSprint(Date.now(), targetPreset);
   sprintEndsAt = started.sprintEndsAt;
+  sprintPausedRemainingMs = 0;
   sprintPreset = started.sprintPreset;
   sprintPhase = started.sprintPhase;
   sprintActive = true;
@@ -699,12 +781,53 @@ async function startSprint(presetOverride?: SprintPreset) {
     reactionUntil = now + 2600;
     sprintBannerUntil = now + 2600;
   }
-  await window.mukaOverlay?.setPrefs({ sprintEndsAt, sprintPreset, sprintPhase });
+  if (window.mukaOverlay?.sprintAction) {
+    await window.mukaOverlay.sprintAction({ action: 'start', presetMin: sprintPreset });
+  } else {
+    await window.mukaOverlay?.setPrefs({ sprintEndsAt, sprintPausedRemainingMs: 0, sprintPreset, sprintPhase });
+  }
+}
+
+async function pauseSprintAction() {
+  if (!sprintActive || sprintEndsAt <= 0) return;
+  const paused = pauseSprint(sprintEndsAt, Date.now());
+  sprintEndsAt = 0;
+  sprintPausedRemainingMs = paused.sprintPausedRemainingMs;
+  sprintActive = false;
+  wasSprintActive = false;
+  sprintChipText = `paused ${formatSprintClock(sprintPausedRemainingMs)}`;
+  renderer.setOutfit?.(effectiveOutfit());
+  syncBrainForce();
+  syncAmbientAudio();
+  if (window.mukaOverlay?.sprintAction) {
+    await window.mukaOverlay.sprintAction({ action: 'pause' });
+  } else {
+    await window.mukaOverlay?.setPrefs({ sprintEndsAt: 0, sprintPausedRemainingMs });
+  }
+}
+
+async function resumeSprintAction() {
+  if (sprintPausedRemainingMs <= 0) return;
+  const resumed = resumeSprint(sprintPausedRemainingMs, Date.now());
+  sprintEndsAt = resumed.sprintEndsAt;
+  sprintPausedRemainingMs = 0;
+  sprintActive = sprintEndsAt > Date.now();
+  wasSprintActive = sprintActive;
+  sprintChipText = sprintActive ? formatSprintChipLabel(sprintEndsAt - Date.now(), sprintPhase) : null;
+  renderer.setOutfit?.(effectiveOutfit());
+  syncBrainForce();
+  syncAmbientAudio();
+  if (window.mukaOverlay?.sprintAction) {
+    await window.mukaOverlay.sprintAction({ action: 'resume' });
+  } else {
+    await window.mukaOverlay?.setPrefs({ sprintEndsAt, sprintPausedRemainingMs: 0 });
+  }
 }
 
 async function startBreak() {
   const started = startBreakSprint(Date.now());
   sprintEndsAt = started.sprintEndsAt;
+  sprintPausedRemainingMs = 0;
   sprintPhase = started.sprintPhase;
   sprintActive = true;
   wasSprintActive = true;
@@ -721,11 +844,16 @@ async function startBreak() {
     reactionText = BREAK_LINES.start;
     reactionUntil = now + 2600;
   }
-  await window.mukaOverlay?.setPrefs({ sprintEndsAt, sprintPhase });
+  if (window.mukaOverlay?.sprintAction) {
+    await window.mukaOverlay.sprintAction({ action: 'break' });
+  } else {
+    await window.mukaOverlay?.setPrefs({ sprintEndsAt, sprintPausedRemainingMs: 0, sprintPhase });
+  }
 }
 
 async function endSprint() {
   sprintEndsAt = 0;
+  sprintPausedRemainingMs = 0;
   sprintPhase = 'focus';
   sprintActive = false;
   wasSprintActive = false;
@@ -736,7 +864,11 @@ async function endSprint() {
   renderer.setOutfit?.(effectiveOutfit());
   syncBrainForce();
   syncAmbientAudio();
-  await window.mukaOverlay?.setPrefs({ sprintEndsAt: 0, sprintPhase: 'focus' });
+  if (window.mukaOverlay?.sprintAction) {
+    await window.mukaOverlay.sprintAction({ action: 'end' });
+  } else {
+    await window.mukaOverlay?.setPrefs({ sprintEndsAt: 0, sprintPausedRemainingMs: 0, sprintPhase: 'focus' });
+  }
 }
 
 function tossToy() {
@@ -836,38 +968,85 @@ function stateToReplayPose(state: string): { pose: PoseId; expr: ExprId } {
 function syncBabiesFromSnapshot(next: PetSnapshot) {
   const incoming = next.babies || {};
   const liveIds = new Set<string>();
+  const origin = lastFrameData ? lastFrameData.pos : { x: boundsW / 2, y: floorY() };
+  let changed = false;
 
   for (const [childId, rec] of Object.entries(incoming)) {
-    if (!rec || rec.phase === 'home') continue;
+    if (!rec || rec.phase === 'home' || rec.phase === 'done') continue;
     liveIds.add(childId);
     const existing = babyActors.get(childId);
     if (!existing) {
+      changed = true;
       const created = createBabyActor(
         childId,
-        rec.label || 'agent',
-        lastFrameData ? lastFrameData.pos : { x: boundsW / 2, y: floorY() },
-        rec.state || 'thinking'
+        rec.label || rec.role || 'agent',
+        origin,
+        rec.state || 'thinking',
+        {
+          kind: rec.kind ?? 'subagent',
+          role: rec.role,
+          workerStatus: rec.workerStatus,
+          detail: rec.detail,
+          resultStatus: rec.resultStatus,
+          recalled: Boolean(rec.recalled),
+        }
       );
       if (rec.phase === 'returning') {
-        // Leave carryingScroll=false so stepBaby places it at the side edge and walks in with the scroll.
         created.phase = 'returning';
+      } else if (rec.phase === 'working' && created.kind === 'swarm' && !rec.recalled) {
+        created.phase = 'working';
       }
       babyActors.set(childId, created);
+    } else if (rec.recalled && (existing.phase === 'returning' || existing.phase === 'handoff' || isBabyFinished(existing))) {
+      changed = true;
+      babyActors.set(
+        childId,
+        rehatchBaby(existing, origin, {
+          state: rec.state || existing.state,
+          workerStatus: rec.workerStatus ?? existing.workerStatus,
+          detail: rec.detail ?? existing.detail,
+          recalled: true,
+        })
+      );
     } else {
       existing.label = rec.label || existing.label;
       existing.state = rec.state || existing.state;
-      if (rec.phase === 'returning' && existing.phase !== 'returning' && existing.phase !== 'home') {
+      if (rec.kind) existing.kind = rec.kind;
+      if (rec.workerStatus) existing.workerStatus = rec.workerStatus;
+      if (rec.detail !== undefined) existing.detail = rec.detail;
+      if (rec.resultStatus) existing.resultStatus = rec.resultStatus;
+      if (rec.recalled !== undefined) existing.recalled = Boolean(rec.recalled);
+      if (
+        rec.phase === 'returning' &&
+        existing.phase !== 'returning' &&
+        existing.phase !== 'handoff' &&
+        !isBabyFinished(existing)
+      ) {
         existing.phase = 'returning';
-        // Reset carryingScroll so stepBaby re-enters cleanly from existing.exitSide (-1 left, 1 right).
         existing.carryingScroll = false;
       }
     }
   }
 
-  for (const id of Array.from(babyActors.keys())) {
+  for (const [id, oldBaby] of Array.from(babyActors.entries())) {
     if (!liveIds.has(id)) {
+      if (!isBabyFinished(oldBaby)) {
+        burst('spark', oldBaby.pos.x, oldBaby.pos.y - 12, 6);
+      }
       babyActors.delete(id);
+      changed = true;
     }
+  }
+
+  if (changed && babyActors.size > 0) {
+    const eff = getEffectiveLayout(Date.now());
+    const avoid = eff?.chatInput ? [eff.chatInput] : undefined;
+    assignBabyStations(
+      Array.from(babyActors.values()),
+      origin,
+      { w: boundsW, h: boundsH },
+      avoid
+    );
   }
 }
 
@@ -960,6 +1139,8 @@ let dragStart: Vec = { x: 0, y: 0 };
 let dragOffset: Vec = { x: 0, y: 0 };
 let dragSamples: DragSample[] = [];
 let mukaMouseDown = false;
+let babyMouseDownId: string | null = null;
+let babyMouseDownPos: Vec = { x: 0, y: 0 };
 let dragStartedAt = 0;
 let zeroButtonMoves = 0;
 let lastSentActorBox: Box | null = null;
@@ -1008,10 +1189,11 @@ function resizeCanvas() {
 
 function syncBrainForce() {
   const activeBehavior = lastFrameData ? lastFrameData.behavior : '';
-  const shouldAllowFlee = hoverMs > FLEE_HOVER_MS || activeBehavior === 'flee-cursor';
+  const shouldAllowFlee = !focusMode && (hoverMs > FLEE_HOVER_MS || activeBehavior === 'flee-cursor');
   const holdBreak = sprintActive && sprintPhase === 'break' && !snap.lockedIn;
+  const holdFocus = focusMode && !snap.lockedIn && !snap.awaitingApproval;
   const holdIdle = !roamEnabled && !snap.lockedIn && snap.state === 'idle' && !shouldAllowFlee && !isFocusSprintActive();
-  const nextForce = debugForcedId ?? (holdBreak || holdIdle ? 'sip' : null);
+  const nextForce = debugForcedId ?? (holdFocus || holdBreak || holdIdle ? 'sip' : null);
   if (nextForce !== appliedForceId) {
     appliedForceId = nextForce;
     brain.forceBehavior(nextForce);
@@ -1044,11 +1226,40 @@ function resolveActorHit(pt: Vec): 'nene' | 'muka' | null {
   return isPointOnNene(pt, lastFrameData, HOVER_PAD) ? 'nene' : null;
 }
 
+function resolveBabyHit(pt: Vec): BabyActor | null {
+  if (babyActors.size === 0) return null;
+  const hitId = renderer.hitTestBaby?.(pt.x, pt.y) ?? hitTestBabyList(Array.from(babyActors.values()), pt.x, pt.y);
+  if (!hitId) return null;
+  const found = babyActors.get(hitId) ?? null;
+  return found && !isBabyFinished(found) ? found : null;
+}
+
+function findBabyFromPill(pill: HTMLElement | null): BabyActor | null {
+  if (!pill || pill.classList.contains('baby-overflow')) return null;
+  const byId = pill.dataset.babyId ? babyActors.get(pill.dataset.babyId) : undefined;
+  if (byId && !isBabyFinished(byId)) return byId;
+  const labelText = (pill.textContent || '').trim().toLowerCase();
+  for (const b of babyActors.values()) {
+    if (isBabyFinished(b)) continue;
+    const badgeCombo = `${b.roleBadge} · ${b.label}`.toLowerCase();
+    if (
+      b.label.toLowerCase() === labelText ||
+      b.roleBadge.toLowerCase() === labelText ||
+      badgeCombo === labelText
+    ) {
+      return b;
+    }
+  }
+  return null;
+}
+
 let sawDownSinceUp = false;
 let orphanUp = false;
 
 let cachedBubbleW = 248;
 let cachedBubbleH = 72;
+let cachedBubbleLeft = 0;
+let cachedBubbleTop = 0;
 let cachedStackW = 300;
 let cachedStackH = 120;
 let cachedWorkStackLeft = 0;
@@ -1056,6 +1267,34 @@ let cachedWorkStackTop = 0;
 let cachedFirstCardW = 0;
 let cachedFirstCardH = 0;
 let cachedFirstCardId: string | null = null;
+let cachedCtxWarnBox: { x: number; y: number; w: number; h: number } | null = null;
+let cachedCtxWarnW = 68;
+let cachedCtxWarnH = 20;
+let lastInteractiveBoxesSig = '';
+
+// Dirty-check caches for zero-thrash bubble & work-stack updates in 60fps tick
+let lastBubbleHidden = true;
+let lastBubbleActionsHidden = true;
+let lastBubbleApproval = '';
+let lastBubbleState = '';
+let lastBubbleTag = '';
+let lastBubbleBody = '';
+let lastBubbleSubHidden = true;
+let lastBubbleSubText = '';
+let lastBubbleSubOpenable = '';
+let lastBubbleSubTitle = '';
+let lastBubbleBelow = false;
+let lastBubblePosX = Number.NaN;
+let lastBubblePosY = Number.NaN;
+let lastBubbleTailX = Number.NaN;
+let lastWorkStackVis = '';
+let lastWorkStackX = Number.NaN;
+let lastWorkStackY = Number.NaN;
+let lastCtxWarnHidden = true;
+let lastCtxWarnText = '';
+let lastCtxWarnLevel = '';
+let lastCtxWarnX = Number.NaN;
+let lastCtxWarnY = Number.NaN;
 
 function refreshFirstCardMetrics() {
   const firstCard = workStack.firstElementChild as HTMLElement | null;
@@ -1091,32 +1330,114 @@ if (typeof ResizeObserver === 'function') {
           cachedFirstCardW = firstCard.offsetWidth;
           cachedFirstCardH = firstCard.offsetHeight;
         }
+      } else if (ctxWarnPill && entry.target === ctxWarnPill) {
+        if (w > 0) cachedCtxWarnW = w;
+        if (h > 0) cachedCtxWarnH = h;
       }
     }
   });
   layoutObserver.observe(bubble);
   layoutObserver.observe(workStack);
+  if (ctxWarnPill) layoutObserver.observe(ctxWarnPill);
+}
+
+function pointInSimpleBox(pt: Vec, b: { x: number; y: number; w: number; h: number } | null): boolean {
+  if (!b || b.w <= 0 || b.h <= 0) return false;
+  return pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h;
+}
+
+function collectInteractiveBoxes(): Array<{ id: string; x: number; y: number; w: number; h: number }> {
+  const boxes: Array<{ id: string; x: number; y: number; w: number; h: number }> = [];
+  if (!bubble.hidden && cachedBubbleW > 0 && cachedBubbleH > 0) {
+    boxes.push({
+      id: 'bubble',
+      x: Math.round(cachedBubbleLeft),
+      y: Math.round(cachedBubbleTop),
+      w: Math.round(cachedBubbleW),
+      h: Math.round(cachedBubbleH),
+    });
+  }
+  if (lastWorkStackVis === 'visible' && hasVisibleWorkCards() && cachedStackW > 0 && cachedStackH > 0) {
+    boxes.push({
+      id: 'work-stack',
+      x: Math.round(cachedWorkStackLeft),
+      y: Math.round(cachedWorkStackTop),
+      w: Math.round(cachedStackW),
+      h: Math.round(cachedStackH),
+    });
+  }
+  const recapBox = recapPill.getBox();
+  if (recapBox) {
+    boxes.push({ id: 'recap', ...recapBox });
+  }
+  const sprintBox = sprintChip.getBox();
+  if (sprintBox) {
+    boxes.push({ id: 'sprint', ...sprintBox });
+  }
+  if (cachedCtxWarnBox) {
+    boxes.push({ id: 'ctx-warn', ...cachedCtxWarnBox });
+  }
+  if (babyCtxMenu && !babyCtxMenu.hidden) {
+    const bw = babyCtxMenu.offsetWidth || 204;
+    const bh = babyCtxMenu.offsetHeight || 110;
+    const bx = Number.parseFloat(babyCtxMenu.style.left) || 0;
+    const by = Number.parseFloat(babyCtxMenu.style.top) || 0;
+    boxes.push({ id: 'baby-menu', x: Math.round(bx), y: Math.round(by), w: Math.round(bw), h: Math.round(bh) });
+  }
+  if (babyActors.size > 0) {
+    for (const b of babyActors.values()) {
+      if (isBabyFinished(b) || b.phase === 'away') continue;
+      boxes.push({
+        id: `baby:${b.id}`,
+        x: Math.round(b.pos.x - 48),
+        y: Math.round(b.pos.y - 48),
+        w: 96,
+        h: 56,
+      });
+    }
+  }
+  return boxes;
+}
+
+function syncInteractiveBoxesToMain() {
+  if (isStreamMode || !window.mukaOverlay?.setInteractiveBoxes) return;
+  const boxes = collectInteractiveBoxes();
+  const sig = boxes.map((b) => `${b.id}:${b.x},${b.y},${b.w},${b.h}`).join('|');
+  if (sig === lastInteractiveBoxesSig) return;
+  lastInteractiveBoxesSig = sig;
+  window.mukaOverlay.setInteractiveBoxes(boxes);
+}
+
+function isPointOverInteractiveOverlay(pt: Vec): boolean {
+  const boxes = collectInteractiveBoxes();
+  for (const b of boxes) {
+    if (pointInSimpleBox(pt, b)) return true;
+  }
+  return false;
 }
 
 function syncHoverInteraction(pt: Vec | null) {
-  if (calibration.isActive() || !ctxMenu.hidden || timeline.isOpen()) {
-    document.body.style.cursor = '';
+  if (calibration.isActive() || !ctxMenu.hidden || (babyCtxMenu && !babyCtxMenu.hidden) || timeline.isOpen()) {
+    if (document.body.style.cursor !== '') document.body.style.cursor = '';
     setClickThrough(false);
     return;
   }
-  if (pendingDrag || isDragging || mukaMouseDown) {
+  if (pendingDrag || isDragging || mukaMouseDown || babyMouseDownId) {
     setClickThrough(false);
     return;
   }
   if (!pt) {
-    document.body.style.cursor = '';
+    if (document.body.style.cursor !== '') document.body.style.cursor = '';
     setClickThrough(true);
     return;
   }
-  const hit = resolveActorHit(pt);
-  const target = document.elementFromPoint(pt.x, pt.y);
-  const overInteractive = Boolean(hit || target?.closest('.interactive'));
-  document.body.style.cursor = hit === 'nene' ? 'grab' : hit === 'muka' ? 'pointer' : '';
+  const babyHit = resolveBabyHit(pt);
+  const hit = babyHit ? null : resolveActorHit(pt);
+  const overInteractive = Boolean(babyHit || hit || isPointOverInteractiveOverlay(pt));
+  const nextCursor = babyHit ? 'pointer' : hit === 'nene' ? 'grab' : hit === 'muka' ? 'pointer' : '';
+  if (document.body.style.cursor !== nextCursor) {
+    document.body.style.cursor = nextCursor;
+  }
   setClickThrough(!overInteractive);
 }
 
@@ -1156,9 +1477,13 @@ function cancelActivePointer() {
   setClickThrough(true);
 }
 
+const MAX_PARTICLES = 120;
+
 function burst(kind: Particle['kind'], x: number, y: number, count: number) {
+  if (!isOverlayVisible || exiting) return;
   const palette = ['#D9A45B', '#C97A5C', '#7EA88C', '#E9DEC9'];
   for (let i = 0; i < count; i++) {
+    if (particles.length >= MAX_PARTICLES) particles.shift();
     const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
     const spd = kind === 'confetti' ? 45 + Math.random() * 60 : 22 + Math.random() * 32;
     particles.push({
@@ -1183,22 +1508,106 @@ function updateRecapPill(frame: ActorFrame, bubbleTop?: number, bubbleHeight = 7
     recapPill.hide();
     return;
   }
-  const anchor = !bubble.hidden && typeof bubbleTop === 'number'
-    ? { x: frame.bubbleAnchor.x, y: belowActor ? bubbleTop + bubbleHeight : bubbleTop }
-    : frame.bubbleAnchor;
-  recapPill.position(anchor, { w: boundsW, h: boundsH }, !belowActor);
+  const hasStack = lastWorkStackVis === 'visible' && hasVisibleWorkCards();
+  let anchorY = frame.bubbleAnchor.y;
+  if (hasStack) {
+    anchorY = belowActor ? cachedWorkStackTop + (cachedStackH || 120) : cachedWorkStackTop;
+  } else if (!bubble.hidden && typeof bubbleTop === 'number') {
+    anchorY = belowActor ? bubbleTop + bubbleHeight : bubbleTop;
+  }
+  recapPill.position({ x: frame.bubbleAnchor.x, y: anchorY }, { w: boundsW, h: boundsH }, !belowActor);
+}
+
+function updateCtxWarnPill(frame: ActorFrame, sprintChipVisible: boolean) {
+  if (!ctxWarnPill) return;
+  const pct = snap.usage?.contextLeftPct;
+  const show =
+    !focusMode &&
+    !exiting &&
+    !isStreamMode &&
+    typeof pct === 'number' &&
+    Number.isFinite(pct) &&
+    pct < 20;
+  if (!show) {
+    if (!lastCtxWarnHidden) {
+      lastCtxWarnHidden = true;
+      ctxWarnPill.hidden = true;
+      cachedCtxWarnBox = null;
+    }
+    return;
+  }
+  const roundedPct = Math.max(0, Math.round(pct));
+  const text = `ctx ${roundedPct}%`;
+  const level = roundedPct < 10 ? 'low' : 'warn';
+  if (lastCtxWarnHidden) {
+    lastCtxWarnHidden = false;
+    ctxWarnPill.hidden = false;
+  }
+  if (text !== lastCtxWarnText) {
+    lastCtxWarnText = text;
+    ctxWarnPill.textContent = text;
+  }
+  if (level !== lastCtxWarnLevel) {
+    lastCtxWarnLevel = level;
+    ctxWarnPill.dataset.level = level;
+  }
+  const w = cachedCtxWarnW || 68;
+  const h = cachedCtxWarnH || 20;
+  const offsetX = sprintChipVisible ? 44 : 0;
+  const left = Math.round(Math.max(8, Math.min(boundsW - w - 8, frame.pos.x + offsetX - w / 2)));
+  const top = Math.round(Math.max(8, Math.min(boundsH - h - 6, frame.pos.y + 4)));
+  if (left !== lastCtxWarnX || top !== lastCtxWarnY) {
+    lastCtxWarnX = left;
+    lastCtxWarnY = top;
+    ctxWarnPill.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+  }
+  cachedCtxWarnBox = { x: left, y: top, w, h };
+}
+
+function setBubbleHidden(hidden: boolean) {
+  if (hidden !== lastBubbleHidden) {
+    lastBubbleHidden = hidden;
+    bubble.hidden = hidden;
+  }
+}
+
+function setBubbleActionsHidden(hidden: boolean) {
+  if (hidden !== lastBubbleActionsHidden) {
+    lastBubbleActionsHidden = hidden;
+    bubbleActions.hidden = hidden;
+  }
+}
+
+function setBubbleSub(hidden: boolean, text = '', openable = false, title = '') {
+  if (hidden !== lastBubbleSubHidden) {
+    lastBubbleSubHidden = hidden;
+    bubbleSub.hidden = hidden;
+  }
+  const opStr = openable ? 'true' : 'false';
+  if (opStr !== lastBubbleSubOpenable) {
+    lastBubbleSubOpenable = opStr;
+    bubbleSub.dataset.openable = opStr;
+  }
+  if (title !== lastBubbleSubTitle) {
+    lastBubbleSubTitle = title;
+    bubbleSub.title = title;
+  }
+  if (!hidden && text !== lastBubbleSubText) {
+    lastBubbleSubText = text;
+    bubbleSub.textContent = text;
+  }
 }
 
 function updateBubble(now: number, frame: ActorFrame) {
-  if (focusMode || exiting) {
-    bubble.hidden = true;
-    bubbleActions.hidden = true;
+  const awaitingApproval = Boolean(snap.awaitingApproval);
+  if (exiting || (focusMode && !awaitingApproval)) {
+    setBubbleHidden(true);
+    setBubbleActionsHidden(true);
     positionWorkStack(frame);
     updateRecapPill(frame);
     return;
   }
 
-  const awaitingApproval = Boolean(snap.awaitingApproval);
   const focusSprint = isFocusSprintActive();
   const showSprintStart =
     focusSprint && now < sprintBannerUntil && reactionText === sprintStartLine(sprintPreset) && showBubble && !isStreamMode;
@@ -1211,98 +1620,110 @@ function updateBubble(now: number, frame: ActorFrame) {
       (showBubble && (snap.lockedIn || snap.state === 'celebrating' || snap.state === 'error'));
 
   if (!hasReaction && !showForTask && !showNudge) {
-    bubble.hidden = true;
-    bubbleActions.hidden = true;
+    setBubbleHidden(true);
+    setBubbleActionsHidden(true);
     positionWorkStack(frame);
     updateRecapPill(frame, undefined, 72, frame.bubbleAnchor.y > frame.pos.y);
     return;
   }
 
-  bubble.hidden = false;
-  bubbleActions.hidden = !showNudge;
-  bubble.dataset.approval = awaitingApproval ? 'true' : 'false';
+  setBubbleHidden(false);
+  setBubbleActionsHidden(!showNudge);
+  const approvalStr = awaitingApproval ? 'true' : 'false';
+  if (approvalStr !== lastBubbleApproval) {
+    lastBubbleApproval = approvalStr;
+    bubble.dataset.approval = approvalStr;
+  }
 
   const stepCount = Array.isArray(snap.turnDots) ? snap.turnDots.length : 0;
+  let nextState = 'idle';
+  let nextTag = '';
+  let nextBody = '';
 
   if (awaitingApproval) {
-    bubble.dataset.state = 'running';
-    bubbleTag.textContent = bubbleHead(snap, stepCount);
-    bubbleBody.textContent = 'antigravity needs your ok';
-    bubbleSub.dataset.openable = 'false';
-    bubbleSub.title = '';
+    nextState = 'running';
+    nextTag = bubbleHead(snap, stepCount);
+    nextBody = 'antigravity needs your ok';
     const pendingCmd = isStreamMode
       ? ''
       : snap.commands?.[0]?.command || snap.work?.find((w) => w.kind === 'command')?.command || snap.detail || '';
-    if (pendingCmd) {
-      bubbleSub.hidden = false;
-      bubbleSub.textContent = pendingCmd;
-    } else {
-      bubbleSub.hidden = true;
-    }
+    setBubbleSub(!pendingCmd, pendingCmd, false, '');
   } else if (showNudge) {
-    bubble.dataset.state = 'idle';
-    bubbleTag.textContent = 'break nudge';
-    bubbleBody.textContent = '90 minutes straight at the desk... stretch your shoulders for a minute?';
-    bubbleSub.dataset.openable = 'false';
-    bubbleSub.title = '';
-    bubbleSub.hidden = true;
+    nextState = 'idle';
+    nextTag = 'break nudge';
+    nextBody = '90 minutes straight at the desk... stretch your shoulders for a minute?';
+    setBubbleSub(true);
   } else if (hasReaction) {
-    bubble.dataset.state = 'celebrating';
-    bubbleTag.textContent = 'nene & muka';
-    bubbleBody.textContent = reactionText;
-    bubbleSub.dataset.openable = 'false';
-    bubbleSub.title = '';
-    bubbleSub.hidden = true;
+    nextState = 'celebrating';
+    nextTag = 'nene & muka';
+    nextBody = reactionText;
+    setBubbleSub(true);
   } else {
-    bubble.dataset.state = snap.state;
-    bubbleTag.textContent = bubbleHead(snap, stepCount);
+    nextState = snap.state;
+    nextTag = bubbleHead(snap, stepCount);
     if (isStreamMode) {
-      // Stream-safe mode never prints raw prompts, command lines, or error output in bubbles.
-      bubbleBody.textContent = STATE_LABELS[snap.state] || snap.state;
-      bubbleSub.dataset.openable = 'false';
-      bubbleSub.title = '';
-      bubbleSub.hidden = true;
+      nextBody = STATE_LABELS[snap.state] || snap.state;
+      const safeCtx = contextBubbleHint(snap.context, true);
+      setBubbleSub(!safeCtx, safeCtx, false, '');
     } else {
       const primaryReason = snap.reasoning?.trim() || snap.detail;
       const shownReason =
         narrationMode === 'cozy'
-          ? narrateDetail('cozy', snap.state, primaryReason, snap.tool)
+          ? (!snap.reasoning?.trim() && cachedContextLine) || narrateDetail('cozy', snap.state, primaryReason, snap.tool)
           : primaryReason;
-      bubbleBody.textContent = shownReason;
+      nextBody = shownReason;
       maybeSpeak(shownReason, 'nene', true);
       if (snap.activeFile?.fullPath) {
         const lbl = formatFileLabel(snap.activeFile.file, snap.activeFile.line);
-        bubbleSub.hidden = false;
-        bubbleSub.dataset.openable = 'true';
-        bubbleSub.textContent = `${lbl} ↗`;
-        bubbleSub.title = `open ${snap.activeFile.fullPath}:${snap.activeFile.line || 1}`;
+        setBubbleSub(false, `${lbl} ↗`, true, `open ${snap.activeFile.fullPath}:${snap.activeFile.line || 1}`);
       } else if (snap.reasoning && snap.detail && snap.detail !== primaryReason) {
-        bubbleSub.hidden = false;
-        bubbleSub.dataset.openable = 'false';
-        bubbleSub.title = '';
-        bubbleSub.textContent = snap.detail;
+        setBubbleSub(false, snap.detail, false, '');
       } else {
-        bubbleSub.dataset.openable = 'false';
-        bubbleSub.title = '';
-        bubbleSub.hidden = true;
+        const ctxHint = contextBubbleHint(snap.context, false);
+        setBubbleSub(!ctxHint, ctxHint, false, '');
       }
     }
+  }
+
+  if (nextState !== lastBubbleState) {
+    lastBubbleState = nextState;
+    bubble.dataset.state = nextState;
+  }
+  if (nextTag !== lastBubbleTag) {
+    lastBubbleTag = nextTag;
+    bubbleTag.textContent = nextTag;
+  }
+  if (nextBody !== lastBubbleBody) {
+    lastBubbleBody = nextBody;
+    bubbleBody.textContent = nextBody;
   }
 
   const bw = cachedBubbleW || 248;
   const bh = cachedBubbleH || 72;
   const ax = frame.bubbleAnchor.x;
   const ay = frame.bubbleAnchor.y;
-  const clampedLeft = Math.max(10, Math.min(boundsW - bw - 10, ax - bw / 2));
+  const clampedLeft = Math.round(Math.max(10, Math.min(boundsW - bw - 10, ax - bw / 2)));
   const belowActor = ay > frame.pos.y;
-  bubble.classList.toggle('below', belowActor);
+  if (belowActor !== lastBubbleBelow) {
+    lastBubbleBelow = belowActor;
+    bubble.classList.toggle('below', belowActor);
+  }
   const rawTop = belowActor ? ay : ay - bh - 8;
-  const top = Math.max(10, Math.min(boundsH - bh - 10, rawTop));
+  const top = Math.round(Math.max(10, Math.min(boundsH - bh - 10, rawTop)));
+  cachedBubbleLeft = clampedLeft;
+  cachedBubbleTop = top;
 
-  bubble.style.transform = `translate3d(${Math.round(clampedLeft)}px, ${Math.round(top)}px, 0)`;
+  if (clampedLeft !== lastBubblePosX || top !== lastBubblePosY) {
+    lastBubblePosX = clampedLeft;
+    lastBubblePosY = top;
+    bubble.style.transform = `translate3d(${clampedLeft}px, ${top}px, 0)`;
+  }
 
-  const tailOffset = Math.max(18, Math.min(bw - 18, ax - clampedLeft));
-  bubbleTail.style.left = `${Math.round(tailOffset)}px`;
+  const tailOffset = Math.round(Math.max(18, Math.min(bw - 18, ax - clampedLeft)));
+  if (tailOffset !== lastBubbleTailX) {
+    lastBubbleTailX = tailOffset;
+    bubbleTail.style.left = `${tailOffset}px`;
+  }
 
   positionWorkStack(frame, top, bh, belowActor);
   updateRecapPill(frame, top, bh, belowActor);
@@ -1310,24 +1731,47 @@ function updateBubble(now: number, frame: ActorFrame) {
 
 function positionWorkStack(frame: ActorFrame, bubbleTop?: number, bubbleHeight = 72, belowActor = false) {
   if (focusMode || exiting || !hasVisibleWorkCards()) {
-    workStack.style.visibility = 'hidden';
+    if (lastWorkStackVis !== 'hidden') {
+      lastWorkStackVis = 'hidden';
+      workStack.style.visibility = 'hidden';
+    }
     return;
   }
-  workStack.style.visibility = 'visible';
+  if (lastWorkStackVis !== 'visible') {
+    lastWorkStackVis = 'visible';
+    workStack.style.visibility = 'visible';
+  }
   const sw = cachedStackW || Math.min(300, Math.max(160, boundsW - 20));
   const sh = cachedStackH || 120;
-  const left = Math.max(10, Math.min(boundsW - sw - 10, frame.bubbleAnchor.x - sw / 2));
+  let left = Math.round(Math.max(10, Math.min(boundsW - sw - 10, frame.bubbleAnchor.x - sw / 2)));
   let rawTop: number;
   if (belowActor) {
     rawTop = typeof bubbleTop === 'number' && !bubble.hidden ? bubbleTop + bubbleHeight + 8 : frame.bubbleAnchor.y + 8;
   } else {
     const anchorY = typeof bubbleTop === 'number' && !bubble.hidden ? bubbleTop - 8 : frame.bubbleAnchor.y - 12;
     rawTop = anchorY - sh;
+    // If Nene is high in the viewport and the card would collide with the bubble, dock it beside the bubble instead.
+    if (rawTop < 10 && typeof bubbleTop === 'number' && !bubble.hidden) {
+      const bw = cachedBubbleW || 248;
+      const rightSpace = boundsW - (cachedBubbleLeft + bw) - 10;
+      const leftSpace = cachedBubbleLeft - 10;
+      if (rightSpace >= sw + 10) {
+        left = Math.round(cachedBubbleLeft + bw + 10);
+        rawTop = bubbleTop;
+      } else if (leftSpace >= sw + 10) {
+        left = Math.round(cachedBubbleLeft - sw - 10);
+        rawTop = bubbleTop;
+      }
+    }
   }
-  const top = Math.max(10, Math.min(boundsH - sh - 10, rawTop));
-  cachedWorkStackLeft = Math.round(left);
-  cachedWorkStackTop = Math.round(top);
-  workStack.style.transform = `translate3d(${cachedWorkStackLeft}px, ${cachedWorkStackTop}px, 0)`;
+  const top = Math.round(Math.max(10, Math.min(boundsH - sh - 10, rawTop)));
+  cachedWorkStackLeft = left;
+  cachedWorkStackTop = top;
+  if (left !== lastWorkStackX || top !== lastWorkStackY) {
+    lastWorkStackX = left;
+    lastWorkStackY = top;
+    workStack.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+  }
 }
 
 function spawnSeasonalParticle(now: number) {
@@ -1401,6 +1845,7 @@ function spawnSeasonalParticle(now: number) {
 }
 
 function spawnAmbientParticles(now: number, frame: ActorFrame) {
+  if (focusMode || exiting || isFocusSprintActive()) return;
   spawnSeasonalParticle(now);
   const interval =
     snap.state === 'coding'
@@ -1558,6 +2003,15 @@ function drawDebugSurfaces() {
 }
 
 function renderParticles(dt: number) {
+  const hasDrawables = particles.length > 0 || Boolean(activeToy) || showDebugSurfaces;
+  if (!hasDrawables) {
+    if (canvasDirty) {
+      fctx.clearRect(0, 0, boundsW, boundsH);
+      canvasDirty = false;
+    }
+    return;
+  }
+  canvasDirty = true;
   fctx.clearRect(0, 0, boundsW, boundsH);
   if (showDebugSurfaces) {
     drawDebugSurfaces();
@@ -1814,8 +2268,10 @@ function handleIntroPhaseTransition(frame: ActorFrame, now: number) {
   } else if (phase === 'greet') {
     if (!snap.lockedIn && !focusMode && !isFocusSprintActive()) {
       const wallNow = Date.now();
+      const ctxGreet = !isStreamMode && rng() < 0.35 ? contextLineFor(snap.context, rng) : null;
       const line =
         memoryLine ??
+        ctxGreet ??
         (seasonalEnabled && rng() < 0.28
           ? seasonalLineFor(seasonOf(new Date(wallNow)), rng)
           : greetingFor(getDaypart(wallNow), rng));
@@ -1977,7 +2433,9 @@ function tick(now: number) {
         muka: mukaHints,
         buffs,
         typingHint,
-        parked: isFocusSprintActive(),
+        parked: focusMode || isFocusSprintActive(),
+        propHint: snap.context?.project?.propHint ?? null,
+        projectArchetype: snap.context?.project?.archetype ?? null,
         rng,
       },
       FIXED_DT
@@ -2051,11 +2509,11 @@ function tick(now: number) {
   // Step baby Mukas and notify main when a returning baby reaches Nene
   const babyBounds = { w: boundsW, h: boundsH };
   for (const [id, baby] of Array.from(babyActors.entries())) {
-    const prevPhase = baby.phase;
+    const prevFinished = isBabyFinished(baby);
     const nextBaby = stepBaby(baby, drawFrame, babyBounds, dt);
-    if (nextBaby.phase === 'home') {
+    if (isBabyFinished(nextBaby)) {
       babyActors.delete(id);
-      if (prevPhase !== 'home') {
+      if (!prevFinished) {
         burst('spark', drawFrame.pos.x, drawFrame.pos.y - 68, 8);
         window.mukaOverlay?.markBabyHome?.(id);
       }
@@ -2101,17 +2559,21 @@ function tick(now: number) {
   renderer.setBabies?.(visBabies, babyOverflow);
   renderer.draw(drawFrame, snap, dt);
   syncActorBoxToMain(drawFrame);
-  const chipVisible = !exiting && (sprintActive || wallNow < sprintBreakOfferUntil);
+  const chipVisible = !exiting && (sprintActive || sprintPausedRemainingMs > 0 || wallNow < sprintBreakOfferUntil);
   const chipPhase = sprintActive
     ? sprintPhase
-    : wallNow < sprintBreakOfferUntil
-      ? 'offer-break'
-      : 'focus';
+    : sprintPausedRemainingMs > 0
+      ? 'paused'
+      : wallNow < sprintBreakOfferUntil
+        ? 'offer-break'
+        : 'focus';
   sprintChip.update(chipVisible ? sprintChipText : null, drawFrame.pos, chipPhase);
-  if (cursor && !pendingDrag && !isDragging && !mukaMouseDown && !calibration.isActive() && ctxMenu.hidden && !timeline.isOpen()) {
+  updateCtxWarnPill(drawFrame, chipVisible);
+  updateBubble(now, drawFrame);
+  syncInteractiveBoxesToMain();
+  if (cursor && !pendingDrag && !isDragging && !mukaMouseDown && !babyMouseDownId && !calibration.isActive() && ctxMenu.hidden && (!babyCtxMenu || babyCtxMenu.hidden) && !timeline.isOpen()) {
     syncHoverInteraction(cursor);
   }
-  updateBubble(now, drawFrame);
   spawnAmbientParticles(now, drawFrame);
   renderParticles(dt);
   updateDebugBadge(drawFrame);
@@ -2141,7 +2603,7 @@ window.addEventListener(
 );
 
 window.addEventListener('mousemove', (e) => {
-  if (calibration.isActive() || !ctxMenu.hidden || timeline.isOpen()) {
+  if (calibration.isActive() || !ctxMenu.hidden || (babyCtxMenu && !babyCtxMenu.hidden) || timeline.isOpen()) {
     document.body.style.cursor = '';
     setClickThrough(false);
     return;
@@ -2204,23 +2666,40 @@ document.addEventListener('mouseleave', () => {
 window.addEventListener('blur', () => {
   if (calibration.isActive()) return;
   closeMenu(false);
+  closeBabyMenu(false);
   timeline.close(false);
 });
 
 document.addEventListener('mousedown', (e) => {
   if (calibration.isActive()) return;
-  if (!ctxMenu.hidden && !(e.target as HTMLElement)?.closest('#ctx-menu')) {
+  const targetEl = e.target instanceof Element ? e.target : null;
+  if (!ctxMenu.hidden && !targetEl?.closest('#ctx-menu')) {
     closeMenu(true);
     return;
   }
-  if (timeline.isOpen() && !(e.target as HTMLElement)?.closest('.timeline-panel')) {
+  if (babyCtxMenu && !babyCtxMenu.hidden && !targetEl?.closest('#baby-ctx-menu')) {
+    closeBabyMenu(true);
+    return;
+  }
+  if (timeline.isOpen() && !targetEl?.closest('.timeline-panel')) {
     timeline.close(true);
     return;
   }
   if (e.button !== 0) return;
-  if ((e.target as HTMLElement)?.closest('#ctx-menu, #thought-bubble, #work-stack, #recap-pill, .sprint-chip, .timeline-panel')) return;
+  if (targetEl?.closest('#ctx-menu, #baby-ctx-menu, #thought-bubble, #work-stack, #recap-pill, #ctx-warn-pill, .sprint-chip, .timeline-panel, .baby-pill')) return;
 
   const pt = { x: e.clientX, y: e.clientY };
+  const babyHit = resolveBabyHit(pt);
+  if (babyHit) {
+    e.preventDefault();
+    closeMenu();
+    closeBabyMenu();
+    babyMouseDownId = babyHit.id;
+    babyMouseDownPos = pt;
+    setClickThrough(false, true);
+    return;
+  }
+
   const rawHit = renderer.hitTest(pt);
   const onNene = rawHit === 'nene' || isPointInBox(pt, actorHitBox(lastFrameData, GRAB_PAD));
 
@@ -2230,6 +2709,7 @@ document.addEventListener('mousedown', (e) => {
   } else if (rawHit === 'muka') {
     e.preventDefault();
     closeMenu();
+    closeBabyMenu();
     mukaMouseDown = true;
     setClickThrough(false, true);
   }
@@ -2259,6 +2739,17 @@ window.addEventListener('mouseup', async (e) => {
   document.body.classList.remove('is-dragging');
   document.body.style.cursor = '';
   window.mukaOverlay?.setDragging?.(false);
+
+  if (babyMouseDownId) {
+    const clickedId = babyMouseDownId;
+    babyMouseDownId = null;
+    if (Math.hypot(pt.x - babyMouseDownPos.x, pt.y - babyMouseDownPos.y) <= 14) {
+      const target = babyActors.get(clickedId) ?? resolveBabyHit(pt);
+      if (target) inspectBaby(target);
+    }
+    syncHoverInteraction(pt);
+    return;
+  }
 
   if (mukaMouseDown && !isDragging) {
     mukaMouseDown = false;
@@ -2308,27 +2799,7 @@ window.addEventListener('mouseup', async (e) => {
     const nowClick = performance.now();
     if (nowClick - lastNeneClickAt < 360) {
       lastNeneClickAt = 0;
-      const steps = (await window.mukaOverlay?.getTurn?.()) || [];
-      if (!isStreamMode) {
-        window.mukaOverlay?.setMenuFocus?.(true);
-      }
-      timeline.open(steps, brain.getBody().pos, {
-        streamSafe: isStreamMode,
-        onReplay: (step) => {
-          const mapped = stateToReplayPose(step.state);
-          setOneShot(mapped.pose, mapped.expr, 3000);
-        },
-        onOpenFile: (target) => {
-          void openFileTarget(target);
-        },
-        onClose: (restoreFocus = true) => {
-          if (!isStreamMode) {
-            window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
-          }
-          setClickThrough(true);
-        },
-      });
-      setClickThrough(false);
+      await openTimelineFromOverlay();
     } else {
       lastNeneClickAt = nowClick;
       await triggerPet('nene');
@@ -2340,10 +2811,20 @@ window.addEventListener('mouseup', async (e) => {
 });
 
 document.addEventListener('contextmenu', (e) => {
+  const targetEl = e.target instanceof Element ? e.target : null;
+  const pill = targetEl?.closest<HTMLElement>('.baby-pill') ?? null;
   const pt = { x: e.clientX, y: e.clientY };
+  const babyHit = findBabyFromPill(pill) ?? resolveBabyHit(pt);
+  if (babyHit) {
+    e.preventDefault();
+    closeMenu(false);
+    openBabyMenu(babyHit, e.clientX, e.clientY);
+    return;
+  }
   const hit = resolveActorHit(pt);
   if (hit === 'nene' || hit === 'muka') {
     e.preventDefault();
+    closeBabyMenu(false);
     openMenu(e.clientX, e.clientY);
   }
 });
@@ -2374,9 +2855,11 @@ if (isDebug) {
   window.mukaOverlay?.onDebugAction?.(handleDebugAction);
 }
 
-// Click thought bubble -> Expand / collapse full reasoning
+// Click thought bubble -> Expand / collapse full reasoning (skip if user is selecting text)
 bubble.addEventListener('click', (e) => {
   e.stopPropagation();
+  const sel = typeof window.getSelection === 'function' ? window.getSelection()?.toString() : '';
+  if (sel && sel.length > 0) return;
   bubble.classList.toggle('expanded');
 });
 
@@ -2388,6 +2871,142 @@ bubbleSub.addEventListener('click', (e) => {
     line: snap.activeFile.line,
     matchLine: snap.activeFile.matchLine,
   });
+});
+
+function inspectBaby(baby: BabyActor) {
+  closeMenu(false);
+  closeBabyMenu(false);
+  burst('spark', baby.pos.x, baby.pos.y - 16, 5);
+  if (!isStreamMode && window.mukaOverlay?.openAgentWindow) {
+    void window.mukaOverlay.openAgentWindow(baby.id);
+    return;
+  }
+  const status = baby.workerStatus === 'waiting' ? 'waiting' : baby.state || 'working';
+  const detail = baby.detail ? ` · ${baby.detail}` : '';
+  reactionKind = 'pet';
+  reactionText = `${baby.label.toLowerCase()}: ${status}${detail}`;
+  reactionUntil = performance.now() + 3800;
+}
+
+function dismissBabyFromOverlay(baby: BabyActor) {
+  closeBabyMenu(true);
+  burst('spark', baby.pos.x, baby.pos.y - 12, 8);
+  babyActors.delete(baby.id);
+  void window.mukaOverlay?.dismissBaby?.(baby.id);
+}
+
+function dismissAllBabiesFromOverlay() {
+  closeBabyMenu(true);
+  for (const b of babyActors.values()) {
+    if (!isBabyFinished(b)) {
+      burst('spark', b.pos.x, b.pos.y - 12, 6);
+    }
+  }
+  babyActors.clear();
+  void window.mukaOverlay?.dismissAllBabies?.();
+}
+
+function closeBabyMenu(restoreFocus = true) {
+  if (!babyCtxMenu || babyCtxMenu.hidden) return;
+  babyCtxMenu.hidden = true;
+  if (!isStreamMode) {
+    window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
+  }
+  syncInteractiveBoxesToMain();
+  setClickThrough(true);
+}
+
+function openBabyMenu(baby: BabyActor, x: number, y: number) {
+  if (!babyCtxMenu) return;
+  babyCtxMenu.textContent = '';
+
+  const head = document.createElement('div');
+  head.className = 'baby-ctx-head';
+  const dot = document.createElement('span');
+  dot.className = 'baby-ctx-dot';
+  dot.style.backgroundColor = baby.accentColor || pickBabyAccentColor(baby.id || baby.label);
+  const name = document.createElement('span');
+  name.className = 'baby-ctx-name';
+  name.textContent = baby.label.toLowerCase();
+  const status = document.createElement('span');
+  status.className = 'baby-ctx-status';
+  status.textContent = (baby.workerStatus || baby.state || 'working').toLowerCase();
+  head.append(dot, name, status);
+  babyCtxMenu.appendChild(head);
+
+  const makeBtn = (label: string, iconSvg: string, onClick: () => void, danger = false) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'baby-ctx-btn' + (danger ? ' danger' : '');
+    btn.setAttribute('role', 'menuitem');
+    const ic = document.createElement('span');
+    ic.className = 'baby-ctx-icon';
+    ic.innerHTML = iconSvg;
+    const txt = document.createElement('span');
+    txt.textContent = label;
+    btn.append(ic, txt);
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      onClick();
+    });
+    return btn;
+  };
+
+  const inspectBtn = makeBtn('inspect activity', UI_ICONS.inspect, () => inspectBaby(baby));
+  const dismissBtn = makeBtn('dismiss copy', UI_ICONS.reset, () => dismissBabyFromOverlay(baby), true);
+  babyCtxMenu.append(inspectBtn, dismissBtn);
+
+  let activeCount = 0;
+  for (const b of babyActors.values()) {
+    if (!isBabyFinished(b) && b.phase !== 'away') activeCount++;
+  }
+  if (activeCount > 1) {
+    const dismissAllBtn = makeBtn(
+      'dismiss all copies',
+      UI_ICONS.swarm,
+      () => dismissAllBabiesFromOverlay(),
+      true
+    );
+    babyCtxMenu.appendChild(dismissAllBtn);
+  }
+
+  babyCtxMenu.hidden = false;
+  if (!isStreamMode) {
+    window.mukaOverlay?.setMenuFocus?.(true);
+  }
+  const mw = babyCtxMenu.offsetWidth || 204;
+  const mh = babyCtxMenu.offsetHeight || 114;
+  const margin = 10;
+  let mx = x - mw / 2;
+  let my = y - mh - 10;
+  if (my < margin) my = y + 12;
+  mx = Math.max(margin, Math.min(boundsW - mw - margin, mx));
+  my = Math.max(margin, Math.min(boundsH - mh - margin, my));
+  babyCtxMenu.style.left = `${Math.round(mx)}px`;
+  babyCtxMenu.style.top = `${Math.round(my)}px`;
+
+  syncInteractiveBoxesToMain();
+  setClickThrough(false);
+  inspectBtn.focus();
+}
+
+// Clickable Baby Muka role pills -> open Subagent Inspector Window (fallback to bubble)
+document.addEventListener('click', (e) => {
+  const targetEl = e.target instanceof Element ? e.target : null;
+  const pill = targetEl?.closest<HTMLElement>('.baby-pill') ?? null;
+  const match = findBabyFromPill(pill);
+  if (!match) return;
+  e.stopPropagation();
+  inspectBaby(match);
+});
+
+ctxWarnPill?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (window.mukaOverlay?.openPane) {
+    void window.mukaOverlay.openPane();
+  } else {
+    openMenu(lastFrameData.pos.x, lastFrameData.pos.y - 40);
+  }
 });
 
 // Break nudge buttons inside bubble
@@ -2412,7 +3031,66 @@ nudgeLaterBtn.addEventListener('click', (e) => {
   breakSnoozeUntil = Date.now() + 30 * 60 * 1000;
 });
 
+async function openTimelineFromOverlay() {
+  const steps = (await window.mukaOverlay?.getTurn?.()) || [];
+  if (!isStreamMode) {
+    window.mukaOverlay?.setMenuFocus?.(true);
+  }
+  timeline.open(steps, brain.getBody().pos, {
+    streamSafe: isStreamMode,
+    onReplay: (step) => {
+      const mapped = stateToReplayPose(step.state);
+      setOneShot(mapped.pose, mapped.expr, 3000);
+    },
+    onOpenFile: (target) => {
+      void openFileTarget(target);
+    },
+    onClose: (restoreFocus = true) => {
+      if (!isStreamMode) {
+        window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
+      }
+      setClickThrough(true);
+    },
+  });
+  setClickThrough(false);
+}
+
+function getRespawnableAgents(): RespawnableAgent[] {
+  if (isStreamMode) return [];
+  const visibleIds = new Set<string>();
+  for (const [id, b] of Object.entries(snap.babies || {})) {
+    if (b && b.phase !== 'home' && b.phase !== 'done') visibleIds.add(id);
+  }
+  const dismissedSet = new Set(Array.isArray(snap.dismissedBabies) ? snap.dismissedBabies : []);
+  const out: RespawnableAgent[] = [];
+  const seen = new Set<string>();
+  for (const ka of Array.isArray(snap.knownAgents) ? snap.knownAgents : []) {
+    if (!ka || !ka.id || seen.has(ka.id)) continue;
+    const isDismissed = dismissedSet.has(ka.id);
+    if (!visibleIds.has(ka.id) || isDismissed) {
+      seen.add(ka.id);
+      out.push({
+        id: ka.id,
+        label: ka.label || ka.role || ka.id,
+        dismissed: isDismissed,
+        workerStatus: ka.workerStatus,
+      });
+    }
+  }
+  for (const id of dismissedSet) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label: id.slice(0, 12), dismissed: true });
+  }
+  return out;
+}
+
 function getMenuModel() {
+  const remLabel = sprintActive
+    ? formatSprintClock(Math.max(0, sprintEndsAt - Date.now()))
+    : sprintPausedRemainingMs > 0
+      ? formatSprintClock(sprintPausedRemainingMs)
+      : undefined;
   return buildMenuModel({
     level: snap.stats?.level || 1,
     stars: typeof snap.stats?.stars === 'number' ? snap.stats.stars : 0,
@@ -2421,6 +3099,7 @@ function getMenuModel() {
     paperTheme,
     renderer: activeRendererKind,
     webglUnavailable,
+    volume: voiceVolume,
     voice: voiceEnabled,
     foley: foleyEnabled,
     ambient: ambientMode,
@@ -2433,12 +3112,38 @@ function getMenuModel() {
     dock: dockEnabled,
     stream: streamWindowEnabled,
     streamBg,
+    streamMode: isStreamMode,
     autostart: autostartEnabled,
     sprintActive,
+    sprintPaused: sprintPausedRemainingMs > 0,
+    sprintRemainingLabel: remLabel,
     sprintPreset,
     sprintPhase,
-    sprintBreakOffer: !sprintActive && Date.now() < sprintBreakOfferUntil,
+    sprintBreakOffer: !sprintActive && sprintPausedRemainingMs <= 0 && Date.now() < sprintBreakOfferUntil,
+    respawnableAgents: getRespawnableAgents(),
   });
+}
+
+function applyVolumeLive(nextVol: number, commit = false) {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(nextVol) ? nextVol : 0.25));
+  if (clamped > 0.001) lastNonZeroVolume = clamped;
+  voiceVolume = clamped;
+  voice?.setVolume(voiceVolume);
+  foley?.setVolume(voiceVolume);
+  syncAmbientAudio();
+  if (commit) {
+    if (volumeCommitTimer !== null) {
+      window.clearTimeout(volumeCommitTimer);
+      volumeCommitTimer = null;
+    }
+    void window.mukaOverlay?.setPrefs({ volume: voiceVolume });
+  } else {
+    if (volumeCommitTimer !== null) window.clearTimeout(volumeCommitTimer);
+    volumeCommitTimer = window.setTimeout(() => {
+      volumeCommitTimer = null;
+      void window.mukaOverlay?.setPrefs({ volume: voiceVolume });
+    }, 180);
+  }
 }
 
 function toggleClosetItemLocal(item: Extract<MenuItem, { kind: 'swatch' }>, ownedNow: string[]): boolean {
@@ -2449,31 +3154,61 @@ function toggleClosetItemLocal(item: Extract<MenuItem, { kind: 'swatch' }>, owne
     void window.mukaOverlay?.setPrefs({ paperTheme: nextPaper });
     return true;
   }
-  if (item.slot === 'desk' || item.slot === 'mukaSkin') {
-    const base: RendererOutfit = {
-      head: currentOutfit?.head ?? null,
-      neck: currentOutfit?.neck ?? null,
-      muka: currentOutfit?.muka ?? null,
-      hoodie: currentOutfit?.hoodie ?? null,
-      desk: currentOutfit?.desk ?? null,
-      mukaSkin: currentOutfit?.mukaSkin ?? null,
-    };
-    base[item.slot] = base[item.slot] === item.id ? null : item.id;
-    currentOutfit = base;
-    renderer.setOutfit?.(effectiveOutfit());
-    void window.mukaOverlay?.setPrefs({ outfit: base });
-    return true;
-  }
-  const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1, ownedNow);
-  const merged: RendererOutfit = {
-    ...nextOutfit,
-    desk: currentOutfit?.desk ?? null,
-    mukaSkin: currentOutfit?.mukaSkin ?? null,
-  };
-  currentOutfit = merged;
+  const nextOutfit = toggleEquip(currentOutfit, item.id, snap.stats?.level || 1, ownedNow) as RendererOutfit;
+  currentOutfit = nextOutfit;
   renderer.setOutfit?.(effectiveOutfit());
-  void window.mukaOverlay?.setPrefs({ outfit: merged });
+  void window.mukaOverlay?.setPrefs({ outfit: nextOutfit });
   return true;
+}
+
+function applyOutfitPreset(slotIdx: number) {
+  const preset = outfitPresets[slotIdx];
+  if (!preset) return;
+  const migrated = migrateOutfit(preset.outfit) as RendererOutfit;
+  currentOutfit = migrated;
+  const nextPaper = preset.paperTheme || paperTheme;
+  applyPaperTheme(nextPaper);
+  renderer.setOutfit?.(effectiveOutfit());
+  void window.mukaOverlay?.setPrefs({ outfit: migrated, paperTheme: nextPaper });
+  renderMenu(true);
+}
+
+function saveOutfitPreset(slotIdx: number) {
+  const next = [...outfitPresets];
+  while (next.length < 3) next.push(null);
+  next[slotIdx] = {
+    name: `look ${slotIdx + 1}`,
+    outfit: migrateOutfit(currentOutfit) as RendererOutfit,
+    paperTheme,
+  };
+  outfitPresets = next;
+  void window.mukaOverlay?.setPrefs({ outfitPresets: next });
+  renderMenu(true);
+}
+
+function clearClosetCategory(cat: ClosetCategory) {
+  if (cat === 'paper') {
+    applyPaperTheme('default');
+    void window.mukaOverlay?.setPrefs({ paperTheme: 'default' });
+    renderMenu(true);
+    return;
+  }
+  const next = migrateOutfit(currentOutfit) as RendererOutfit;
+  if (cat === 'nene') {
+    next.head = null;
+    next.neck = null;
+    next.outerwear = null;
+    next.hoodie = null;
+  } else if (cat === 'muka') {
+    next.muka = null;
+    next.mukaSkin = null;
+  } else if (cat === 'desk') {
+    next.desk = null;
+  }
+  currentOutfit = next;
+  renderer.setOutfit?.(effectiveOutfit());
+  void window.mukaOverlay?.setPrefs({ outfit: next });
+  renderMenu(true);
 }
 
 async function activateMenuItem(item: MenuItem, segValue?: string) {
@@ -2491,21 +3226,52 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       closeMenu();
       if (sprintActive) {
         await endSprint();
+      } else if (sprintPausedRemainingMs > 0) {
+        await resumeSprintAction();
       } else if (Date.now() < sprintBreakOfferUntil) {
         await startBreak();
       } else {
         await startSprint();
       }
+    } else if (item.id === 'sprint-pause') {
+      if (sprintPausedRemainingMs > 0) {
+        await endSprint();
+      } else {
+        await pauseSprintAction();
+      }
+      renderMenu(true);
+    } else if (item.id === 'timeline') {
+      closeMenu(false);
+      await openTimelineFromOverlay();
+    } else if (item.id === 'respawn-all') {
+      await window.mukaOverlay?.respawnBaby?.();
+      closeMenu();
+    } else if (item.id.startsWith('respawn:')) {
+      const targetId = item.id.slice('respawn:'.length);
+      if (targetId) await window.mukaOverlay?.respawnBaby?.(targetId);
+      closeMenu();
     } else if (item.id === 'calibrate') {
       closeMenu();
-      calibration.start(calibratedLayout);
+      if (!isStreamMode) calibration.start(calibratedLayout);
     } else if (item.id === 'drop-floor') {
       customAnchor = null;
       const cur = brain.getBody().pos;
       brain.summon({ x: cur.x, y: Math.min(cur.y, floorY() - 20) });
       closeMenu();
+    } else if (item.id === 'close-stream') {
+      closeMenu();
+      streamWindowEnabled = false;
+      await window.mukaOverlay?.setPrefs({ streamWindow: false });
     } else if (item.id === 'dismiss') {
       window.mukaOverlay?.quit();
+    }
+    return;
+  }
+
+  if (item.kind === 'slider') {
+    if (item.id === 'volume' && segValue !== undefined) {
+      applyVolumeLive(Number(segValue) / 100, true);
+      renderMenu(true);
     }
     return;
   }
@@ -2570,13 +3336,7 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       await window.mukaOverlay?.setPrefs({ breakNudges: breakNudgesEnabled });
     } else if (item.id === 'focus') {
       focusMode = !focusMode;
-      if (focusMode) {
-        voice?.cancel();
-        foley?.cancel();
-        breakNudgeActive = false;
-        recapPill.hide();
-      }
-      syncAmbientAudio();
+      applyFocusSideEffects();
       await window.mukaOverlay?.setPrefs({ focusMode });
     } else if (item.id === 'dock') {
       dockEnabled = !dockEnabled;
@@ -2624,229 +3384,354 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
   }
 }
 
-let lastRenderedMenuTab: MenuTab | null = null;
-
-function renderMenu(preserveFocus = false) {
-  const model = getMenuModel();
-  const items = model[activeMenuTab];
-  if (menuFocusIdx < 0 || menuFocusIdx >= items.length) {
-    menuFocusIdx = nextFocusIndex(items, -1, 'Home');
+function applyFocusSideEffects() {
+  if (focusMode) {
+    voice?.cancel();
+    foley?.cancel();
+    breakNudgeActive = false;
+    activeToy = null;
+    recapPill.hide();
+    clearWorkCards(true);
   }
+  renderer.setOutfit?.(effectiveOutfit());
+  syncBrainForce();
+  syncAmbientAudio();
+}
 
-  const prevBody = ctxMenu.querySelector<HTMLElement>('.ctx-body');
-  const prevScrollTop = lastRenderedMenuTab === activeMenuTab && prevBody ? prevBody.scrollTop : 0;
-  lastRenderedMenuTab = activeMenuTab;
+// Persistent context-menu shell so tab indicator slides cleanly and keyboard focus never nukes DOM.
+let menuShell: {
+  statsEl: HTMLSpanElement;
+  teleEl: HTMLDivElement;
+  teleDot: HTMLSpanElement;
+  teleProj: HTMLSpanElement;
+  teleCtxWrap: HTMLSpanElement;
+  teleCtxText: HTMLSpanElement;
+  teleBarFill: HTMLSpanElement;
+  teleCost: HTMLSpanElement;
+  teleSwarmBtn: HTMLButtonElement;
+  tabBtns: Map<MenuTab, HTMLButtonElement>;
+  tabIndicator: HTMLSpanElement;
+  bodyEl: HTMLDivElement;
+  footerEl: HTMLDivElement;
+} | null = null;
 
+let lastRenderedMenuTab: MenuTab | null = null;
+let currentVisibleMenuItems: MenuItem[] = [];
+let currentFocusEls: Array<HTMLElement | null> = [];
+let activePresetSaveTarget = 0;
+
+function formatUsdShort(usd?: number): string {
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return '';
+  if (usd < 0.01) return '<$0.01';
+  return `$${usd < 10 ? usd.toFixed(2) : usd.toFixed(1)}`;
+}
+
+function ensureMenuShell() {
+  if (menuShell) return menuShell;
   ctxMenu.textContent = '';
 
-  // Header
+  const headerWrap = document.createElement('div');
+  headerWrap.className = 'ctx-header-wrap';
+
   const header = document.createElement('div');
   header.className = 'ctx-header';
   const title = document.createElement('span');
   title.className = 'ctx-title';
   title.textContent = 'nene & muka';
-  const stats = document.createElement('span');
-  stats.className = 'ctx-stats';
-  const starCount = typeof snap.stats?.stars === 'number' ? snap.stats.stars : 0;
-  stats.textContent = `lv ${snap.stats.level} · ${starCount} ★ · mood ${Math.round(snap.stats.affection)}`;
-  header.append(title, stats);
-  ctxMenu.appendChild(header);
+  const statsEl = document.createElement('span');
+  statsEl.className = 'ctx-stats';
+  header.append(title, statsEl);
 
-  // Tab strip with sliding underline
+  const teleEl = document.createElement('div');
+  teleEl.className = 'ctx-telemetry';
+  teleEl.hidden = true;
+
+  const teleLeft = document.createElement('span');
+  teleLeft.className = 'ctx-tele-left';
+  const teleDot = document.createElement('span');
+  teleDot.className = 'ctx-tele-dot';
+  const teleProj = document.createElement('span');
+  teleProj.className = 'ctx-tele-proj';
+  teleLeft.append(teleDot, teleProj);
+
+  const teleRight = document.createElement('span');
+  teleRight.className = 'ctx-tele-right';
+  const teleCtxWrap = document.createElement('span');
+  teleCtxWrap.className = 'ctx-tele-ctx';
+  const teleBar = document.createElement('span');
+  teleBar.className = 'ctx-tele-bar';
+  const teleBarFill = document.createElement('span');
+  teleBarFill.className = 'ctx-tele-bar-fill';
+  teleBar.appendChild(teleBarFill);
+  const teleCtxText = document.createElement('span');
+  teleCtxWrap.append(teleBar, teleCtxText);
+
+  const teleCost = document.createElement('span');
+  teleCost.className = 'ctx-tele-cost';
+
+  const teleSwarmBtn = document.createElement('button');
+  teleSwarmBtn.type = 'button';
+  teleSwarmBtn.className = 'ctx-tele-swarm';
+  teleSwarmBtn.hidden = true;
+  teleSwarmBtn.title = 'inspect active swarm workers';
+  teleSwarmBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const respawnables = getRespawnableAgents();
+    const workers = Object.values(snap.babies || {}).filter((b) => b && b.phase !== 'home' && b.phase !== 'done');
+    if (respawnables.length > 0 && activeMenuTab !== 'care') {
+      activeMenuTab = 'care';
+      menuFocusIdx = 0;
+      renderMenu(true);
+      return;
+    }
+    if (workers.length > 0) {
+      closeMenu();
+      reactionKind = 'pet';
+      reactionText = workers
+        .slice(0, 4)
+        .map((w) => `${(w.label || w.role || 'worker').toLowerCase()} (${w.workerStatus || w.state})`)
+        .join(' · ');
+      reactionUntil = performance.now() + 4500;
+    } else if (respawnables.length > 0) {
+      void window.mukaOverlay?.respawnBaby?.();
+      closeMenu();
+    }
+  });
+
+  teleRight.append(teleCtxWrap, teleCost, teleSwarmBtn);
+  teleEl.append(teleLeft, teleRight);
+  headerWrap.append(header, teleEl);
+
   const tabsBar = document.createElement('div');
   tabsBar.className = 'ctx-tabs';
   tabsBar.setAttribute('role', 'tablist');
-  MENU_TABS.forEach((tabId, tIdx) => {
+  const tabBtns = new Map<MenuTab, HTMLButtonElement>();
+  for (const tabId of MENU_TABS) {
     const tBtn = document.createElement('button');
     tBtn.type = 'button';
-    tBtn.className = 'ctx-tab' + (tabId === activeMenuTab ? ' active' : '');
+    tBtn.className = 'ctx-tab';
     tBtn.dataset.menuTab = tabId;
     tBtn.setAttribute('role', 'tab');
-    tBtn.setAttribute('aria-selected', String(tabId === activeMenuTab));
     tBtn.textContent = tabId;
     tBtn.addEventListener('click', () => {
       activeMenuTab = tabId;
-      menuFocusIdx = nextFocusIndex(model[tabId], -1, 'Home');
+      menuFocusIdx = 0;
       renderMenu(true);
     });
+    tabBtns.set(tabId, tBtn);
     tabsBar.appendChild(tBtn);
-    if (tabId === activeMenuTab) {
-      tabsBar.dataset.activeIdx = String(tIdx);
-    }
-  });
-  const indicator = document.createElement('span');
-  indicator.className = 'ctx-tab-indicator';
-  const activeIdx = MENU_TABS.indexOf(activeMenuTab);
-  indicator.style.transform = `translateX(${activeIdx * 100}%)`;
-  tabsBar.appendChild(indicator);
-  ctxMenu.appendChild(tabsBar);
+  }
+  const tabIndicator = document.createElement('span');
+  tabIndicator.className = 'ctx-tab-indicator';
+  tabsBar.appendChild(tabIndicator);
 
-  // Body
-  const body = document.createElement('div');
-  body.className = 'ctx-body';
-  const focusEls: Array<HTMLElement | null> = new Array(items.length).fill(null);
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'ctx-body';
 
-  if (activeMenuTab === 'care') {
-    const actionsRow = document.createElement('div');
-    actionsRow.className = 'ctx-actions-row';
-    const segWrap = document.createElement('div');
-    const grid = document.createElement('div');
-    grid.className = 'ctx-swatch-grid';
+  const footerEl = document.createElement('div');
+  footerEl.className = 'ctx-footer';
+  footerEl.hidden = true;
 
-    items.forEach((item, idx) => {
-      if (item.kind === 'action') {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'ctx-action-btn';
-        btn.textContent = item.label;
-        btn.addEventListener('click', () => activateMenuItem(item));
-        actionsRow.appendChild(btn);
-        focusEls[idx] = btn;
-      } else if (item.kind === 'segmented') {
-        const row = document.createElement('div');
-        row.className = 'ctx-seg-row';
-        row.tabIndex = 0;
-        const lbl = document.createElement('span');
-        lbl.className = 'ctx-seg-label';
-        lbl.textContent = item.label;
-        const grp = document.createElement('div');
-        grp.className = 'ctx-seg-group';
-        for (const opt of item.options) {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.className = 'ctx-seg-chip' + (opt.value === item.value ? ' active' : '');
-          chip.textContent = opt.label;
-          chip.addEventListener('click', (e) => {
-            e.stopPropagation();
-            activateMenuItem(item, opt.value);
-          });
-          grp.appendChild(chip);
-        }
-        row.append(lbl, grp);
-        segWrap.appendChild(row);
-        focusEls[idx] = row;
-      } else if (item.kind === 'swatch') {
-        const btn = buildSwatchButton(item, () => activateMenuItem(item));
-        grid.appendChild(btn);
-        focusEls[idx] = btn;
-      }
-    });
-    body.append(actionsRow);
-    if (segWrap.childElementCount > 0) body.append(segWrap);
-    body.append(grid);
-  } else if (activeMenuTab === 'closet') {
-    const categoriesPresent = new Set<ClosetCategory>();
-    for (const item of items) {
-      if (item.kind === 'swatch' && item.category) {
-        categoriesPresent.add(item.category);
-      }
-    }
-    const showSubtabs =
-      categoriesPresent.has('desk') ||
-      categoriesPresent.has('paper') ||
-      items.length > 10;
-    if (showSubtabs) {
-      const order: ClosetCategory[] = ['nene', 'desk', 'muka', 'paper'];
-      const available = order.filter((c) => categoriesPresent.has(c));
-      if (!available.includes(activeClosetCat)) {
-        activeClosetCat = available[0] || 'nene';
-      }
-      const subBar = document.createElement('div');
-      subBar.className = 'ctx-subtabs';
-      for (const cat of available) {
-        const sBtn = document.createElement('button');
-        sBtn.type = 'button';
-        sBtn.className = 'ctx-subtab' + (cat === activeClosetCat ? ' active' : '');
-        sBtn.dataset.closetCat = cat;
-        sBtn.textContent = cat;
-        sBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          activeClosetCat = cat;
-          renderMenu(true);
-        });
-        subBar.appendChild(sBtn);
-      }
-      body.appendChild(subBar);
-    }
+  ctxMenu.append(headerWrap, tabsBar, bodyEl, footerEl);
+  menuShell = {
+    statsEl,
+    teleEl,
+    teleDot,
+    teleProj,
+    teleCtxWrap,
+    teleCtxText,
+    teleBarFill,
+    teleCost,
+    teleSwarmBtn,
+    tabBtns,
+    tabIndicator,
+    bodyEl,
+    footerEl,
+  };
+  return menuShell;
+}
 
-    const grid = document.createElement('div');
-    grid.className = 'ctx-swatch-grid';
-    items.forEach((item, idx) => {
-      if (item.kind === 'swatch') {
-        if (showSubtabs && item.category && item.category !== activeClosetCat) return;
-        const btn = buildSwatchButton(item, () => activateMenuItem(item));
-        grid.appendChild(btn);
-        focusEls[idx] = btn;
-      }
-    });
-    body.appendChild(grid);
+function updateMenuHeader(shell: NonNullable<typeof menuShell>) {
+  const starCount = typeof snap.stats?.stars === 'number' ? snap.stats.stars : 0;
+  shell.statsEl.textContent = `lv ${snap.stats.level} · ${starCount} ★`;
+
+  const projName = !isStreamMode ? snap.context?.project?.name?.trim().toLowerCase() : '';
+  const arch = snap.context?.project?.archetype?.trim().toLowerCase() || '';
+  const ctxPct = snap.usage?.contextLeftPct;
+  const hasCtx = typeof ctxPct === 'number' && Number.isFinite(ctxPct);
+  const costStr = !isStreamMode ? formatUsdShort(snap.usage?.daily?.costUsd) : '';
+  const activeWorkers = Object.values(snap.babies || {}).filter(
+    (b) => b && b.phase !== 'home' && b.phase !== 'done'
+  ).length;
+  const respawnCount = getRespawnableAgents().length;
+
+  const showTele = Boolean(projName || arch || hasCtx || costStr || activeWorkers > 0 || respawnCount > 0);
+  shell.teleEl.hidden = !showTele;
+  if (!showTele) return;
+
+  shell.teleProj.textContent = projName || arch || 'desk';
+  shell.teleProj.title = arch && projName ? `${projName} (${arch})` : projName || arch;
+
+  if (hasCtx) {
+    const pct = Math.max(0, Math.min(100, Math.round(ctxPct)));
+    shell.teleCtxWrap.hidden = false;
+    shell.teleCtxText.textContent = `ctx ${pct}%`;
+    shell.teleBarFill.style.width = `${pct}%`;
+    shell.teleBarFill.dataset.level = pct < 15 ? 'low' : pct < 40 ? 'warn' : 'ok';
+    const modelLbl = snap.usage?.modelLabel || snap.usage?.model || 'model';
+    shell.teleCtxWrap.title = `${modelLbl} · ${pct}% context left`;
   } else {
-    const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss']);
-    const footer = document.createElement('div');
-    footer.className = 'ctx-footer';
+    shell.teleCtxWrap.hidden = true;
+  }
 
-    items.forEach((item, idx) => {
-      if (item.kind === 'toggle') {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'ctx-toggle-row' + (item.on ? ' is-on' : '');
-        btn.setAttribute('role', 'menuitemcheckbox');
-        btn.setAttribute('aria-checked', String(item.on));
-        const lbl = document.createElement('span');
-        lbl.textContent = item.label;
-        const pill = document.createElement('span');
-        pill.className = 'ctx-toggle-pill';
-        pill.textContent = item.on ? 'on' : 'off';
-        btn.append(lbl, pill);
-        btn.addEventListener('click', () => activateMenuItem(item));
-        body.appendChild(btn);
-        focusEls[idx] = btn;
-      } else if (item.kind === 'segmented') {
-        const row = document.createElement('div');
-        row.className = 'ctx-seg-row';
-        row.tabIndex = 0;
-        const lbl = document.createElement('span');
-        lbl.className = 'ctx-seg-label';
-        lbl.textContent = item.label;
-        const grp = document.createElement('div');
-        grp.className = 'ctx-seg-group';
-        for (const opt of item.options) {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.className = 'ctx-seg-chip' + (opt.value === item.value ? ' active' : '');
-          chip.textContent = opt.label;
-          chip.addEventListener('click', (e) => {
-            e.stopPropagation();
-            activateMenuItem(item, opt.value);
-          });
-          grp.appendChild(chip);
-        }
-        row.append(lbl, grp);
-        body.appendChild(row);
-        focusEls[idx] = row;
-      } else if (item.kind === 'action' && footerIds.has(item.id)) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'ctx-footer-btn' + (item.danger ? ' danger' : '');
-        btn.textContent = item.label;
-        btn.addEventListener('click', () => activateMenuItem(item));
-        footer.appendChild(btn);
-        focusEls[idx] = btn;
-      }
-    });
-    ctxMenu.append(body, footer);
-    if (prevScrollTop > 0) body.scrollTop = prevScrollTop;
-    if (preserveFocus && focusEls[menuFocusIdx]) {
-      focusEls[menuFocusIdx]?.focus();
+  if (costStr) {
+    shell.teleCost.hidden = false;
+    shell.teleCost.textContent = costStr;
+    shell.teleCost.title = `today's api equivalent value`;
+  } else {
+    shell.teleCost.hidden = true;
+  }
+
+  if (activeWorkers > 0 || respawnCount > 0) {
+    shell.teleSwarmBtn.hidden = false;
+    if (activeWorkers > 0 && respawnCount > 0) {
+      shell.teleSwarmBtn.textContent = `⋔ ${activeWorkers} · +${respawnCount}`;
+      shell.teleSwarmBtn.title = `${activeWorkers} active · ${respawnCount} recallable (click to respawn in care)`;
+    } else if (activeWorkers > 0) {
+      shell.teleSwarmBtn.textContent = `⋔ ${activeWorkers}`;
+      shell.teleSwarmBtn.title = 'inspect active swarm workers';
+    } else {
+      shell.teleSwarmBtn.textContent = `⋔ +${respawnCount}`;
+      shell.teleSwarmBtn.title = `respawn ${respawnCount} dismissed or completed copies`;
     }
-    return;
+  } else {
+    shell.teleSwarmBtn.hidden = true;
   }
+}
 
-  ctxMenu.appendChild(body);
-  if (prevScrollTop > 0) body.scrollTop = prevScrollTop;
-  if (preserveFocus && focusEls[menuFocusIdx]) {
-    focusEls[menuFocusIdx]?.focus();
+function buildToggleRow(item: Extract<MenuItem, { kind: 'toggle' }>, onClick: () => void): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ctx-toggle-row' + (item.on ? ' is-on' : '');
+  btn.setAttribute('role', 'menuitemcheckbox');
+  btn.setAttribute('aria-checked', String(item.on));
+  const lbl = document.createElement('span');
+  lbl.textContent = item.label;
+  const sw = document.createElement('span');
+  sw.className = 'ctx-switch';
+  sw.setAttribute('aria-hidden', 'true');
+  const thumb = document.createElement('span');
+  thumb.className = 'ctx-switch-thumb';
+  sw.appendChild(thumb);
+  btn.append(lbl, sw);
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+function buildSegmentedRow(item: Extract<MenuItem, { kind: 'segmented' }>): HTMLDivElement {
+  const row = document.createElement('div');
+  row.className = 'ctx-seg-row';
+  row.tabIndex = 0;
+  const lbl = document.createElement('span');
+  lbl.className = 'ctx-seg-label';
+  lbl.textContent = item.label;
+  const grp = document.createElement('div');
+  grp.className = 'ctx-seg-group';
+  for (const opt of item.options) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'ctx-seg-chip' + (opt.value === item.value ? ' active' : '');
+    chip.textContent = opt.label;
+    chip.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void activateMenuItem(item, opt.value);
+    });
+    grp.appendChild(chip);
   }
+  row.append(lbl, grp);
+  return row;
+}
+
+function buildSliderRow(item: Extract<MenuItem, { kind: 'slider' }>): { row: HTMLDivElement; input: HTMLInputElement } {
+  const row = document.createElement('div');
+  row.className = 'ctx-slider-row';
+
+  const muteBtn = document.createElement('button');
+  muteBtn.type = 'button';
+  muteBtn.className = 'ctx-mute-btn';
+  muteBtn.innerHTML = item.value <= 0 ? UI_ICONS.volumeMute : UI_ICONS.volume;
+  muteBtn.title = item.value <= 0 ? 'unmute volume' : 'mute volume';
+  muteBtn.setAttribute('aria-label', muteBtn.title);
+
+  const lbl = document.createElement('span');
+  lbl.className = 'ctx-slider-label';
+  lbl.textContent = item.label;
+
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.className = 'ctx-slider-input';
+  input.min = String(item.min);
+  input.max = String(item.max);
+  input.step = String(item.step);
+  input.value = String(item.value);
+  input.setAttribute('aria-label', item.label);
+
+  const valEl = document.createElement('span');
+  valEl.className = 'ctx-slider-val';
+  valEl.textContent = `${item.value}%`;
+
+  muteBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const nextVol = voiceVolume > 0.001 ? 0 : Math.max(0.15, lastNonZeroVolume);
+    applyVolumeLive(nextVol, true);
+    renderMenu(true);
+  });
+  input.addEventListener('pointerdown', () => {
+    isDraggingVolume = true;
+  });
+  input.addEventListener('pointerup', () => {
+    isDraggingVolume = false;
+  });
+  input.addEventListener('input', () => {
+    const pct = Number(input.value);
+    valEl.textContent = `${pct}%`;
+    muteBtn.innerHTML = pct <= 0 ? UI_ICONS.volumeMute : UI_ICONS.volume;
+    applyVolumeLive(pct / 100, false);
+  });
+  input.addEventListener('change', () => {
+    isDraggingVolume = false;
+    applyVolumeLive(Number(input.value) / 100, true);
+  });
+
+  row.append(muteBtn, lbl, input, valEl);
+  return { row, input };
+}
+
+function buildSnackCard(
+  item: Extract<MenuItem, { kind: 'swatch' }>,
+  onClick: () => void
+): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ctx-snack-card';
+  btn.disabled = item.locked;
+  btn.title = `${item.label} (${item.hint})`;
+
+  const iconWrap = document.createElement('span');
+  iconWrap.className = 'ctx-snack-icon';
+  iconWrap.innerHTML = item.icon;
+
+  const lbl = document.createElement('span');
+  lbl.className = 'ctx-swatch-label';
+  lbl.textContent = item.label;
+
+  const hint = document.createElement('span');
+  hint.className = 'ctx-swatch-hint';
+  hint.textContent = item.hint;
+
+  btn.append(iconWrap, lbl, hint);
+  btn.addEventListener('click', onClick);
+  return btn;
 }
 
 function buildSwatchButton(
@@ -2857,10 +3742,24 @@ function buildSwatchButton(
   btn.type = 'button';
   btn.className = 'ctx-swatch' + (item.equipped ? ' equipped' : '') + (item.buyable ? ' buyable' : '');
   btn.disabled = item.locked;
+  btn.title = `${item.label} · ${item.hint}`;
 
   const iconWrap = document.createElement('span');
   iconWrap.className = 'ctx-swatch-icon';
   iconWrap.innerHTML = item.icon;
+
+  if (Array.isArray(item.colors) && item.colors.length > 0) {
+    const dots = document.createElement('span');
+    dots.className = 'ctx-swatch-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    for (const c of item.colors.slice(0, 2)) {
+      const d = document.createElement('span');
+      d.className = 'ctx-swatch-dot';
+      d.style.backgroundColor = c;
+      dots.appendChild(d);
+    }
+    iconWrap.appendChild(dots);
+  }
 
   const textWrap = document.createElement('span');
   textWrap.className = 'ctx-swatch-text';
@@ -2877,26 +3776,347 @@ function buildSwatchButton(
   return btn;
 }
 
+function repositionMenu(anchorX = menuAnchorX, anchorY = menuAnchorY) {
+  if (ctxMenu.hidden) return;
+  const mw = ctxMenu.offsetWidth || 356;
+  const mh = ctxMenu.offsetHeight || 420;
+  const margin = 10;
+  let mx = anchorX - mw / 2;
+  let my = anchorY - mh - 12;
+  if (my < margin) {
+    my = anchorY + 14;
+  }
+  if (my + mh > boundsH - margin) {
+    my = boundsH - mh - margin;
+  }
+  mx = Math.max(margin, Math.min(boundsW - mw - margin, mx));
+  my = Math.max(margin, Math.min(boundsH - mh - margin, my));
+  ctxMenu.style.left = `${Math.round(mx)}px`;
+  ctxMenu.style.top = `${Math.round(my)}px`;
+}
+
+function renderMenu(preserveFocus = false) {
+  const shell = ensureMenuShell();
+  const model = getMenuModel();
+  const allTabItems = model[activeMenuTab];
+
+  // Validate activeClosetCat before filtering visible items.
+  if (activeMenuTab === 'closet') {
+    const present = new Set<ClosetCategory>();
+    for (const item of allTabItems) {
+      if (item.kind === 'swatch' && item.category) present.add(item.category);
+    }
+    const available = CLOSET_CATEGORY_ORDER.filter((c) => present.has(c));
+    if (available.length > 0 && !available.includes(activeClosetCat)) {
+      activeClosetCat = available[0];
+    }
+  }
+
+  const items = visibleMenuItems(allTabItems, activeMenuTab, activeClosetCat);
+  currentVisibleMenuItems = items;
+  if (menuFocusIdx < 0 || menuFocusIdx >= items.length) {
+    menuFocusIdx = nextFocusIndex(items, -1, 'Home');
+  }
+
+  const prevScrollTop = lastRenderedMenuTab === activeMenuTab ? shell.bodyEl.scrollTop : 0;
+  lastRenderedMenuTab = activeMenuTab;
+
+  updateMenuHeader(shell);
+
+  for (const [tabId, btn] of shell.tabBtns.entries()) {
+    const isAct = tabId === activeMenuTab;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', String(isAct));
+  }
+  const activeIdx = MENU_TABS.indexOf(activeMenuTab);
+  shell.tabIndicator.style.transform = `translateX(${activeIdx * 100}%)`;
+
+  const body = shell.bodyEl;
+  const footer = shell.footerEl;
+  body.textContent = '';
+  footer.textContent = '';
+  footer.hidden = true;
+
+  const focusEls: Array<HTMLElement | null> = new Array(items.length).fill(null);
+
+  if (activeMenuTab === 'care') {
+    // Inline vitals mini-strip
+    const vitals = document.createElement('div');
+    vitals.className = 'ctx-vitals';
+    const aff = Math.max(0, Math.min(100, Math.round(snap.stats.affection)));
+    const eng = Math.max(0, Math.min(100, Math.round(snap.stats.energy)));
+    const xpPct = Math.max(0, Math.min(100, Math.round((snap.stats.xp / Math.max(1, snap.stats.nextLevelXp)) * 100)));
+    const vitalDefs: Array<{ kind: 'mood' | 'energy' | 'xp'; label: string; val: string; pct: number }> = [
+      { kind: 'mood', label: 'mood', val: String(aff), pct: aff },
+      { kind: 'energy', label: 'energy', val: String(eng), pct: eng },
+      { kind: 'xp', label: 'xp', val: `${xpPct}%`, pct: xpPct },
+    ];
+    for (const v of vitalDefs) {
+      const col = document.createElement('div');
+      col.className = 'ctx-vital';
+      const head = document.createElement('div');
+      head.className = 'ctx-vital-head';
+      const lEl = document.createElement('span');
+      lEl.textContent = v.label;
+      const vEl = document.createElement('span');
+      vEl.className = 'ctx-vital-val';
+      vEl.textContent = v.val;
+      head.append(lEl, vEl);
+      const track = document.createElement('div');
+      track.className = 'ctx-vital-track';
+      const fill = document.createElement('div');
+      fill.className = 'ctx-vital-fill';
+      fill.dataset.kind = v.kind;
+      fill.style.width = `${v.pct}%`;
+      track.appendChild(fill);
+      col.append(head, track);
+      vitals.appendChild(col);
+    }
+    body.appendChild(vitals);
+
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'ctx-actions-row';
+    const respawnStrip = document.createElement('div');
+    respawnStrip.className = 'ctx-respawn-strip';
+    const respawnLbl = document.createElement('span');
+    respawnLbl.className = 'ctx-respawn-label';
+    respawnLbl.textContent = 'respawn';
+    respawnStrip.appendChild(respawnLbl);
+    let respawnCountInStrip = 0;
+    const segWrap = document.createElement('div');
+    const snackGrid = document.createElement('div');
+    snackGrid.className = 'ctx-snack-grid';
+
+    items.forEach((item, idx) => {
+      if (item.kind === 'action' && (item.id.startsWith('respawn:') || item.id === 'respawn-all')) {
+        respawnCountInStrip++;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ctx-respawn-btn' + (item.id === 'respawn-all' ? ' is-all' : '');
+        btn.title = item.hint ? `${item.label} (${item.hint})` : item.label;
+        btn.setAttribute('aria-label', item.label);
+        if (item.icon) {
+          const ic = document.createElement('span');
+          ic.className = 'ctx-respawn-icon';
+          ic.innerHTML = item.icon;
+          btn.appendChild(ic);
+        }
+        const lbl = document.createElement('span');
+        lbl.textContent = item.id === 'respawn-all' ? 'all' : item.label.replace(/^respawn\s+/, '');
+        btn.appendChild(lbl);
+        btn.addEventListener('click', () => void activateMenuItem(item));
+        respawnStrip.appendChild(btn);
+        focusEls[idx] = btn;
+      } else if (item.kind === 'action') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className =
+          'ctx-action-btn' +
+          (item.active ? ' is-active' : '') +
+          (item.id === 'timeline' || item.id === 'sprint-pause' ? ' full-span' : '');
+        if (item.icon) {
+          const ic = document.createElement('span');
+          ic.className = 'ctx-action-icon';
+          ic.innerHTML = item.icon;
+          btn.appendChild(ic);
+        }
+        const lbl = document.createElement('span');
+        lbl.textContent = item.label;
+        btn.appendChild(lbl);
+        if (item.hint) {
+          const h = document.createElement('span');
+          h.className = 'ctx-action-hint';
+          h.textContent = item.hint;
+          btn.appendChild(h);
+        }
+        btn.addEventListener('click', () => void activateMenuItem(item));
+        actionsRow.appendChild(btn);
+        focusEls[idx] = btn;
+      } else if (item.kind === 'segmented') {
+        const row = buildSegmentedRow(item);
+        segWrap.appendChild(row);
+        focusEls[idx] = row;
+      } else if (item.kind === 'swatch') {
+        const btn = buildSnackCard(item, () => void activateMenuItem(item));
+        snackGrid.appendChild(btn);
+        focusEls[idx] = btn;
+      }
+    });
+
+    body.appendChild(actionsRow);
+    if (respawnCountInStrip > 0) body.appendChild(respawnStrip);
+    if (segWrap.childElementCount > 0) body.appendChild(segWrap);
+    body.appendChild(snackGrid);
+  } else if (activeMenuTab === 'closet') {
+    const subBar = document.createElement('div');
+    subBar.className = 'ctx-subtabs';
+    for (const cat of CLOSET_CATEGORY_ORDER) {
+      const sBtn = document.createElement('button');
+      sBtn.type = 'button';
+      sBtn.className = 'ctx-subtab' + (cat === activeClosetCat ? ' active' : '');
+      sBtn.dataset.closetCat = cat;
+      sBtn.textContent = cat;
+      sBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        activeClosetCat = cat;
+        menuFocusIdx = 0;
+        renderMenu(true);
+      });
+      subBar.appendChild(sBtn);
+    }
+    body.appendChild(subBar);
+
+    const presetsBar = document.createElement('div');
+    presetsBar.className = 'ctx-presets';
+    for (let i = 0; i < 3; i++) {
+      const saved = outfitPresets[i];
+      const pBtn = document.createElement('button');
+      pBtn.type = 'button';
+      pBtn.className = 'ctx-preset-btn' + (saved ? ' has-saved' : '');
+      pBtn.textContent = saved ? saved.name.toLowerCase() : `look ${i + 1}`;
+      pBtn.title = saved ? `wear ${saved.name.toLowerCase()} (right-click to overwrite)` : `save current look to slot ${i + 1}`;
+      pBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        activePresetSaveTarget = i;
+        if (outfitPresets[i]) applyOutfitPreset(i);
+        else saveOutfitPreset(i);
+      });
+      pBtn.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activePresetSaveTarget = i;
+        saveOutfitPreset(i);
+      });
+      presetsBar.appendChild(pBtn);
+    }
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'ctx-preset-util';
+    saveBtn.textContent = 'save';
+    saveBtn.title = `save current outfit into look ${activePresetSaveTarget + 1}`;
+    saveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveOutfitPreset(activePresetSaveTarget);
+    });
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'ctx-preset-util';
+    clearBtn.textContent = 'clear';
+    clearBtn.title = `clear ${activeClosetCat} items`;
+    clearBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      clearClosetCategory(activeClosetCat);
+    });
+    presetsBar.append(saveBtn, clearBtn);
+    body.appendChild(presetsBar);
+
+    const grid = document.createElement('div');
+    grid.className = 'ctx-swatch-grid';
+    items.forEach((item, idx) => {
+      if (item.kind === 'swatch') {
+        const btn = buildSwatchButton(item, () => void activateMenuItem(item));
+        grid.appendChild(btn);
+        focusEls[idx] = btn;
+      }
+    });
+    body.appendChild(grid);
+  } else {
+    const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss', 'close-stream']);
+    const sectionTitles: Record<'audio' | 'companion' | 'stream', string> = {
+      audio: 'audio',
+      companion: 'companion',
+      stream: 'stream & window',
+    };
+    const sectionContainers = new Map<string, HTMLDivElement>();
+    const sectionToggleGrids = new Map<string, HTMLDivElement>();
+    const ensureSection = (secKey: 'audio' | 'companion' | 'stream') => {
+      let el = sectionContainers.get(secKey);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'ctx-section';
+        const heading = document.createElement('div');
+        heading.className = 'ctx-section-label';
+        heading.textContent = sectionTitles[secKey];
+        el.appendChild(heading);
+        sectionContainers.set(secKey, el);
+        body.appendChild(el);
+      }
+      return el;
+    };
+    const ensureToggleGrid = (secKey: 'audio' | 'companion' | 'stream') => {
+      let grid = sectionToggleGrids.get(secKey);
+      if (!grid) {
+        const parent = ensureSection(secKey);
+        grid = document.createElement('div');
+        grid.className = 'ctx-toggle-grid';
+        parent.appendChild(grid);
+        sectionToggleGrids.set(secKey, grid);
+      }
+      return grid;
+    };
+
+    items.forEach((item, idx) => {
+      if (item.kind === 'slider') {
+        const parent = ensureSection(item.section || 'audio');
+        const { row, input } = buildSliderRow(item);
+        parent.appendChild(row);
+        focusEls[idx] = input;
+      } else if (item.kind === 'toggle') {
+        const grid = ensureToggleGrid(item.section || 'companion');
+        const btn = buildToggleRow(item, () => void activateMenuItem(item));
+        grid.appendChild(btn);
+        focusEls[idx] = btn;
+      } else if (item.kind === 'segmented') {
+        const parent = ensureSection(item.section || 'companion');
+        const row = buildSegmentedRow(item);
+        parent.appendChild(row);
+        focusEls[idx] = row;
+      } else if (item.kind === 'action' && footerIds.has(item.id)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ctx-footer-btn' + (item.danger ? ' danger' : '');
+        btn.textContent = item.label;
+        btn.addEventListener('click', () => void activateMenuItem(item));
+        footer.appendChild(btn);
+        focusEls[idx] = btn;
+      }
+    });
+    footer.hidden = footer.childElementCount === 0;
+  }
+
+  currentFocusEls = focusEls;
+  if (prevScrollTop > 0) body.scrollTop = prevScrollTop;
+  repositionMenu();
+  if (preserveFocus && focusEls[menuFocusIdx]) {
+    focusEls[menuFocusIdx]?.focus();
+  }
+}
+
+function refreshOpenMenu() {
+  if (ctxMenu.hidden || isDraggingVolume) return;
+  const activeEl = document.activeElement;
+  const preserve = Boolean(activeEl && ctxMenu.contains(activeEl));
+  renderMenu(preserve);
+}
+
 // Right-click menu
 function openMenu(x: number, y: number) {
+  menuAnchorX = x;
+  menuAnchorY = y;
   menuFocusIdx = 0;
   ctxMenu.hidden = false;
   if (!isStreamMode) {
     window.mukaOverlay?.setMenuFocus?.(true);
   }
   renderMenu(true);
-  const mw = ctxMenu.offsetWidth || 232;
-  const mh = ctxMenu.offsetHeight || 276;
-  const mx = Math.max(8, Math.min(boundsW - mw - 8, x - mw / 2));
-  const my = Math.max(8, Math.min(boundsH - mh - 8, y - mh - 8));
-  ctxMenu.style.left = `${Math.round(mx)}px`;
-  ctxMenu.style.top = `${Math.round(my)}px`;
+  repositionMenu(x, y);
   setClickThrough(false);
 }
 
 function closeMenu(restoreFocus = true) {
   if (!ctxMenu.hidden) {
     ctxMenu.hidden = true;
+    isDraggingVolume = false;
     if (!isStreamMode) {
       window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
     }
@@ -2905,21 +4125,45 @@ function closeMenu(restoreFocus = true) {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (babyCtxMenu && !babyCtxMenu.hidden && e.key === 'Escape') {
+    e.preventDefault();
+    closeBabyMenu(true);
+    return;
+  }
   if (ctxMenu.hidden) return;
-  const model = getMenuModel();
-  const items = model[activeMenuTab];
+  const items = currentVisibleMenuItems;
 
   if (e.key === 'Escape') {
     e.preventDefault();
     closeMenu();
     return;
   }
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+  if (e.key === '1' || e.key === '2' || e.key === '3') {
     e.preventDefault();
+    activeMenuTab = MENU_TABS[Number(e.key) - 1];
+    menuFocusIdx = 0;
+    renderMenu(true);
+    return;
+  }
+  if (e.key === '[' || e.key === ']') {
+    e.preventDefault();
+    const cur = MENU_TABS.indexOf(activeMenuTab);
+    const next = (cur + (e.key === ']' ? 1 : -1) + MENU_TABS.length) % MENU_TABS.length;
+    activeMenuTab = MENU_TABS[next];
+    menuFocusIdx = 0;
+    renderMenu(true);
+    return;
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     const focusedItem = items[menuFocusIdx];
+    const keyTargetEl = e.target instanceof Element ? e.target : null;
+    if (keyTargetEl?.classList.contains('ctx-slider-input')) {
+      return;
+    }
+    e.preventDefault();
     const onSegRow =
       focusedItem?.kind === 'segmented' &&
-      ((e.target as HTMLElement)?.closest('.ctx-seg-row') !== null || e.target === document.body);
+      (keyTargetEl?.closest('.ctx-seg-row') !== null || e.target === document.body);
     if (onSegRow && focusedItem.kind === 'segmented' && focusedItem.options.length > 0) {
       const curOpt = focusedItem.options.findIndex((o) => o.value === focusedItem.value);
       const step = e.key === 'ArrowRight' ? 1 : -1;
@@ -2930,26 +4174,39 @@ window.addEventListener('keydown', (e) => {
       }
       return;
     }
+    if (focusedItem?.kind === 'swatch') {
+      const nextIdx = nextFocusIndex(items, menuFocusIdx, e.key === 'ArrowRight' ? 'ArrowDown' : 'ArrowUp');
+      if (nextIdx >= 0) {
+        menuFocusIdx = nextIdx;
+        currentFocusEls[menuFocusIdx]?.focus();
+      }
+      return;
+    }
     const cur = MENU_TABS.indexOf(activeMenuTab);
     const next = (cur + (e.key === 'ArrowRight' ? 1 : -1) + MENU_TABS.length) % MENU_TABS.length;
     activeMenuTab = MENU_TABS[next];
-    menuFocusIdx = nextFocusIndex(model[activeMenuTab], -1, 'Home');
+    menuFocusIdx = 0;
     renderMenu(true);
     return;
   }
   if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Home' || e.key === 'End') {
     e.preventDefault();
-    menuFocusIdx = nextFocusIndex(items, menuFocusIdx, e.key);
-    renderMenu(true);
+    const nextIdx = nextFocusIndex(items, menuFocusIdx, e.key);
+    if (nextIdx >= 0) {
+      menuFocusIdx = nextIdx;
+      currentFocusEls[menuFocusIdx]?.focus();
+    }
     return;
   }
   if (e.key === 'Enter' || e.key === ' ') {
-    // Let focused tab buttons and individual segmented chips handle their own click activation.
-    if ((e.target as HTMLElement)?.closest('.ctx-tab, .ctx-seg-chip')) return;
+    const keyTargetEl = e.target instanceof Element ? e.target : null;
+    if (keyTargetEl?.closest('.ctx-tab, .ctx-subtab, .ctx-preset-btn, .ctx-preset-util, .ctx-seg-chip, .ctx-slider-input, .ctx-mute-btn, .ctx-tele-swarm')) {
+      return;
+    }
     const active = items[menuFocusIdx];
     if (active) {
       e.preventDefault();
-      activateMenuItem(active);
+      void activateMenuItem(active);
     }
   }
 });
@@ -3043,6 +4300,7 @@ function applySnapshot(next: PetSnapshot) {
   const prevLocked = snap.lockedIn;
   const prevDetail = snap.detail;
   const prevReasoning = snap.reasoning;
+  const prevTurnDotsLen = Array.isArray(snap.turnDots) ? snap.turnDots.length : 0;
   snap = next;
   if (next.detail !== prevDetail || next.reasoning !== prevReasoning) {
     bubble.classList.remove('expanded');
@@ -3070,12 +4328,67 @@ function applySnapshot(next: PetSnapshot) {
   syncBabiesFromSnapshot(next);
   syncBrainForce();
 
-  if (next.state === 'celebrating' && prevState !== 'celebrating') {
-    burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 90, 14);
-  } else if (next.state === 'error' && prevState !== 'error') {
-    brain.startle();
-    setOneShot(null, 'surprised', 600);
-    burst('sweat', lastFrameData.pos.x + 20, lastFrameData.pos.y - 90, 3);
+  // Refresh cached context-aware remark when project archetype or activity intent changes.
+  const ctxProj = next.context?.project?.name?.trim() || '';
+  const ctxArch = next.context?.project?.archetype?.trim() || '';
+  const ctxIntent = next.context?.activity?.intent?.trim() || '';
+  const nextCtxSig = `${ctxProj}|${ctxArch}|${ctxIntent}`;
+  if (nextCtxSig !== lastContextSig) {
+    const hadPrevCtx = lastContextSig !== '';
+    lastContextSig = nextCtxSig;
+    cachedContextLine = !isStreamMode ? contextLineFor(next.context, rng) || '' : '';
+    const nowPerf = performance.now();
+    if (
+      hadPrevCtx &&
+      cachedContextLine &&
+      !focusMode &&
+      !isStreamMode &&
+      !isFocusSprintActive() &&
+      showBubble &&
+      !next.awaitingApproval &&
+      !next.lockedIn &&
+      nowPerf >= reactionUntil &&
+      nowPerf - lastContextRemarkAt >= 90_000
+    ) {
+      lastContextRemarkAt = nowPerf;
+      reactionKind = 'pet';
+      reactionText = cachedContextLine;
+      reactionUntil = nowPerf + 3400;
+      maybeSpeak(cachedContextLine, 'nene', true);
+    }
+  }
+
+  // Gentle one-shot low-context nudge when dropping <= 15% outside focus/stream mode.
+  const ctxPct = next.usage?.contextLeftPct;
+  const compactions = next.usage?.compactions ?? 0;
+  if (
+    !focusMode &&
+    !isStreamMode &&
+    !isFocusSprintActive() &&
+    showBubble &&
+    typeof ctxPct === 'number' &&
+    Number.isFinite(ctxPct) &&
+    ctxPct <= 15
+  ) {
+    const key = `${compactions}:${next.usage?.model || ''}`;
+    if (lowContextNudgedKey !== key) {
+      lowContextNudgedKey = key;
+      reactionKind = 'pet';
+      reactionText = `${COPY.contextLow} (${Math.max(0, Math.round(ctxPct))}% left)`;
+      reactionUntil = performance.now() + 4000;
+    }
+  } else if (typeof ctxPct === 'number' && ctxPct > 30) {
+    lowContextNudgedKey = '';
+  }
+
+  if (!focusMode) {
+    if (next.state === 'celebrating' && prevState !== 'celebrating') {
+      burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 90, 14);
+    } else if (next.state === 'error' && prevState !== 'error') {
+      brain.startle();
+      setOneShot(null, 'surprised', 600);
+      burst('sweat', lastFrameData.pos.x + 20, lastFrameData.pos.y - 90, 3);
+    }
   }
 
   if (next.reaction && next.reaction.ts > lastReactionTs) {
@@ -3087,6 +4400,21 @@ function applySnapshot(next: PetSnapshot) {
       renderer.triggerSquish?.(0.14);
     }
     maybeSpeak(next.reaction.text, next.reaction.kind === 'muka' ? 'muka' : 'nene', false);
+  }
+
+  // Live-update open timeline panel when turn steps advance.
+  const nextTurnDotsLen = Array.isArray(next.turnDots) ? next.turnDots.length : 0;
+  if (
+    timeline.isOpen() &&
+    (nextTurnDotsLen !== prevTurnDotsLen || next.state !== prevState || next.detail !== prevDetail)
+  ) {
+    window.mukaOverlay?.getTurn?.().then((steps) => {
+      if (steps && timeline.isOpen()) timeline.update(steps);
+    });
+  }
+
+  if (!ctxMenu.hidden) {
+    refreshOpenMenu();
   }
 }
 
@@ -3131,7 +4459,12 @@ function updateViewport(w: number, h: number) {
 
 async function openFileTarget(target: OpenFileRequest) {
   if (isStreamMode || !target?.filePath) return;
-  await window.mukaOverlay?.openFile?.(target);
+  const res = await window.mukaOverlay?.openFile?.(target);
+  if (res && !res.ok && showBubble && !focusMode) {
+    reactionKind = 'pet';
+    reactionText = res.error ? `couldn't open file: ${res.error}` : "couldn't open that file";
+    reactionUntil = performance.now() + 2600;
+  }
 }
 
 mountWorkStack(workStack, {
@@ -3216,13 +4549,12 @@ window.mukaOverlay?.onWork((item) => {
   if (!focusMode) {
     pushWorkCard(item);
     refreshFirstCardMetrics();
-    if (!struggling) {
-      const firstCard = workStack.firstElementChild as HTMLElement | null;
-      const r = firstCard?.getBoundingClientRect();
-      if (r && r.width > 0 && r.height > 0) {
-        lookTarget = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-        lookTargetUntil = performance.now() + 1600;
-      }
+    if (!struggling && cachedFirstCardW > 0 && cachedFirstCardH > 0) {
+      lookTarget = {
+        x: cachedWorkStackLeft + cachedFirstCardW / 2,
+        y: cachedWorkStackTop + cachedFirstCardH / 2,
+      };
+      lookTargetUntil = performance.now() + 1600;
     }
   }
 });
@@ -3233,7 +4565,7 @@ window.mukaOverlay?.onWorkUpdate((upd) => {
   }
 });
 window.mukaOverlay?.onGitEvent?.((ev) => {
-  if (!ev) return;
+  if (!ev || focusMode || isFocusSprintActive()) return;
   const pos = lastFrameData.pos;
   if (ev.kind === 'commit' || ev.kind === 'initial') {
     const shortMsg = String(ev.msg || '').slice(0, 50);
@@ -3289,7 +4621,7 @@ window.mukaOverlay?.onGitEvent?.((ev) => {
   }
 });
 window.mukaOverlay?.onTestSummary?.((summary) => {
-  if (!summary) return;
+  if (!summary || focusMode) return;
   scoreboardText = `✓ ${summary.passed}  ✗ ${summary.failed}`;
   scoreboardUntil = performance.now() + 6000;
   if (summary.failed > 0) {
@@ -3302,7 +4634,7 @@ window.mukaOverlay?.onTestSummary?.((summary) => {
   }
 });
 window.mukaOverlay?.onUnlock?.((item) => {
-  if (!item) return;
+  if (!item || focusMode) return;
   reactionKind = 'pet';
   reactionText = `unlocked: ${String(item.label || item.id).toLowerCase()}!`;
   reactionUntil = performance.now() + 4000;
@@ -3316,6 +4648,7 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
   if (nextRoam && !roamEnabled) customAnchor = null;
   roamEnabled = nextRoam;
   showBubble = Boolean(p.bubble);
+  const prevFocus = focusMode;
   focusMode = Boolean(p.focusMode);
   dockEnabled = Boolean(p.dockEnabled);
   voiceEnabled = p.voice !== false;
@@ -3325,34 +4658,54 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
   narrationMode = p.narration === 'cozy' ? 'cozy' : 'dev';
   applyPaperTheme(p.paperTheme);
   voiceVolume = typeof p.volume === 'number' ? p.volume : 0.25;
+  if (voiceVolume > 0.001) lastNonZeroVolume = voiceVolume;
   voice?.setVolume(voiceVolume);
   foley?.setVolume(voiceVolume);
   if (focusMode || !voiceEnabled) voice?.cancel();
   if (focusMode || !foleyEnabled) foley?.cancel();
   breakNudgesEnabled = p.breakNudges !== false;
   if (!breakNudgesEnabled || focusMode) breakNudgeActive = false;
-  if (focusMode) recapPill.hide();
+  if (focusMode && !prevFocus) {
+    applyFocusSideEffects();
+  } else if (focusMode) {
+    recapPill.hide();
+    clearWorkCards(true);
+    activeToy = null;
+  }
   streamWindowEnabled = Boolean(p.streamWindow);
   autostartEnabled = p.autostart !== false;
+  if (Array.isArray(p.outfitPresets)) {
+    outfitPresets = [p.outfitPresets[0] ?? null, p.outfitPresets[1] ?? null, p.outfitPresets[2] ?? null];
+  }
   if (p.streamBg === 'transparent' || p.streamBg === 'chroma' || p.streamBg === 'dark') {
     streamBg = p.streamBg;
     applyStreamBackground();
   }
   sprintPreset = normalizeSprintPreset(p.sprintPreset);
   sprintPhase = normalizeSprintPhase(p.sprintPhase);
+  sprintPausedRemainingMs =
+    typeof p.sprintPausedRemainingMs === 'number' && Number.isFinite(p.sprintPausedRemainingMs) && p.sprintPausedRemainingMs > 0
+      ? Math.floor(p.sprintPausedRemainingMs)
+      : 0;
   const nextSprintEndsAt =
     typeof p.sprintEndsAt === 'number' && Number.isFinite(p.sprintEndsAt) && p.sprintEndsAt > 0
       ? p.sprintEndsAt
       : 0;
   sprintEndsAt = nextSprintEndsAt;
-  const st = sprintPhaseStatus(sprintEndsAt, Date.now(), initial ? false : wasSprintActive, sprintPhase);
-  sprintActive = st.active;
-  wasSprintActive = st.active;
-  if (!st.active) {
-    sprintPhase = 'focus';
-    sprintChipText = Date.now() < sprintBreakOfferUntil ? '5m break' : null;
+  if (sprintPausedRemainingMs > 0) {
+    sprintActive = false;
+    wasSprintActive = false;
+    sprintChipText = `paused ${formatSprintClock(sprintPausedRemainingMs)}`;
   } else {
-    sprintChipText = formatSprintChipLabel(st.remainingMs, st.phase);
+    const st = sprintPhaseStatus(sprintEndsAt, Date.now(), initial ? false : wasSprintActive, sprintPhase);
+    sprintActive = st.active;
+    wasSprintActive = st.active;
+    if (!st.active) {
+      sprintPhase = 'focus';
+      sprintChipText = Date.now() < sprintBreakOfferUntil ? '5m break' : null;
+    } else {
+      sprintChipText = formatSprintChipLabel(st.remainingMs, st.phase);
+    }
   }
   if (isFocusSprintActive()) {
     voice?.cancel();
@@ -3362,7 +4715,7 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
     sprintChip.update(null, lastFrameData.pos);
   }
   syncAmbientAudio();
-  currentOutfit = p.outfit ?? null;
+  currentOutfit = p.outfit ? (migrateOutfit(p.outfit) as RendererOutfit) : null;
   renderer.setOutfit?.(effectiveOutfit());
   if (p.layout !== undefined) {
     calibratedLayout = p.layout;
@@ -3373,6 +4726,9 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
     switchRenderer(rendererPref);
   }
   syncBrainForce();
+  if (!ctxMenu.hidden) {
+    refreshOpenMenu();
+  }
 }
 
 window.mukaOverlay?.onPrefsChanged((p) => {
@@ -3432,6 +4788,75 @@ window.mukaOverlay?.onRasterizeLogo((svgText) => {
   };
   img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`;
 });
+window.mukaOverlay?.onRasterizeAvatar?.((payload) => {
+  if (!payload || typeof payload.svgText !== 'string' || !payload.svgText) return;
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const g = c.getContext('2d');
+    if (g) {
+      g.drawImage(img, 0, 0, 128, 128);
+      window.mukaOverlay?.sendAvatarIconReady?.({
+        hash: payload.hash,
+        mood: payload.mood,
+        dataUrl: c.toDataURL('image/png'),
+      });
+    }
+  };
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(payload.svgText)}`;
+});
+window.mukaOverlay?.onSprintEvent?.((ev) => {
+  if (!ev) return;
+  if (typeof ev.endsAt === 'number') sprintEndsAt = ev.endsAt;
+  if (typeof ev.pausedRemainingMs === 'number') sprintPausedRemainingMs = ev.pausedRemainingMs;
+  if (ev.phase === 'focus' || ev.phase === 'break') sprintPhase = ev.phase;
+  if (ev.presetMin === 15 || ev.presetMin === 25 || ev.presetMin === 50) sprintPreset = ev.presetMin;
+  if (ev.kind === 'focus-done' || ev.kind === 'finished') {
+    sprintEndsAt = 0;
+    sprintActive = false;
+    wasSprintActive = false;
+    sprintBreakOfferUntil = Date.now() + 45_000;
+    sprintChipText = '5m break';
+    setOneShot('cheer', 'happy', 3200);
+    burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 90, 18);
+    if (!focusMode && !isStreamMode && showBubble) {
+      reactionKind = 'pet';
+      reactionText = SPRINT_LINES.done;
+      reactionUntil = performance.now() + 3600;
+    }
+  } else if (ev.kind === 'break-done') {
+    sprintEndsAt = 0;
+    sprintActive = false;
+    wasSprintActive = false;
+    sprintPhase = 'focus';
+    sprintBreakOfferUntil = 0;
+    sprintChipText = null;
+    sprintChip.update(null, lastFrameData.pos);
+    setOneShot('stretch', 'happy', 2400);
+    if (!focusMode && !isStreamMode && showBubble) {
+      reactionKind = 'pet';
+      reactionText = BREAK_LINES.done;
+      reactionUntil = performance.now() + 3200;
+    }
+  } else if (ev.kind === 'ended') {
+    sprintEndsAt = 0;
+    sprintPausedRemainingMs = 0;
+    sprintActive = false;
+    wasSprintActive = false;
+    sprintPhase = 'focus';
+    sprintBreakOfferUntil = 0;
+    sprintChipText = null;
+    sprintChip.update(null, lastFrameData.pos);
+  } else {
+    checkSprintStatus(Date.now());
+  }
+  renderer.setOutfit?.(effectiveOutfit());
+  syncBrainForce();
+  syncAmbientAudio();
+  if (!ctxMenu.hidden) refreshOpenMenu();
+});
 window.mukaOverlay?.onVisibility((visible) => {
   isOverlayVisible = visible;
   renderer.setVisible?.(visible);
@@ -3448,13 +4873,16 @@ window.mukaOverlay?.onVisibility((visible) => {
   } else {
     if (!snap.lockedIn) clearWorkCards(true);
     closeMenu(false);
+    closeBabyMenu(false);
     timeline.close(false);
     calibration.cancel();
     cancelActivePointer();
     cancelExitTimer();
     voice?.cancel();
     foley?.cancel();
-    ambient?.stop();
+    if (!dockEnabled || focusMode) {
+      ambient?.stop();
+    }
     exiting = false;
     if (rafId) {
       cancelAnimationFrame(rafId);

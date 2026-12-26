@@ -5,6 +5,7 @@ import {
   ITEMS,
   SHOP_ITEMS,
   CATALOG,
+  OUTFIT_SLOTS,
   WARDROBE_PALETTES,
   resolveHoodiePalette,
   resolveSleeveColor,
@@ -14,6 +15,7 @@ import {
   itemForPaperTheme,
   unlocked,
   newlyUnlocked,
+  migrateOutfit,
   equip,
   toggleEquip,
 } from '../overlay/wardrobe.mjs';
@@ -21,104 +23,122 @@ import { WARDROBE_PALETTES as SHARED_PALETTES } from '../ui-shared/wardrobe-pale
 import { mountDockPortrait } from '../overlay/dock-portrait.ts';
 
 test('unlocked returns items up to given level or owned early via stars', () => {
-  assert.equal(ITEMS.length, 9);
+  assert.equal(ITEMS.length, 14);
+  assert.deepEqual(OUTFIT_SLOTS, ['head', 'neck', 'outerwear', 'hoodie', 'muka', 'desk', 'mukaSkin']);
   assert.deepEqual(unlocked(1), []);
   assert.deepEqual(unlocked(1, ['hoodie-sage']), ['hoodie-sage']);
-  assert.deepEqual(unlocked(3), ['scarf', 'cat-ears']);
-  assert.deepEqual(unlocked(12), [
+  assert.deepEqual(unlocked(3), ['scarf', 'hair-ribbon', 'cat-ears']);
+  assert.deepEqual(unlocked(13), [
     'scarf',
+    'hair-ribbon',
     'cat-ears',
     'hoodie-sage',
+    'glasses-round',
     'beanie',
     'hoodie-cream',
     'muka-bowtie',
     'hoodie-berry',
+    'hoodie-midnight',
     'star-pin',
+    'beret',
     'winter-coat',
+    'cardigan-knit',
   ]);
 });
 
 test('newlyUnlocked finds items crossed on level up and skips already-bought items', () => {
   assert.deepEqual(
     newlyUnlocked(1, 3).map((i) => i.id),
-    ['scarf', 'cat-ears'],
+    ['scarf', 'hair-ribbon', 'cat-ears'],
   );
   assert.deepEqual(
     newlyUnlocked(1, 3, ['scarf']).map((i) => i.id),
-    ['cat-ears'],
+    ['hair-ribbon', 'cat-ears'],
   );
   assert.deepEqual(
     newlyUnlocked(3, 4).map((i) => i.id),
-    ['hoodie-sage'],
+    ['hoodie-sage', 'glasses-round'],
   );
 });
 
-test('equip replaces items in the same slot, supports hoodie/desk/mukaSkin slots and owned items, and throws if locked or unknown', () => {
-  const base = { head: null, neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null };
+test('migrateOutfit moves legacy neck:winter-coat to outerwear and allows scarf + coat layering', () => {
+  const migrated = migrateOutfit({ head: 'beret', neck: 'winter-coat', hoodie: 'hoodie-midnight' });
+  assert.deepEqual(migrated, {
+    head: 'beret',
+    neck: null,
+    outerwear: 'winter-coat',
+    hoodie: 'hoodie-midnight',
+    muka: null,
+    desk: null,
+    mukaSkin: null,
+  });
+
+  const layered = equip(migrated, 'scarf', 12);
+  assert.equal(layered.neck, 'scarf');
+  assert.equal(layered.outerwear, 'winter-coat');
+});
+
+test('equip replaces items in the same slot, supports all 7 slots and owned items, and throws if locked or unknown', () => {
+  const base = { head: null, neck: null, outerwear: null, hoodie: null, muka: null, desk: null, mukaSkin: null };
 
   assert.throws(() => equip(base, 'cat-ears', 2), /locked/i);
   assert.throws(() => equip(base, 'unknown-item', 20), /unknown/i);
   assert.throws(() => equip(base, 'desk-lamp', 99), /locked/i);
+  assert.throws(() => equip(base, 'muka-crown', 99), /locked/i);
 
   const boughtEarly = equip(base, 'cat-ears', 1, ['cat-ears']);
-  assert.deepEqual(boughtEarly, { head: 'cat-ears', neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null });
+  assert.deepEqual(boughtEarly, { ...base, head: 'cat-ears' });
 
   const withEars = equip(base, 'cat-ears', 5);
-  assert.deepEqual(withEars, { head: 'cat-ears', neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null });
-  // Input object is not mutated.
+  assert.deepEqual(withEars, { ...base, head: 'cat-ears' });
   assert.equal(base.head, null);
 
   const withBeanie = equip(withEars, 'beanie', 5);
-  assert.deepEqual(withBeanie, { head: 'beanie', neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null });
+  assert.equal(withBeanie.head, 'beanie');
 
   const withHoodie = equip(withBeanie, 'hoodie-sage', 5);
-  assert.deepEqual(withHoodie, { head: 'beanie', neck: null, muka: null, hoodie: 'hoodie-sage', desk: null, mukaSkin: null });
+  assert.equal(withHoodie.hoodie, 'hoodie-sage');
 
   const withScarfAndBowtie = equip(equip(withHoodie, 'scarf', 7), 'muka-bowtie', 7);
-  assert.deepEqual(withScarfAndBowtie, {
-    head: 'beanie',
-    neck: 'scarf',
-    muka: 'muka-bowtie',
-    hoodie: 'hoodie-sage',
-    desk: null,
-    mukaSkin: null,
-  });
+  assert.equal(withScarfAndBowtie.neck, 'scarf');
+  assert.equal(withScarfAndBowtie.muka, 'muka-bowtie');
 
+  // Winter coat goes into outerwear so scarf stays equipped cleanly.
   const withCoat = equip(withScarfAndBowtie, 'winter-coat', 12);
-  assert.deepEqual(withCoat, {
-    head: 'beanie',
-    neck: 'winter-coat',
-    muka: 'muka-bowtie',
-    hoodie: 'hoodie-sage',
-    desk: null,
-    mukaSkin: null,
-  });
+  assert.equal(withCoat.neck, 'scarf');
+  assert.equal(withCoat.outerwear, 'winter-coat');
+
+  // Cardigan replaces winter-coat in outerwear.
+  const withCardigan = equip(withCoat, 'cardigan-knit', 13);
+  assert.equal(withCardigan.outerwear, 'cardigan-knit');
+  assert.equal(withCardigan.neck, 'scarf');
 
   const withDeskAndSkin = equip(
-    equip(withCoat, 'desk-lamp', 12, ['desk-lamp', 'muka-jade']),
-    'muka-jade',
-    12,
-    ['desk-lamp', 'muka-jade']
+    equip(withCardigan, 'desk-lamp', 13, ['desk-lamp', 'muka-espresso', 'muka-crown']),
+    'muka-espresso',
+    13,
+    ['desk-lamp', 'muka-espresso', 'muka-crown']
   );
-  assert.deepEqual(withDeskAndSkin, {
-    head: 'beanie',
-    neck: 'winter-coat',
-    muka: 'muka-bowtie',
-    hoodie: 'hoodie-sage',
-    desk: 'desk-lamp',
-    mukaSkin: 'muka-jade',
-  });
+  assert.equal(withDeskAndSkin.desk, 'desk-lamp');
+  assert.equal(withDeskAndSkin.mukaSkin, 'muka-espresso');
 
-  const toggledOff = toggleEquip(withDeskAndSkin, 'desk-lamp', 12, ['desk-lamp', 'muka-jade']);
+  const withCrown = equip(withDeskAndSkin, 'muka-crown', 13, ['desk-lamp', 'muka-espresso', 'muka-crown']);
+  assert.equal(withCrown.muka, 'muka-crown');
+
+  const toggledOff = toggleEquip(withCrown, 'desk-lamp', 13, ['desk-lamp', 'muka-espresso', 'muka-crown']);
   assert.equal(toggledOff.desk, null);
-  assert.equal(toggledOff.mukaSkin, 'muka-jade');
+  assert.equal(toggledOff.mukaSkin, 'muka-espresso');
+
+  const withDeskCat = equip(toggledOff, 'desk-cat', 1, ['desk-cat']);
+  assert.equal(withDeskCat.desk, 'desk-cat');
+  assert.throws(() => equip(base, 'desk-cat', 99), /locked/i);
 });
 
-test('shopOnly catalog items never unlock by level alone and support desk, mukaSkin, and theme slots', () => {
-  assert.equal(SHOP_ITEMS.length, 12);
+test('shopOnly catalog items never unlock by level alone and support desk, muka, mukaSkin, and theme slots', () => {
+  assert.equal(SHOP_ITEMS.length, 16);
   assert.equal(CATALOG.length, ITEMS.length + SHOP_ITEMS.length);
+  assert.equal(SHOP_ITEMS.some((i) => i.id === 'desk-cat' && i.slot === 'desk' && i.price === 280), true);
 
-  // Even at level 99, shopOnly items stay locked unless owned
   const lv99Unlocked = unlocked(99, []);
   for (const item of SHOP_ITEMS) {
     assert.equal(item.shopOnly, true);
@@ -217,6 +237,3 @@ test('mountDockPortrait applies outfits, hoodie palettes, beanie ahoge hide, rea
 
   portrait.destroy();
 });
-
-
-

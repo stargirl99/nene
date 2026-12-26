@@ -7,22 +7,102 @@ export const APPROVAL_WAIT_MS = 4000;
 export const APPROVAL_MAX_MS = 95000;
 
 const modeCache = new Map();
+const projectsDirCache = new Map();
+const PROJECTS_RECHECK_MS = 10_000;
 
 export function defaultAgConfigPath() {
   return path.join(os.homedir(), '.gemini', 'config', 'config.json');
 }
 
+function normalizeWsKey(p) {
+  if (typeof p !== 'string' || !p.trim()) return '';
+  let s = p.trim();
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/\//i, '');
+    if (/^\/[A-Za-z]:/.test(s)) s = s.slice(1);
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      // keep raw
+    }
+  }
+  s = s.replace(/\\/g, '/').replace(/\/+$/, '');
+  return /^[A-Za-z]:/.test(s) ? s.toLowerCase() : s;
+}
+
 export function classifyAutoExecutionPolicy(policy) {
   const s = String(policy || '').trim();
   if (!s) return 'unknown';
-  if (/EAGER|ALWAYS|TURBO|DRIVEN/i.test(s)) return 'eager';
-  if (/OFF|NEVER|MANUAL|REVIEW/i.test(s)) return 'off';
+  if (/EAGER|ALWAYS|TURBO|DRIVEN|PROCEED/i.test(s)) return 'eager';
+  if (/OFF|NEVER|MANUAL|REVIEW|STRICT/i.test(s)) return 'off';
   if (/AUTO/i.test(s)) return 'auto';
   return 'unknown';
 }
 
-export function readAutoExecutionMode(configPath = defaultAgConfigPath()) {
+function readProjectAutoExecutionMode(projectsDir, workspacePath) {
+  const wsKey = normalizeWsKey(workspacePath);
+  if (!projectsDir || !wsKey) return 'unknown';
+
+  const now = Date.now();
+  let dirEntry = projectsDirCache.get(projectsDir);
+  if (!dirEntry || now - dirEntry.checkedAt >= PROJECTS_RECHECK_MS) {
+    let dirMtime = 0;
+    try {
+      dirMtime = fs.statSync(projectsDir).mtimeMs;
+    } catch {
+      projectsDirCache.set(projectsDir, { checkedAt: now, dirMtime: -1, map: new Map() });
+      return 'unknown';
+    }
+    if (dirEntry && dirEntry.dirMtime === dirMtime) {
+      dirEntry.checkedAt = now;
+    } else {
+      const map = new Map();
+      try {
+        for (const name of fs.readdirSync(projectsDir)) {
+          if (!name.endsWith('.json')) continue;
+          const full = path.join(projectsDir, name);
+          try {
+            const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+            const policy =
+              parsed?.autoExecutionPolicy ||
+              parsed?.userSettings?.autoExecutionPolicy ||
+              parsed?.settings?.autoExecutionPolicy ||
+              '';
+            const mode = classifyAutoExecutionPolicy(policy);
+            if (mode === 'unknown') continue;
+            const candidates = [
+              parsed?.workspacePath,
+              parsed?.workspaceUri,
+              parsed?.rootPath,
+              parsed?.path,
+              ...(Array.isArray(parsed?.workspacePaths) ? parsed.workspacePaths : []),
+              ...(Array.isArray(parsed?.workspaceUris) ? parsed.workspaceUris : []),
+            ];
+            for (const c of candidates) {
+              const key = normalizeWsKey(c);
+              if (key) map.set(key, mode);
+            }
+          } catch {
+            // skip malformed project json
+          }
+        }
+      } catch {
+        // projects dir unreadable
+      }
+      dirEntry = { checkedAt: now, dirMtime, map };
+      projectsDirCache.set(projectsDir, dirEntry);
+    }
+  }
+
+  return dirEntry.map.get(wsKey) || 'unknown';
+}
+
+export function readAutoExecutionMode(configPath = defaultAgConfigPath(), workspacePath = '') {
   if (!configPath || typeof configPath !== 'string') return 'unknown';
+  if (workspacePath) {
+    const projMode = readProjectAutoExecutionMode(path.join(path.dirname(configPath), 'projects'), workspacePath);
+    if (projMode !== 'unknown') return projMode;
+  }
   try {
     const st = fs.statSync(configPath);
     const cached = modeCache.get(configPath);

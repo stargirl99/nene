@@ -383,3 +383,40 @@ test('foldDiary accepts direct git commit, test_summary, and sprint reward event
   assert.equal(isDiaryGitCommitCommand('git status'), false);
 });
 
+test('foldDiary matches overlapping commands by callId and foldDiaryBatch avoids double-counting', async () => {
+  const { foldDiaryBatch, clearDiaryCache } = await import('../server/diary.mjs');
+  const localDate = () => '2026-12-26';
+  let day = createEmptyDiaryDay('2026-12-26');
+  day = foldDiary(
+    day,
+    { v: 1, ts: 1000, kind: 'tool_pre', conv: 'c1', tool: 'run_command', callId: 'c-test', args: { CommandLine: 'npm test' } },
+    localDate
+  );
+  day = foldDiary(
+    day,
+    { v: 1, ts: 1100, kind: 'tool_pre', conv: 'c1', tool: 'run_command', callId: 'c-commit', args: { CommandLine: 'git commit -m "x"' } },
+    localDate
+  );
+  day = foldDiary(day, { v: 1, ts: 1200, kind: 'tool_post', conv: 'c1', tool: 'run_command', callId: 'c-commit' }, localDate);
+  day = foldDiary(day, { v: 1, ts: 1300, kind: 'tool_post', conv: 'c1', tool: 'run_command', callId: 'c-test' }, localDate);
+  assert.equal(day.commits, 1);
+  assert.equal(day.testsPassed, 1);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-diary-batch-'));
+  try {
+    clearDiaryCache();
+    const evs = [
+      { v: 1, ts: 5000, kind: 'tool_pre', conv: 'c1', tool: 'edit_file', args: { File: 'src/x.mjs' } },
+      { v: 1, ts: 6000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' },
+    ];
+    foldDiaryBatch(tmpDir, evs, localDate);
+    foldDiaryBatch(tmpDir, evs, localDate); // duplicate replay must be skipped
+    const loaded = loadDiaryDay(tmpDir, '2026-12-26', localDate);
+    assert.equal(loaded.edits, 1);
+    assert.equal(loaded.tasks, 1);
+    assert.equal(loaded.files['src/x.mjs'], 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

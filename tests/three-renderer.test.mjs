@@ -64,6 +64,7 @@ function makeFakeHost() {
 function makeFakeSceneFactory() {
   let renderCalls = 0;
   let disposed = false;
+  let lastScissor = null;
   const createSceneFn = (_canvas, size) => {
     const scene = new THREE.Scene();
     const camera = new THREE.OrthographicCamera(0, size.w, 0, -size.h, -1000, 1000);
@@ -78,8 +79,9 @@ function makeFakeSceneFactory() {
         camera.bottom = -h;
         camera.updateProjectionMatrix();
       },
-      render() {
+      render(scissor) {
         renderCalls++;
+        lastScissor = scissor ?? null;
       },
       dispose() {
         disposed = true;
@@ -89,6 +91,7 @@ function makeFakeSceneFactory() {
   return {
     createSceneFn,
     getRenderCalls: () => renderCalls,
+    getLastScissor: () => lastScissor,
     isDisposed: () => disposed,
   };
 }
@@ -313,6 +316,76 @@ test('ThreeRenderer pools baby label DOM spans without per-frame recreation and 
   const squishRenders = fake.getRenderCalls() - beforeSquish;
   assert.ok(squishRenders >= 8, `expected 30fps spring wake during squish (>= 8 renders in 0.33s), got ${squishRenders}`);
   r.destroy();
+});
+
+test('ThreeRenderer dirty scissor covers hanging Nene visual offset without clipping feet', () => {
+  const { host } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const r = new ThreeRenderer({ createSceneFn: fake.createSceneFn });
+  r.mount(host);
+  r.resize(1280, 800);
+  r.setVisible(true);
+
+  const hangFrame = {
+    ...makeFrame(500, 32),
+    pose: 'hang',
+    muka: {
+      points: Array.from({ length: 7 }, (_, i) => ({ x: 500 + i * 8, y: 36 })),
+      facing: 1,
+      mode: 'follow',
+    },
+  };
+  // Settle multiple frames so prevScissor converges onto steady-state hang bounds
+  for (let i = 0; i < 40; i++) {
+    r.draw(hangFrame, makeSnap({ lockedIn: true }), 1 / 30);
+  }
+  const sc = fake.getLastScissor();
+  assert.ok(sc, 'expected steady-state scissor rect after initial full clear');
+  // Ceiling at y=32 plus smoothOffsetY=-122 places visual feet around y=154; scissor must reach >= 180
+  assert.ok(sc.y + sc.h >= 180, `expected hang scissor bottom >= 180, got ${sc.y + sc.h}`);
+  r.destroy();
+});
+
+test('ThreeRenderer.hitTestBaby hits visible babies within generous radius without breaking hitTest', () => {
+  const { host } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const r = new ThreeRenderer({ createSceneFn: fake.createSceneFn });
+  r.mount(host);
+  r.resize(1280, 800);
+  r.setVisible(true);
+
+  const b1 = {
+    id: 'worker-1',
+    label: 'core-arch',
+    roleBadge: 'arch',
+    kind: 'swarm',
+    accentColor: '#7EA88C',
+    phase: 'working',
+    state: 'coding',
+    workerStatus: 'working',
+    phaseT: 1,
+    exitSide: 1,
+    pos: { x: 260, y: 740 },
+    facing: 1,
+    points: Array.from({ length: 7 }, (_, i) => ({ x: 260 - i * 6, y: 740 })),
+    carryingScroll: false,
+    slotIndex: 0,
+  };
+  r.setBabies([b1], 0);
+  r.draw(makeFrame(640, 760), makeSnap({ lockedIn: false }), 1 / 30);
+
+  assert.equal(r.hitTestBaby(260, 740), 'worker-1');
+  assert.equal(r.hitTestBaby(284, 740), 'worker-1');
+  assert.equal(r.hitTestBaby(260, 712), 'worker-1');
+  assert.equal(r.hitTestBaby(900, 100), null);
+
+  // Hidden renderer ignores baby hit tests
+  r.setVisible(false);
+  assert.equal(r.hitTestBaby(260, 740), null);
+
+  r.setVisible(true);
+  r.destroy();
+  assert.equal(r.hitTestBaby(260, 740), null);
 });
 
 

@@ -132,6 +132,20 @@ export function turnSteps(events, conv) {
 }
 
 const TAIL_BYTES = 256 * 1024;
+const turnStepsCache = new Map();
+
+function statKey(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.ino}:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return '-';
+  }
+}
+
+export function clearTurnCache() {
+  turnStepsCache.clear();
+}
 
 function readJsonlTail(filePath, maxLines) {
   let fd;
@@ -140,7 +154,7 @@ function readJsonlTail(filePath, maxLines) {
     if (!st.size) return [];
     const start = Math.max(0, st.size - TAIL_BYTES);
     const len = st.size - start;
-    const buf = Buffer.alloc(len);
+    const buf = Buffer.allocUnsafe(len);
     fd = fs.openSync(filePath, 'r');
     fs.readSync(fd, buf, 0, len, start);
     let raw = buf.toString('utf8');
@@ -178,5 +192,21 @@ export function readRecentEvents(dataDir, maxLines = 600) {
   if (curr.length >= maxLines) return curr;
   const prev = readJsonlTail(path.join(dataDir, EVENTS_PREV_FILE), maxLines - curr.length);
   return [...prev, ...curr];
+}
+
+export function readTurnSteps(dataDir, activeConv = '', maxLines = 600) {
+  if (!dataDir) return [];
+  const sig = `${statKey(path.join(dataDir, EVENTS_FILE))}|${statKey(path.join(dataDir, EVENTS_PREV_FILE))}|${activeConv}|${maxLines}`;
+  const hit = turnStepsCache.get(dataDir);
+  if (hit && hit.sig === sig) {
+    return hit.steps;
+  }
+  const steps = turnSteps(readRecentEvents(dataDir, maxLines), activeConv);
+  turnStepsCache.set(dataDir, { sig, steps });
+  if (turnStepsCache.size > 16) {
+    const oldest = turnStepsCache.keys().next().value;
+    if (oldest !== undefined) turnStepsCache.delete(oldest);
+  }
+  return steps;
 }
 

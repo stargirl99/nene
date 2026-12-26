@@ -40,7 +40,15 @@ const REDACTED_ARG_KEYS = new Set([
 
 function extractArgFilePath(args) {
   if (!args || typeof args !== 'object') return '';
-  const raw = args.Path || args.path || args.TargetFile || args.AbsolutePath || args.File || '';
+  const raw =
+    args.Path ||
+    args.path ||
+    args.TargetFile ||
+    args.AbsolutePath ||
+    args.File ||
+    args.DirectoryPath ||
+    args.SearchPath ||
+    '';
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
@@ -106,12 +114,27 @@ export function toEvent(payload, now = Date.now()) {
   if (typeof payload.lastUserInput === 'string' && payload.lastUserInput.trim()) {
     ev.prompt = redactText(payload.lastUserInput.trim()).slice(0, 160);
   }
+  if (typeof payload.modelName === 'string') {
+    const m = payload.modelName.trim();
+    if (m && m.toLowerCase() !== 'auto') {
+      ev.model = m;
+    }
+  }
+  if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
+    ev.cwd = payload.cwd.trim();
+  }
+  if (typeof payload.stepIdx === 'number' && Number.isFinite(payload.stepIdx)) {
+    ev.stepIdx = Math.floor(payload.stepIdx);
+  }
 
   if (kind === 'invoke') {
     ev.inv = Number(payload.invocationNum || 0);
   } else if (kind === 'tool_pre' || kind === 'tool_post') {
     if (typeof payload.toolCall?.name === 'string' && payload.toolCall.name) {
       ev.tool = payload.toolCall.name;
+    }
+    if (typeof payload.toolCall?.id === 'string' && payload.toolCall.id.trim()) {
+      ev.callId = payload.toolCall.id.trim();
     }
     if (payload.toolCall?.args && typeof payload.toolCall.args === 'object') {
       const targetPath = extractArgFilePath(payload.toolCall.args);
@@ -127,6 +150,9 @@ export function toEvent(payload, now = Date.now()) {
     }
     if (typeof payload.error === 'string' && payload.error.trim()) {
       ev.error = truncateValue(redactText(payload.error.trim()));
+    }
+    if (typeof payload.fullyIdle === 'boolean') {
+      ev.fullyIdle = payload.fullyIdle;
     }
   }
 
@@ -165,7 +191,19 @@ function tryRotateEventsFile(dataDir, filePath, prevPath) {
     // Re-check size under lock so concurrent hooks cannot clobber events.1.jsonl with a freshly created file.
     const st2 = fs.statSync(filePath);
     if (st2.size >= ROTATE_BYTES) {
-      fs.renameSync(filePath, prevPath);
+      try {
+        fs.renameSync(filePath, prevPath);
+      } catch (err) {
+        // Windows renameSync can hit EPERM/EBUSY if a reader briefly holds prevPath.
+        if (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
+          try {
+            fs.copyFileSync(filePath, prevPath);
+            fs.truncateSync(filePath, 0);
+          } catch {
+            // defer rotation to next append
+          }
+        }
+      }
     }
   } catch {
     // file rotated away or transiently busy
@@ -185,12 +223,21 @@ function tryRotateEventsFile(dataDir, filePath, prevPath) {
 
 export function appendEvent(dataDir, ev) {
   if (!dataDir || !ev) return;
-  fs.mkdirSync(dataDir, { recursive: true });
   const filePath = path.join(dataDir, EVENTS_FILE);
   const prevPath = path.join(dataDir, EVENTS_PREV_FILE);
 
   tryRotateEventsFile(dataDir, filePath, prevPath);
 
-  fs.appendFileSync(filePath, `${JSON.stringify(ev)}\n`, 'utf8');
+  const line = `${JSON.stringify(ev)}\n`;
+  try {
+    fs.appendFileSync(filePath, line, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.appendFileSync(filePath, line, 'utf8');
+    } else {
+      throw err;
+    }
+  }
 }
 

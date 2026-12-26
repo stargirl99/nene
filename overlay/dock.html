@@ -15,6 +15,7 @@
           <span id="dock-glyph" class="dock-glyph" aria-hidden="true">·</span>
           <span id="dock-tag" class="dock-tag">idle</span>
           <span class="dock-caret" aria-hidden="true">▍</span>
+          <span id="dock-sprint-pill" class="dock-sprint-pill" hidden></span>
           <span id="dock-level" class="dock-level">lv 1</span>
           <button id="dock-focus-btn" class="dock-icon-btn" type="button" aria-pressed="false" title="toggle focus mode" aria-label="toggle focus mode"></button>
         </div>
@@ -24,8 +25,14 @@
     </div>
     <div id="dock-expand" class="dock-expand" hidden></div>
     <div class="dock-footer">
-      <div id="dock-dots" class="dock-dots" aria-label="turn progress"></div>
-      <div id="dock-babies" class="dock-babies" aria-label="away subagents"></div>
+      <div class="dock-footer-row dock-footer-top">
+        <div id="dock-dots" class="dock-dots" aria-label="turn progress"></div>
+        <div id="dock-tele" class="dock-tele" aria-label="usage telemetry"></div>
+      </div>
+      <div id="dock-footer-bottom" class="dock-footer-row dock-footer-bottom" hidden>
+        <div id="dock-pills" class="dock-pills"></div>
+        <div id="dock-babies" class="dock-babies" aria-label="active swarm workers"></div>
+      </div>
     </div>
   </div>
   <script>/*__DOCK_JS__*/</script>

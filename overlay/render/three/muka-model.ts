@@ -1,15 +1,17 @@
 import * as THREE from 'three';
+import { ACCESSORY_PALETTES } from '../../../ui-shared/wardrobe-palettes.mjs';
 import type { MukaMode, Vec } from '../../actor/types.ts';
 import { resolveMukaSkinPalette } from '../types.ts';
 import { createMukaFaceDecal, type MukaFaceExpr } from './face.ts';
 import { addOutline, PALETTE, toon } from './materials.ts';
-import { toWorld } from './scene.ts';
 import { Spring } from './spring.ts';
 
 export interface MukaExtras {
   wrench: boolean;
   scoreboard: string | null;
   bowtie: boolean;
+  hat?: 'crown' | 'beanie' | null;
+  accentColor?: string | null;
   hatching?: boolean;
 }
 
@@ -39,6 +41,84 @@ const BODY_COUNT = 6;
 const LEG_INSTANCES = BODY_COUNT * 2;
 // Foreground layer sits in front of Nene's ~[-38, +38] z-envelope so Muka never clips into her.
 const MUKA_Z_BASE = 46;
+
+// Ref-counted shared immutable geometries per scale so spawning 6 Baby Mukas allocates zero duplicate buffers.
+interface MukaSharedGeos {
+  refs: number;
+  shadow: THREE.CircleGeometry;
+  gloss: THREE.CircleGeometry;
+  head: THREE.SphereGeometry;
+  headHit: THREE.SphereGeometry;
+  segHit: THREE.SphereGeometry;
+  antBase: THREE.CapsuleGeometry;
+  antTip: THREE.CapsuleGeometry;
+  antBobble: THREE.SphereGeometry;
+  thigh: THREE.CapsuleGeometry;
+  shin: THREE.CapsuleGeometry;
+  segs: THREE.SphereGeometry[];
+  stripes: THREE.TorusGeometry[];
+  cercus: THREE.CapsuleGeometry;
+  bandana: THREE.TorusGeometry;
+  shell: THREE.SphereGeometry;
+  shellRim: THREE.TorusGeometry;
+  all: THREE.BufferGeometry[];
+}
+
+const sharedGeoPool = new Map<string, MukaSharedGeos>();
+
+function acquireSharedGeos(scale: number): { key: string; geos: MukaSharedGeos } {
+  const key = scale.toFixed(3);
+  const existing = sharedGeoPool.get(key);
+  if (existing) {
+    existing.refs++;
+    return { key, geos: existing };
+  }
+  const all: THREE.BufferGeometry[] = [];
+  const reg = <T extends THREE.BufferGeometry>(g: T): T => {
+    all.push(g);
+    return g;
+  };
+  const segs: THREE.SphereGeometry[] = [];
+  const stripes: THREE.TorusGeometry[] = [];
+  for (let i = 0; i < BODY_COUNT; i++) {
+    const r = (8.2 - (i * 2.2) / (BODY_COUNT - 1)) * scale;
+    segs.push(reg(new THREE.SphereGeometry(r, 14, 12)));
+    // Dorsal saddle arc (1.05*PI across top carapace instead of full belly ring)
+    stripes.push(reg(new THREE.TorusGeometry(r * 0.96, 0.95 * scale, 6, 14, Math.PI * 1.05)));
+  }
+  const geos: MukaSharedGeos = {
+    refs: 1,
+    shadow: reg(new THREE.CircleGeometry(15 * scale, 16)),
+    gloss: reg(new THREE.CircleGeometry(2.1 * scale, 10)),
+    head: reg(new THREE.SphereGeometry(9.2 * scale, 16, 14)),
+    headHit: reg(new THREE.SphereGeometry(14 * scale, 8, 8)),
+    segHit: reg(new THREE.SphereGeometry(12 * scale, 8, 8)),
+    antBase: reg(new THREE.CapsuleGeometry(0.95 * scale, 4.4 * scale, 4, 8)),
+    antTip: reg(new THREE.CapsuleGeometry(0.72 * scale, 3.8 * scale, 4, 8)),
+    antBobble: reg(new THREE.SphereGeometry(1.9 * scale, 8, 8)),
+    thigh: reg(new THREE.CapsuleGeometry(1.05 * scale, 4.0 * scale, 4, 8)),
+    shin: reg(new THREE.CapsuleGeometry(0.9 * scale, 3.4 * scale, 4, 8)),
+    segs,
+    stripes,
+    cercus: reg(new THREE.CapsuleGeometry(0.65 * scale, 3.8 * scale, 4, 6)),
+    bandana: reg(new THREE.TorusGeometry(8.1 * scale, 1.35 * scale, 6, 16)),
+    shell: reg(new THREE.SphereGeometry(12.2 * scale, 14, 10, 0, Math.PI * 2, Math.PI * 0.48, Math.PI * 0.52)),
+    shellRim: reg(new THREE.TorusGeometry(12.0 * scale, 1.1 * scale, 6, 16)),
+    all,
+  };
+  sharedGeoPool.set(key, geos);
+  return { key, geos };
+}
+
+function releaseSharedGeos(key: string): void {
+  const entry = sharedGeoPool.get(key);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    for (const g of entry.all) g.dispose();
+    sharedGeoPool.delete(key);
+  }
+}
 
 function makeScoreboardTexture(text: string): THREE.Texture {
   if (typeof document === 'undefined') {
@@ -72,6 +152,7 @@ export function buildMuka(scale = 1): MukaRig {
     disposables.push(x);
     return x;
   };
+  const { key: sharedKey, geos } = acquireSharedGeos(scale);
 
   const root = new THREE.Group();
   root.name = 'muka_root';
@@ -86,7 +167,6 @@ export function buildMuka(scale = 1): MukaRig {
   );
   const hitSpheres: THREE.Mesh[] = [];
 
-  // Subtle ground contact shadow blob beneath Muka
   const shadowMat = track(
     new THREE.MeshBasicMaterial({
       color: 0x090a10,
@@ -95,13 +175,12 @@ export function buildMuka(scale = 1): MukaRig {
       depthWrite: false,
     })
   );
-  const contactShadow = new THREE.Mesh(track(new THREE.CircleGeometry(15 * scale, 16)), shadowMat);
+  const contactShadow = new THREE.Mesh(geos.shadow, shadowMat);
   contactShadow.scale.set(1.5, 0.45, 1);
   contactShadow.position.set(0, 0, MUKA_Z_BASE - 6);
   contactShadow.visible = false;
   root.add(contactShadow);
 
-  // Glossy dorsal specular dot material
   const glossMat = track(
     new THREE.MeshBasicMaterial({
       color: 0xfff4de,
@@ -110,7 +189,6 @@ export function buildMuka(scale = 1): MukaRig {
       depthWrite: false,
     })
   );
-  const glossGeo = track(new THREE.CircleGeometry(2.1 * scale, 10));
 
   // Per-rig uncached toon materials so setSkin() recolors cleanly without mutating shared cache.
   const headMat = track(toon(PALETTE.mukaHead, {}));
@@ -119,19 +197,16 @@ export function buildMuka(scale = 1): MukaRig {
   const stripeMat = track(toon(PALETTE.amber, {}));
   const legMat = track(toon(PALETTE.mukaLegs, {}));
   const antBobbleMat = track(toon(PALETTE.amber, {}));
+  const bandanaMat = track(toon(PALETTE.sage, {}));
 
-  // Head segment (r = 9.2 * scale)
   const headGroup = new THREE.Group();
   headGroup.name = 'muka_head_group';
-  const headMesh = addOutline(
-    new THREE.Mesh(track(new THREE.SphereGeometry(9.2 * scale, 16, 14)), headMat),
-    1.2 * scale
-  );
+  const headMesh = addOutline(new THREE.Mesh(geos.head, headMat), 1.2 * scale);
   headMesh.name = 'muka_head_mesh';
   headMesh.scale.set(1.06, 0.95, 0.96);
   headGroup.add(headMesh);
 
-  const headGloss = new THREE.Mesh(glossGeo, glossMat);
+  const headGloss = new THREE.Mesh(geos.gloss, glossMat);
   headGloss.scale.set(1.3, 0.72, 1);
   headGloss.position.set(-2.4 * scale, 5.4 * scale, 7.6 * scale);
   headGroup.add(headGloss);
@@ -140,31 +215,35 @@ export function buildMuka(scale = 1): MukaRig {
   face.mesh.scale.setScalar(scale);
   headGroup.add(face.mesh);
 
-  const headHit = new THREE.Mesh(track(new THREE.SphereGeometry(14 * scale, 8, 8)), hitMat);
+  const headHit = new THREE.Mesh(geos.headHit, hitMat);
   headHit.name = 'muka_hit_0';
   headGroup.add(headHit);
   hitSpheres.push(headHit);
 
-  // Zero-alloc 2-joint tapered capsule antennae (base -> tip pivot + bobble)
-  const antBaseGeo = track(new THREE.CapsuleGeometry(0.95 * scale, 4.4 * scale, 4, 8));
-  const antTipGeo = track(new THREE.CapsuleGeometry(0.72 * scale, 3.8 * scale, 4, 8));
-  const antBobbleGeo = track(new THREE.SphereGeometry(1.9 * scale, 8, 8));
+  // Worker bandana collar (distinct accent color per swarm Baby Muka)
+  const bandana = addOutline(new THREE.Mesh(geos.bandana, bandanaMat), 0.55 * scale);
+  bandana.name = 'muka_bandana';
+  bandana.rotation.x = Math.PI / 2;
+  bandana.position.set(0, -6.5 * scale, 0);
+  bandana.visible = false;
+  headGroup.add(bandana);
 
+  // Zero-alloc 2-joint tapered capsule antennae
   const buildAntenna = (side: -1 | 1) => {
     const basePivot = new THREE.Group();
     basePivot.position.set(side * 3.4 * scale, 7.2 * scale, 1.8 * scale);
     basePivot.rotation.z = -side * 0.36;
 
-    const baseSeg = addOutline(new THREE.Mesh(antBaseGeo, legMat), 0.45 * scale);
+    const baseSeg = addOutline(new THREE.Mesh(geos.antBase, legMat), 0.45 * scale);
     baseSeg.position.set(0, 3.0 * scale, 0);
     basePivot.add(baseSeg);
 
     const tipPivot = new THREE.Group();
     tipPivot.position.set(0, 5.6 * scale, 0.6 * scale);
     tipPivot.rotation.z = -side * 0.28;
-    const tipSeg = addOutline(new THREE.Mesh(antTipGeo, legMat), 0.38 * scale);
+    const tipSeg = addOutline(new THREE.Mesh(geos.antTip, legMat), 0.38 * scale);
     tipSeg.position.set(0, 2.5 * scale, 0);
-    const bobble = new THREE.Mesh(antBobbleGeo, antBobbleMat);
+    const bobble = new THREE.Mesh(geos.antBobble, antBobbleMat);
     bobble.position.set(0, 5.0 * scale, 0.4 * scale);
     tipPivot.add(tipSeg, bobble);
     basePivot.add(tipPivot);
@@ -176,7 +255,6 @@ export function buildMuka(scale = 1): MukaRig {
   const antRigL = buildAntenna(-1);
   const antRigR = buildAntenna(1);
 
-  // Wrench prop
   const wrench = new THREE.Group();
   const wShaft = addOutline(
     new THREE.Mesh(track(new THREE.BoxGeometry(10 * scale, 2.6 * scale, 2.2 * scale)), toon(PALETTE.amber)),
@@ -193,35 +271,81 @@ export function buildMuka(scale = 1): MukaRig {
   wrench.visible = false;
   headGroup.add(wrench);
 
-  // Bowtie (wardrobe)
+  // Bowtie with golden amber center knot
   const bowtie = new THREE.Group();
-  const bowL = addOutline(
-    new THREE.Mesh(track(new THREE.ConeGeometry(3.6 * scale, 5.5 * scale, 4)), toon(PALETTE.terracotta)),
-    0.6 * scale
-  );
+  bowtie.name = 'muka_bowtie';
+  const bowWingGeo = track(new THREE.ConeGeometry(3.4 * scale, 5.4 * scale, 8));
+  const bowL = addOutline(new THREE.Mesh(bowWingGeo, toon(ACCESSORY_PALETTES['muka-bowtie'].main)), 0.55 * scale);
   bowL.rotation.z = -Math.PI / 2;
-  bowL.position.x = -2.6 * scale;
-  const bowR = addOutline(
-    new THREE.Mesh(track(new THREE.ConeGeometry(3.6 * scale, 5.5 * scale, 4)), toon(PALETTE.terracotta)),
-    0.6 * scale
-  );
+  bowL.position.x = -2.9 * scale;
+  const bowR = addOutline(new THREE.Mesh(bowWingGeo, toon(ACCESSORY_PALETTES['muka-bowtie'].main)), 0.55 * scale);
   bowR.rotation.z = Math.PI / 2;
-  bowR.position.x = 2.6 * scale;
-  bowtie.add(bowL, bowR);
-  bowtie.position.set(0, -8.5 * scale, 5 * scale);
+  bowR.position.x = 2.9 * scale;
+  const bowKnot = addOutline(
+    new THREE.Mesh(track(new THREE.SphereGeometry(2.0 * scale, 10, 8)), toon(ACCESSORY_PALETTES['muka-bowtie'].knot)),
+    0.45 * scale
+  );
+  bowtie.add(bowL, bowR, bowKnot);
+  bowtie.position.set(0, -8.5 * scale, 5.2 * scale);
   bowtie.visible = false;
   headGroup.add(bowtie);
 
-  // Half-sphere eggshell prop for hatching baby Mukas
+  // Tiny brass crown (new Muka item)
+  const crown = new THREE.Group();
+  crown.name = 'muka_crown';
+  const crownBand = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(5.0 * scale, 4.6 * scale, 3.2 * scale, 12)), toon(ACCESSORY_PALETTES['muka-crown'].main)),
+    0.55 * scale
+  );
+  const crownPeakGeo = track(new THREE.ConeGeometry(1.5 * scale, 3.2 * scale, 6));
+  const crownMat = toon(ACCESSORY_PALETTES['muka-crown'].main);
+  for (let p = 0; p < 5; p++) {
+    const a = (p / 5) * Math.PI * 2;
+    const peak = new THREE.Mesh(crownPeakGeo, crownMat);
+    peak.position.set(Math.cos(a) * 4.2 * scale, 2.8 * scale, Math.sin(a) * 4.2 * scale);
+    crown.add(peak);
+  }
+  const crownGem = new THREE.Mesh(
+    track(new THREE.SphereGeometry(1.2 * scale, 8, 8)),
+    toon(ACCESSORY_PALETTES['muka-crown'].gem)
+  );
+  crownGem.position.set(0, 0.2 * scale, 4.9 * scale);
+  crown.add(crownBand, crownGem);
+  crown.position.set(0, 9.6 * scale, 0.5 * scale);
+  crown.visible = false;
+  headGroup.add(crown);
+
+  // Tiny knit beanie (new Muka item)
+  const miniBeanie = new THREE.Group();
+  miniBeanie.name = 'muka_beanie';
+  const mbDome = addOutline(
+    new THREE.Mesh(
+      track(new THREE.SphereGeometry(8.8 * scale, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.48)),
+      toon(ACCESSORY_PALETTES['muka-beanie'].dome)
+    ),
+    0.7 * scale
+  );
+  const mbBrim = addOutline(
+    new THREE.Mesh(track(new THREE.TorusGeometry(8.4 * scale, 1.7 * scale, 8, 16)), toon(ACCESSORY_PALETTES['muka-beanie'].brim)),
+    0.55 * scale
+  );
+  mbBrim.rotation.x = Math.PI / 2;
+  mbBrim.position.y = 0.6 * scale;
+  const mbPom = addOutline(
+    new THREE.Mesh(track(new THREE.SphereGeometry(2.5 * scale, 8, 8)), toon(ACCESSORY_PALETTES['muka-beanie'].pom)),
+    0.5 * scale
+  );
+  mbPom.position.y = 9.4 * scale;
+  miniBeanie.add(mbDome, mbBrim, mbPom);
+  miniBeanie.position.set(0, 3.2 * scale, -0.5 * scale);
+  miniBeanie.visible = false;
+  headGroup.add(miniBeanie);
+
   const eggshell = new THREE.Group();
   eggshell.name = 'muka_eggshell';
-  const shellGeo = track(
-    new THREE.SphereGeometry(12.2 * scale, 14, 10, 0, Math.PI * 2, Math.PI * 0.48, Math.PI * 0.52)
-  );
   const shellMat = track(toon(PALETTE.cream, { side: THREE.DoubleSide }));
-  const shellMesh = addOutline(new THREE.Mesh(shellGeo, shellMat), 0.8 * scale);
-  const rimGeo = track(new THREE.TorusGeometry(12.0 * scale, 1.1 * scale, 6, 16));
-  const rimMesh = new THREE.Mesh(rimGeo, toon(PALETTE.terracotta));
+  const shellMesh = addOutline(new THREE.Mesh(geos.shell, shellMat), 0.8 * scale);
+  const rimMesh = new THREE.Mesh(geos.shellRim, toon(PALETTE.terracotta));
   rimMesh.rotation.x = Math.PI / 2;
   rimMesh.position.y = 0.4 * scale;
   eggshell.add(shellMesh, rimMesh);
@@ -229,7 +353,6 @@ export function buildMuka(scale = 1): MukaRig {
   eggshell.visible = false;
   headGroup.add(eggshell);
 
-  // Mini scoreboard held above head
   const scoreMat = track(new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   const scorePlane = new THREE.Mesh(track(new THREE.PlaneGeometry(38 * scale, 15 * scale)), scoreMat);
   scorePlane.position.set(0, 22 * scale, 4 * scale);
@@ -240,33 +363,39 @@ export function buildMuka(scale = 1): MukaRig {
 
   root.add(headGroup);
 
-  // 6 oblate pill body segments tapering 8.2 -> 6.0 with torus stripes + glossy dorsal dot
   const segGroups: THREE.Group[] = [];
   for (let i = 0; i < BODY_COUNT; i++) {
     const r = (8.2 - (i * 2.2) / (BODY_COUNT - 1)) * scale;
     const g = new THREE.Group();
     const segMat = i % 2 === 0 ? bodyEvenMat : bodyOddMat;
-    const sphere = addOutline(
-      new THREE.Mesh(track(new THREE.SphereGeometry(r, 14, 12)), segMat),
-      1.1 * scale
-    );
+    const sphere = addOutline(new THREE.Mesh(geos.segs[i], segMat), 1.1 * scale);
     sphere.scale.set(1.08, 0.92, 0.96);
 
-    const stripe = new THREE.Mesh(
-      track(new THREE.TorusGeometry(r * 0.95, 0.95 * scale, 6, 16)),
-      stripeMat
-    );
+    // Dorsal saddle stripe curving across top carapace
+    const stripe = new THREE.Mesh(geos.stripes[i], stripeMat);
     stripe.rotation.y = Math.PI / 2;
+    stripe.rotation.x = -Math.PI * 0.025;
     stripe.scale.set(1, 0.92, 1);
 
-    const spec = new THREE.Mesh(glossGeo, glossMat);
+    const spec = new THREE.Mesh(geos.gloss, glossMat);
     const sRatio = 0.85 - i * 0.06;
     spec.scale.set(sRatio * 1.1, sRatio * 0.65, 1);
     spec.position.set(0, r * 0.48, r * 0.78);
 
     g.add(sphere, stripe, spec);
 
-    const segHit = new THREE.Mesh(track(new THREE.SphereGeometry(12 * scale, 8, 8)), hitMat);
+    // Cute twin tail cerci on the last segment
+    if (i === BODY_COUNT - 1) {
+      const cercL = addOutline(new THREE.Mesh(geos.cercus, legMat), 0.35 * scale);
+      cercL.position.set(-r * 0.95, 2.2 * scale, 0);
+      cercL.rotation.z = 1.15;
+      const cercR = addOutline(new THREE.Mesh(geos.cercus, legMat), 0.35 * scale);
+      cercR.position.set(-r * 0.95, -2.2 * scale, 0);
+      cercR.rotation.z = 1.98;
+      g.add(cercL, cercR);
+    }
+
+    const segHit = new THREE.Mesh(geos.segHit, hitMat);
     segHit.name = `muka_hit_${i + 1}`;
     g.add(segHit);
     hitSpheres.push(segHit);
@@ -275,16 +404,11 @@ export function buildMuka(scale = 1): MukaRig {
     root.add(g);
   }
 
-  // Instanced capsule legs (12 thighs + 12 shins + shaded underside outline passes)
-  const thighGeo = track(new THREE.CapsuleGeometry(1.05 * scale, 4.0 * scale, 4, 8));
-  const shinGeo = track(new THREE.CapsuleGeometry(0.9 * scale, 3.4 * scale, 4, 8));
-  const legOutlineMat = track(
-    new THREE.MeshBasicMaterial({ color: new THREE.Color('#2B1D16') })
-  );
-  const thighMesh = track(new THREE.InstancedMesh(thighGeo, legMat, LEG_INSTANCES));
-  const shinMesh = track(new THREE.InstancedMesh(shinGeo, legMat, LEG_INSTANCES));
-  const thighShadeMesh = track(new THREE.InstancedMesh(thighGeo, legOutlineMat, LEG_INSTANCES));
-  const shinShadeMesh = track(new THREE.InstancedMesh(shinGeo, legOutlineMat, LEG_INSTANCES));
+  const legOutlineMat = track(new THREE.MeshBasicMaterial({ color: new THREE.Color('#2B1D16') }));
+  const thighMesh = track(new THREE.InstancedMesh(geos.thigh, legMat, LEG_INSTANCES));
+  const shinMesh = track(new THREE.InstancedMesh(geos.shin, legMat, LEG_INSTANCES));
+  const thighShadeMesh = track(new THREE.InstancedMesh(geos.thigh, legOutlineMat, LEG_INSTANCES));
+  const shinShadeMesh = track(new THREE.InstancedMesh(geos.shin, legOutlineMat, LEG_INSTANCES));
   root.add(thighShadeMesh, shinShadeMesh, thighMesh, shinMesh);
 
   const springL = new Spring(135, 10);
@@ -299,9 +423,11 @@ export function buildMuka(scale = 1): MukaRig {
   let legLenScale = 1;
   let smoothHeadYaw = 0;
   let smoothHeadBank = 0;
-  let prevHeadWorld: { x: number; y: number } | null = null;
+  let prevHeadWorldX = 0;
+  let hasPrevHead = false;
   let prevVx = 0;
   let validPoints = false;
+  let lastBandanaColor = '';
 
   return {
     root,
@@ -316,6 +442,7 @@ export function buildMuka(scale = 1): MukaRig {
       stripeMat.color.set(pal.stripe);
       legMat.color.set(pal.legs);
       antBobbleMat.color.set(pal.tip);
+      legOutlineMat.color.set(pal.legOutline || '#2B1D16');
     },
 
     update(points, gait, expr, extras) {
@@ -324,41 +451,55 @@ export function buildMuka(scale = 1): MukaRig {
       const dt = Math.min(0.1, Math.max(0.001, gait.t - lastT || 1 / 60));
       lastT = gait.t;
 
-      // Head position, velocity-driven yaw/bank (+-18 deg), and acceleration-driven antennae
-      const wHead = toWorld(points[0]);
-      const wSeg1 = toWorld(points[1]);
-      const vx = prevHeadWorld ? (wHead.x - prevHeadWorld.x) / dt : 0;
+      // Inline toWorld math avoids 15+ temporary { x, y } allocations per frame.
+      const wHeadX = points[0].x;
+      const wHeadY = points[0].y === 0 ? 0 : -points[0].y;
+      const wSeg1X = points[1].x;
+      const vx = hasPrevHead ? (wHeadX - prevHeadWorldX) / dt : 0;
       const ax = (vx - prevVx) / dt;
-      prevHeadWorld = { x: wHead.x, y: wHead.y };
+      prevHeadWorldX = wHeadX;
+      hasPrevHead = true;
       prevVx = vx;
 
-      const moveDirX = Math.abs(vx) > 6 ? Math.sign(vx) : Math.sign(wHead.x - wSeg1.x) || 1;
+      const moveDirX = Math.abs(vx) > 6 ? Math.sign(vx) : Math.sign(wHeadX - wSeg1X) || 1;
       const velFactor = Math.min(1, Math.abs(vx) / 140);
       const maxYaw = 18 * DEG2RAD;
       const targetYaw = moveDirX * (0.35 + 0.65 * velFactor) * maxYaw;
-      const targetBank = Math.max(-maxYaw, Math.min(maxYaw, -vx * 0.0012)) + Math.sin(gait.t * 3) * 4.5 * DEG2RAD;
+      const targetBank =
+        Math.max(-maxYaw, Math.min(maxYaw, -vx * 0.0012)) + Math.sin(gait.t * 3) * 4.5 * DEG2RAD;
       const headLerp = Math.min(1, dt * 10);
       smoothHeadYaw += (targetYaw - smoothHeadYaw) * headLerp;
       smoothHeadBank += (targetBank - smoothHeadBank) * headLerp;
 
-      headGroup.position.set(wHead.x, wHead.y, MUKA_Z_BASE + 1.5);
+      headGroup.position.set(wHeadX, wHeadY, MUKA_Z_BASE + 1.5);
       headGroup.rotation.set(0, smoothHeadYaw, smoothHeadBank);
       face.set(expr);
 
-      // Update contact shadow under body center
-      let sumX = wHead.x;
-      let minY = wHead.y;
+      let sumX = wHeadX;
+      let minY = wHeadY;
       for (let i = 1; i < 7; i++) {
-        const wp = toWorld(points[i]);
-        sumX += wp.x;
-        if (wp.y < minY) minY = wp.y;
+        const py = points[i].y === 0 ? 0 : -points[i].y;
+        sumX += points[i].x;
+        if (py < minY) minY = py;
       }
       contactShadow.visible = true;
       contactShadow.position.set(sumX / 7, minY - 7 * scale, MUKA_Z_BASE - 6);
 
       wrench.visible = Boolean(extras.wrench);
       bowtie.visible = Boolean(extras.bowtie);
+      crown.visible = extras.hat === 'crown';
+      miniBeanie.visible = extras.hat === 'beanie';
       eggshell.visible = Boolean(extras.hatching);
+
+      if (extras.accentColor) {
+        bandana.visible = true;
+        if (extras.accentColor !== lastBandanaColor) {
+          lastBandanaColor = extras.accentColor;
+          bandanaMat.color.set(extras.accentColor);
+        }
+      } else {
+        bandana.visible = false;
+      }
 
       if (extras.scoreboard) {
         scorePlane.visible = true;
@@ -373,7 +514,6 @@ export function buildMuka(scale = 1): MukaRig {
         scorePlane.visible = false;
       }
 
-      // Zero-alloc articulated spring antennae driven by head acceleration + curiosity wave
       const accelTilt = Math.max(-0.35, Math.min(0.35, -ax * 0.00035 - vx * 0.0009));
       const curiosity = gait.mode === 'curl' ? 0.1 : 0.24;
       const swayL = springL.step(accelTilt + Math.sin(gait.t * 4.5) * curiosity, dt);
@@ -386,27 +526,26 @@ export function buildMuka(scale = 1): MukaRig {
       antRigR.basePivot.rotation.z = -0.36 + swayR;
       antRigR.tipPivot.rotation.z = -0.28 + tipR * 0.65;
 
-      // Smooth leg tuck to 0.55x in curl mode
       const targetLegScale = gait.mode === 'curl' ? 0.55 : 1.0;
       legLenScale += (targetLegScale - legLenScale) * Math.min(1, dt * 10);
 
-      // Integrate leg phase smoothly by speed so legs never teleport when starting or stopping.
       const speedNorm = Math.max(0, Math.min(1, (gait.speed - 4) / 70));
       const legHz = gait.mode === 'curl' ? 1.8 : 3.2 + speedNorm * 11.5;
       const targetAmp = gait.mode === 'curl' ? 3 : 5 + speedNorm * 18;
       smoothAmp += (targetAmp - smoothAmp) * Math.min(1, dt * 10);
       legPhase += dt * legHz;
 
-      // Body segments (monotonic Z layering eliminates curl z-fighting) + instanced capsule legs
       for (let i = 0; i < BODY_COUNT; i++) {
         const ptIdx = i + 1;
-        const wCur = toWorld(points[ptIdx]);
-        const wPrev = toWorld(points[ptIdx - 1]);
+        const wCurX = points[ptIdx].x;
+        const wCurY = points[ptIdx].y === 0 ? 0 : -points[ptIdx].y;
+        const wPrevX = points[ptIdx - 1].x;
+        const wPrevY = points[ptIdx - 1].y === 0 ? 0 : -points[ptIdx - 1].y;
         const z = MUKA_Z_BASE - ptIdx * 0.75;
         const g = segGroups[i];
-        g.position.set(wCur.x, wCur.y, z);
+        g.position.set(wCurX, wCurY, z);
 
-        const ang = Math.atan2(wPrev.y - wCur.y, wPrev.x - wCur.x);
+        const ang = Math.atan2(wPrevY - wCurY, wPrevX - wCurX);
         g.rotation.z = ang;
 
         const r = (8.2 - (i * 2.2) / (BODY_COUNT - 1)) * scale;
@@ -422,12 +561,14 @@ export function buildMuka(scale = 1): MukaRig {
           const instIdx = i * 2 + sideIdx;
           const swingDeg = 35 + Math.sin(legPhase - ptIdx * 0.9 + sideIdx * Math.PI) * smoothAmp;
           const legAngle = ang + side * (Math.PI / 2 - swingDeg * DEG2RAD);
+          const cosL = Math.cos(legAngle);
+          const sinL = Math.sin(legAngle);
 
-          const hipX = wCur.x + perpX * side * r * 0.7;
-          const hipY = wCur.y + perpY * side * r * 0.7;
+          const hipX = wCurX + perpX * side * r * 0.7;
+          const hipY = wCurY + perpY * side * r * 0.7;
 
-          const tx = hipX + Math.cos(legAngle) * thighLen;
-          const ty = hipY + Math.sin(legAngle) * thighLen;
+          const tx = hipX + cosL * thighLen;
+          const ty = hipY + sinL * thighLen;
           dummy.position.set(tx, ty, z - 0.8);
           dummy.rotation.set(0, 0, legAngle - Math.PI / 2);
           dummy.scale.set(1, legLenScale, 1);
@@ -440,8 +581,8 @@ export function buildMuka(scale = 1): MukaRig {
           shadeDummy.updateMatrix();
           thighShadeMesh.setMatrixAt(instIdx, shadeDummy.matrix);
 
-          const kneeX = hipX + Math.cos(legAngle) * kneeDist;
-          const kneeY = hipY + Math.sin(legAngle) * kneeDist;
+          const kneeX = hipX + cosL * kneeDist;
+          const kneeY = hipY + sinL * kneeDist;
           const shinAngle = legAngle - side * 0.45;
           const sx = kneeX + Math.cos(shinAngle) * shinLen;
           const sy = kneeY + Math.sin(shinAngle) * shinLen;
@@ -469,6 +610,7 @@ export function buildMuka(scale = 1): MukaRig {
       face.dispose();
       if (scoreTex) scoreTex.dispose();
       for (const d of disposables) d.dispose();
+      releaseSharedGeos(sharedKey);
     },
   };
 }

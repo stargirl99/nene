@@ -89,7 +89,27 @@ export function createCalibrationUi(opts: {
 
   let veil: HTMLDivElement | null = null;
   let boxesLayer: HTMLDivElement | null = null;
+  let dragPreviewEl: HTMLDivElement | null = null;
   const chipEls = new Map<CalibRegion, HTMLButtonElement>();
+
+  function updateDragPreview() {
+    if (!dragPreviewEl) return;
+    if (!dragStart || !dragCurrent) {
+      dragPreviewEl.hidden = true;
+      return;
+    }
+    const rx = Math.min(dragStart.x, dragCurrent.x);
+    const ry = Math.min(dragStart.y, dragCurrent.y);
+    const rw = Math.abs(dragCurrent.x - dragStart.x);
+    const rh = Math.abs(dragCurrent.y - dragStart.y);
+    const meta = REGIONS.find((x) => x.id === selected)!;
+    dragPreviewEl.hidden = false;
+    dragPreviewEl.style.left = `${Math.round(rx)}px`;
+    dragPreviewEl.style.top = `${Math.round(ry)}px`;
+    dragPreviewEl.style.width = `${Math.round(rw)}px`;
+    dragPreviewEl.style.height = `${Math.round(rh)}px`;
+    dragPreviewEl.style.borderColor = meta.color;
+  }
 
   function renderDraftBoxes() {
     if (!boxesLayer) return;
@@ -115,27 +135,27 @@ export function createCalibrationUi(opts: {
       frag.appendChild(box);
     }
 
-    if (dragStart && dragCurrent) {
-      const rx = Math.min(dragStart.x, dragCurrent.x);
-      const ry = Math.min(dragStart.y, dragCurrent.y);
-      const rw = Math.abs(dragCurrent.x - dragStart.x);
-      const rh = Math.abs(dragCurrent.y - dragStart.y);
-      const meta = REGIONS.find((x) => x.id === selected)!;
-      const preview = document.createElement('div');
-      preview.className = 'calib-box dragging';
-      preview.style.left = `${Math.round(rx)}px`;
-      preview.style.top = `${Math.round(ry)}px`;
-      preview.style.width = `${Math.round(rw)}px`;
-      preview.style.height = `${Math.round(rh)}px`;
-      preview.style.borderColor = meta.color;
-      frag.appendChild(preview);
+    if (dragPreviewEl) {
+      frag.appendChild(dragPreviewEl);
     }
 
     boxesLayer.replaceChildren(frag);
+    updateDragPreview();
     for (const [id, btn] of chipEls.entries()) {
       btn.classList.toggle('active', id === selected);
       btn.classList.toggle('done', Boolean(draft[id]));
     }
+  }
+
+  function onWindowMouseMove(e: MouseEvent) {
+    if (!active || !dragStart) return;
+    dragCurrent = { x: e.clientX, y: e.clientY };
+    updateDragPreview();
+  }
+
+  function onWindowResize() {
+    if (!active) return;
+    renderDraftBoxes();
   }
 
   function onWindowMouseUp(e: MouseEvent) {
@@ -168,12 +188,15 @@ export function createCalibrationUi(opts: {
     dragStart = null;
     dragCurrent = null;
     window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('mousemove', onWindowMouseMove);
     window.removeEventListener('mouseup', onWindowMouseUp);
+    window.removeEventListener('resize', onWindowResize);
     if (veil) {
       veil.remove();
       veil = null;
     }
     boxesLayer = null;
+    dragPreviewEl = null;
     chipEls.clear();
     opts.onCaptureChange(false);
   }
@@ -242,10 +265,20 @@ export function createCalibrationUi(opts: {
     const actions = document.createElement('div');
     actions.className = 'calib-actions';
 
+    const clearOneBtn = document.createElement('button');
+    clearOneBtn.type = 'button';
+    clearOneBtn.className = 'calib-btn';
+    clearOneBtn.textContent = 'clear selected';
+    clearOneBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      delete draft[selected];
+      renderDraftBoxes();
+    });
+
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
     clearBtn.className = 'calib-btn';
-    clearBtn.textContent = 'clear';
+    clearBtn.textContent = 'clear all';
     clearBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       draft = {};
@@ -270,11 +303,15 @@ export function createCalibrationUi(opts: {
       finishSave();
     });
 
-    actions.append(clearBtn, cancelBtn, saveBtn);
+    actions.append(clearOneBtn, clearBtn, cancelBtn, saveBtn);
     bar.appendChild(actions);
 
     boxesLayer = document.createElement('div');
     boxesLayer.className = 'calib-boxes';
+
+    dragPreviewEl = document.createElement('div');
+    dragPreviewEl.className = 'calib-box dragging';
+    dragPreviewEl.hidden = true;
 
     veil.append(boxesLayer, bar);
     document.body.appendChild(veil);
@@ -284,16 +321,12 @@ export function createCalibrationUi(opts: {
       if ((e.target as HTMLElement)?.closest('.calib-bar')) return;
       dragStart = { x: e.clientX, y: e.clientY };
       dragCurrent = { x: e.clientX, y: e.clientY };
-      renderDraftBoxes();
+      updateDragPreview();
     });
 
-    veil.addEventListener('mousemove', (e) => {
-      if (!dragStart) return;
-      dragCurrent = { x: e.clientX, y: e.clientY };
-      renderDraftBoxes();
-    });
-
+    window.addEventListener('mousemove', onWindowMouseMove);
     window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('resize', onWindowResize);
     window.addEventListener('keydown', onKeyDown, true);
     renderDraftBoxes();
   }

@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveEffectiveAppearance } from '../ui-shared/appearance.mjs';
 import { loadPrefs, savePrefs } from '../overlay/prefs.mjs';
 import { getDiaryEntry } from '../server/diary.mjs';
 import { appendEvent } from '../server/events.mjs';
@@ -17,6 +18,7 @@ import {
   resolveDataDir,
   sanitizePrefsPatch,
 } from '../server/state.mjs';
+import { readAgentDetail } from '../server/swarm-watcher.mjs';
 import { readRecentEvents, turnSteps } from '../server/turn.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -61,7 +63,14 @@ public class MukaWin32 {
       if (!IsWindowVisible(h)) return true;
       var sb = new StringBuilder(256);
       GetWindowText(h, sb, sb.Capacity);
-      if (sb.ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) {
+      var title = sb.ToString();
+      if (title.Equals("Nene & Muka Overlay", StringComparison.OrdinalIgnoreCase)) return true;
+      if (title.Equals("Nene & Muka Dock", StringComparison.OrdinalIgnoreCase)) return true;
+      if (title.Equals("Nene & Muka Stream", StringComparison.OrdinalIgnoreCase)) return true;
+      if (title.StartsWith("Nene & Muka \u2014", StringComparison.OrdinalIgnoreCase)) return true;
+      if (title.StartsWith("Nene & Muka -", StringComparison.OrdinalIgnoreCase)) return true;
+      if (title.StartsWith("Nene & Muka Agent", StringComparison.OrdinalIgnoreCase)) return true;
+      if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) {
         found = h;
         return false;
       }
@@ -219,10 +228,22 @@ export function createFloatServer(opts = {}) {
   const onPing = typeof opts.onPing === 'function' ? opts.onPing : null;
 
   function getSnapshot() {
-    const snap = hydrateSnapshot(deriveSnapshot(loadSnapshot(dataDir).state));
-    const safePrefs = pickSafePrefs(loadPrefs(dataDir));
+    const now = Date.now();
+    const { state } = loadSnapshot(dataDir);
+    const fullPrefs = loadPrefs(dataDir);
+    const snap = hydrateSnapshot(deriveSnapshot(state, now), {
+      dataDir,
+      prefs: fullPrefs,
+      rawState: state,
+      stateRef: state,
+      ...(opts.brainRoots ? { brainRoots: opts.brainRoots } : {}),
+    });
+    const safePrefs = pickSafePrefs(fullPrefs);
     snap.prefs = safePrefs;
     snap.outfit = safePrefs.outfit;
+    if (!snap.appearance) {
+      snap.appearance = resolveEffectiveAppearance(fullPrefs, snap, now);
+    }
     return snap;
   }
 
@@ -279,6 +300,29 @@ export function createFloatServer(opts = {}) {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/agent-detail') {
+        const agentId = (url.searchParams.get('id') || '').trim();
+        if (!agentId) {
+          sendJson(res, { ok: false, error: 'missing id' }, 400);
+          return;
+        }
+        const { state } = loadSnapshot(dataDir);
+        const detail = readAgentDetail({
+          transcriptPath: state.transcriptPath || '',
+          activeConv: state.activeConv || '',
+          childId: agentId,
+          id: agentId,
+          streamSafe: false,
+          ...(opts.brainRoots ? { brainRoots: opts.brainRoots } : {}),
+        });
+        if (!detail) {
+          sendJson(res, { ok: false, error: 'agent not found' }, 404);
+          return;
+        }
+        sendJson(res, detail);
+        return;
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/prefs') {
         sendJson(res, pickSafePrefs(loadPrefs(dataDir)));
         return;
@@ -288,7 +332,7 @@ export function createFloatServer(opts = {}) {
         const body = await readJsonBody(req);
         const { state } = loadSnapshot(dataDir);
         const patch = sanitizePrefsPatch(body, state);
-        savePrefs(dataDir, patch);
+        savePrefs(dataDir, patch, { updatedBy: 'float' });
         sendJson(res, getSnapshot());
         return;
       }

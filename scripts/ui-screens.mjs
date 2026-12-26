@@ -51,7 +51,7 @@ let activePrefs = {
   onlyInAntigravity: true,
   streamWindow: false,
   streamBg: 'transparent',
-  outfit: { head: 'cat-ears', neck: 'scarf', muka: null },
+  outfit: { head: 'cat-ears', neck: 'scarf', outerwear: null, hoodie: null, muka: null, desk: null, mukaSkin: null },
   layout: null,
   breakNudges: true,
   autostart: true,
@@ -156,7 +156,7 @@ async function capturePanes() {
 async function captureOverlayViews() {
   const win = new BrowserWindow({
     width: 720,
-    height: 440,
+    height: 600,
     show: false,
     backgroundColor: '#18181D',
     webPreferences: {
@@ -171,10 +171,10 @@ async function captureOverlayViews() {
   try {
     activePrefs = { ...activePrefs, streamWindow: false, streamBg: 'transparent', roam: false };
     await win.loadFile(path.join(root, 'dist', 'overlay.html'));
-    win.webContents.send('muka:bounds', { width: 720, height: 440 });
+    win.webContents.send('muka:bounds', { width: 720, height: 600 });
     win.webContents.send('muka:prefs-changed', activePrefs);
     win.webContents.send('muka:visibility', true);
-    win.webContents.send('muka:summon', { x: 360, y: 400 });
+    win.webContents.send('muka:summon', { x: 360, y: 550 });
 
     // 1. bubble-coding (+ work card)
     win.webContents.send('muka:state', fixtures.coding);
@@ -207,7 +207,7 @@ async function captureOverlayViews() {
     await wait(250);
     await snapWindow(win, 'menu-care');
 
-    // 5. menu-care, menu-closet & menu-settings (assert no vertical overflow inside <=296px)
+    // 5. menu-care, menu-closet & menu-settings (assert no vertical overflow inside <=540px)
     const menuMetrics = await win.webContents.executeJavaScript(`
       (() => {
         const measure = (tabId) => {
@@ -228,7 +228,7 @@ async function captureOverlayViews() {
       })();
     `);
     for (const [tabName, m] of Object.entries(menuMetrics)) {
-      if (m.menuHeight > 296 || m.scrollHeight > m.clientHeight) {
+      if (m.menuHeight > 540 || m.scrollHeight > m.clientHeight) {
         throw new Error(`menu-${tabName} overflow: ${JSON.stringify(m)}`);
       }
       console.log(`menu-${tabName} metrics: height=${m.menuHeight}px scroll=${m.scrollHeight}/${m.clientHeight}px`);
@@ -242,8 +242,8 @@ async function captureOverlayViews() {
 
 async function captureDock() {
   const win = new BrowserWindow({
-    width: 316,
-    height: 144,
+    width: 336,
+    height: 212,
     show: false,
     backgroundColor: '#131216',
     webPreferences: {

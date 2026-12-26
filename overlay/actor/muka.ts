@@ -3,10 +3,11 @@ import type { MascotState, MukaMode, PoseId, Vec } from './types.ts';
 const SEGMENT_COUNT = 7;
 
 export function createInitialMuka(origin: Vec, spacing = 11): Vec[] {
-  return Array.from({ length: SEGMENT_COUNT }, (_, i) => ({
-    x: origin.x + i * spacing,
-    y: origin.y,
-  }));
+  const out: Vec[] = new Array(SEGMENT_COUNT);
+  for (let i = 0; i < SEGMENT_COUNT; i++) {
+    out[i] = { x: origin.x + i * spacing, y: origin.y };
+  }
+  return out;
 }
 
 export function chainFollow(points: Vec[], head: Vec, spacing = 11): Vec[] {
@@ -27,9 +28,10 @@ export function chainFollow(points: Vec[], head: Vec, spacing = 11): Vec[] {
     if (dist < 1e-4) {
       next[i] = { x: prev.x + spacing, y: prev.y };
     } else {
+      const inv = spacing / dist;
       next[i] = {
-        x: prev.x + (dx / dist) * spacing,
-        y: prev.y + (dy / dist) * spacing,
+        x: prev.x + dx * inv,
+        y: prev.y + dy * inv,
       };
     }
   }
@@ -57,12 +59,16 @@ export function mukaModeForState(state: MascotState, behaviorId: string, pose?: 
   return 'follow';
 }
 
+function clampCoord(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
 function clampToBounds(p: Vec, bounds?: { w: number; h: number }): Vec {
   if (!bounds) return p;
   const pad = 14;
   return {
-    x: Math.max(pad, Math.min(Math.max(pad, bounds.w - pad), p.x)),
-    y: Math.max(pad, Math.min(Math.max(pad, bounds.h - pad), p.y)),
+    x: clampCoord(p.x, pad, Math.max(pad, bounds.w - pad)),
+    y: clampCoord(p.y, pad, Math.max(pad, bounds.h - pad)),
   };
 }
 
@@ -94,7 +100,6 @@ export function mukaStep(
       bounds
     );
     const distToCenter = Math.hypot(center.x - cur[0].x, center.y - cur[0].y);
-    // Crawl smoothly to the curl spot with body trailing behind before coiling up.
     if (distToCenter > 26) {
       const nextHead = clampToBounds(steerToward(cur[0], center, 6, 440, dt), bounds);
       return chainFollow(cur, nextHead, 11);
@@ -105,76 +110,91 @@ export function mukaStep(
       const r = 12.5 - i * 1.25;
       const tx = center.x + Math.cos(ang) * r;
       const ty = center.y + Math.sin(ang) * r * 0.76;
-      out[i] = {
-        x: cur[i].x + (tx - cur[i].x) * lerp,
-        y: cur[i].y + (ty - cur[i].y) * lerp,
-      };
+      let nx = cur[i].x + (tx - cur[i].x) * lerp;
+      let ny = cur[i].y + (ty - cur[i].y) * lerp;
+      // Keep adjacent segments from overstretching while coiling into the spiral.
+      if (i > 0) {
+        const dx = nx - out[i - 1].x;
+        const dy = ny - out[i - 1].y;
+        const d = Math.hypot(dx, dy);
+        if (d > 11.5) {
+          const s = 11.5 / d;
+          nx = out[i - 1].x + dx * s;
+          ny = out[i - 1].y + dy * s;
+        }
+      }
+      out[i] = { x: nx, y: ny };
     }
     return out;
   }
 
-  let targetHead: Vec;
+  let targetX: number;
+  let targetY: number;
   let headSpeed: number;
   let maxSpeed: number;
+
   if (mode === 'head') {
-    targetHead = { x: nene.pos.x, y: nene.pos.y - 106 };
+    // Perched on Nene's hair crown instead of obscuring eyes/bangs.
+    targetX = nene.pos.x;
+    targetY = nene.pos.y - 122;
     headSpeed = 8;
     maxSpeed = 320;
   } else if (mode === 'beside') {
-    targetHead = { x: nene.pos.x + nene.facing * 52, y: nene.pos.y - 4 };
+    targetX = nene.pos.x + nene.facing * 52;
+    targetY = nene.pos.y - 4;
     headSpeed = 6;
     maxSpeed = 280;
   } else if (mode === 'scurry') {
-    targetHead = {
-      x: nene.pos.x + Math.sin(t * 3.4) * 48,
-      y: nene.pos.y - 6 - Math.abs(Math.sin(t * 6.8)) * 10,
-    };
+    targetX = nene.pos.x + Math.sin(t * 3.4) * 48;
+    targetY = nene.pos.y - 6 - Math.abs(Math.sin(t * 6.8)) * 10;
     headSpeed = 12;
     maxSpeed = 380;
   } else if (mode === 'target') {
-    targetHead = target ? { x: target.x, y: target.y } : { x: cur[0].x, y: cur[0].y };
+    targetX = target ? target.x : cur[0].x;
+    targetY = target ? target.y : cur[0].y;
     headSpeed = 5;
     maxSpeed = 260;
   } else if (mode === 'spin') {
-    const center = target ?? cur[0];
-    targetHead = {
-      x: center.x + Math.cos(t * 9) * 16,
-      y: center.y + Math.sin(t * 9) * 16,
-    };
+    const cx = target ? target.x : cur[0].x;
+    const cy = target ? target.y : cur[0].y;
+    targetX = cx + Math.cos(t * 9) * 16;
+    targetY = cy + Math.sin(t * 9) * 16;
     headSpeed = 20;
     maxSpeed = 480;
   } else if (mode === 'nudge') {
-    targetHead = {
-      x: nene.pos.x + nene.facing * 30,
-      y: nene.pos.y - 22 + Math.sin(t * 9) * 6,
-    };
+    targetX = nene.pos.x + nene.facing * 30;
+    targetY = nene.pos.y - 22 + Math.sin(t * 9) * 6;
     headSpeed = 10;
     maxSpeed = 320;
   } else {
-    // Follow mode: trail behind Nene along her current surface (wall or horizontal).
     if (nene.pose === 'climb') {
-      targetHead = { x: nene.pos.x, y: nene.pos.y + 52 };
+      targetX = nene.pos.x;
+      targetY = nene.pos.y + 52;
     } else if (nene.pose === 'hang') {
-      targetHead = { x: nene.pos.x - nene.facing * 42, y: nene.pos.y + 4 };
+      // Trail neatly beside her ceiling hands without overlapping them.
+      targetX = nene.pos.x - nene.facing * 54;
+      targetY = nene.pos.y + 6;
     } else {
-      targetHead = { x: nene.pos.x - nene.facing * 56, y: nene.pos.y - 4 };
+      targetX = nene.pos.x - nene.facing * 56;
+      targetY = nene.pos.y - 4;
     }
     headSpeed = 6;
     maxSpeed = 300;
   }
 
-  const clampedTarget = clampToBounds(targetHead, bounds);
+  const clampedTarget = clampToBounds({ x: targetX, y: targetY }, bounds);
   const nextHead = clampToBounds(steerToward(cur[0], clampedTarget, headSpeed, maxSpeed, dt), bounds);
 
-  // Relax ground trailing segments onto the floor only once Muka's head is actually near floor level,
-  // so descending from a work card or Nene's head trails smoothly through the air instead of snapping.
-  const floorY = clampToBounds({ x: nextHead.x, y: nene.pos.y - 4 }, bounds).y;
+  const floorY = bounds
+    ? clampCoord(nene.pos.y - 4, 14, Math.max(14, bounds.h - 14))
+    : nene.pos.y - 4;
   const nearFloor = Math.abs(nextHead.y - floorY) < 28;
   const isTargetFloorWalk = mode === 'target' && Math.abs(clampedTarget.y - (nene.pos.y - 4)) < 30;
   const isGroundWalk =
     nearFloor &&
     (isTargetFloorWalk ||
       ((mode === 'follow' || mode === 'beside') && nene.pose !== 'climb' && nene.pose !== 'hang'));
+
   if (isGroundWalk) {
     const headDx = nextHead.x - cur[0].x;
     const speedPx = dt > 1e-4 ? Math.abs(headDx) / dt : 0;
@@ -183,21 +203,28 @@ export function mukaStep(
     const yLerp = Math.min(1, dt * 10);
     const xUnrollLerp = Math.min(1, dt * 6);
 
-    const relaxed: Vec[] = new Array(SEGMENT_COUNT);
-    relaxed[0] = cur[0];
+    const out: Vec[] = new Array(SEGMENT_COUNT);
+    out[0] = nextHead;
     for (let i = 1; i < SEGMENT_COUNT; i++) {
       const idealX = nextHead.x + trailDir * i * 11;
       const idealY = floorY - Math.max(0, Math.sin(t * 9 - i * 0.85)) * wiggleAmp;
-      // Gently pull folded/curled segments back behind the head without snapping normal trails.
       const alongTrail = (cur[i].x - nextHead.x) * trailDir;
-      const isFolded = alongTrail < i * 7.5;
-      const rx = isFolded ? cur[i].x + (idealX - cur[i].x) * xUnrollLerp : cur[i].x;
+      const rx = alongTrail < i * 7.5 ? cur[i].x + (idealX - cur[i].x) * xUnrollLerp : cur[i].x;
       const ry = cur[i].y + (idealY - cur[i].y) * yLerp;
-      relaxed[i] = { x: rx, y: ry };
+
+      const prevSeg = out[i - 1];
+      const dx = rx - prevSeg.x;
+      const dy = ry - prevSeg.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1e-4) {
+        out[i] = { x: prevSeg.x + 11, y: prevSeg.y };
+      } else {
+        const inv = 11 / dist;
+        out[i] = { x: prevSeg.x + dx * inv, y: prevSeg.y + dy * inv };
+      }
     }
-    return chainFollow(relaxed, nextHead, 11);
+    return out;
   }
 
   return chainFollow(cur, nextHead, 11);
 }
-

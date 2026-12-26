@@ -17,6 +17,8 @@ export const LINTED = [
   'overlay/overlay.html',
   'overlay/dock.css',
   'overlay/dock.html',
+  'overlay/agent.css',
+  'overlay/agent.html',
 ];
 
 const ALL_CAPS_ALLOWLIST = new Set(['OBS', 'HTML', 'UTF']);

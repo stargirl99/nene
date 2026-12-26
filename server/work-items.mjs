@@ -52,48 +52,79 @@ export function lineDiff(before, after) {
   const a = splitLines(before);
   const b = splitLines(after);
 
-  if (a.length > 300 || b.length > 300) {
-    return [
-      ...a.map((text) => ({ op: '-', text })),
-      ...b.map((text) => ({ op: '+', text })),
-    ];
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) {
+    prefix++;
   }
 
-  const m = a.length;
-  const n = b.length;
-  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
-
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      if (a[i] === b[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
-      }
-    }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
   }
+
+  const aMidLen = a.length - prefix - suffix;
+  const bMidLen = b.length - prefix - suffix;
 
   const out = [];
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      out.push({ op: ' ', text: a[i] });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      out.push({ op: '-', text: a[i] });
-      i++;
-    } else {
-      out.push({ op: '+', text: b[j] });
-      j++;
+  for (let p = 0; p < prefix; p++) {
+    out.push({ op: ' ', text: a[p] });
+  }
+
+  if (aMidLen === 0) {
+    for (let k = 0; k < bMidLen; k++) out.push({ op: '+', text: b[prefix + k] });
+  } else if (bMidLen === 0) {
+    for (let k = 0; k < aMidLen; k++) out.push({ op: '-', text: a[prefix + k] });
+  } else if (aMidLen > 300 || bMidLen > 300) {
+    for (let k = 0; k < aMidLen; k++) out.push({ op: '-', text: a[prefix + k] });
+    for (let k = 0; k < bMidLen; k++) out.push({ op: '+', text: b[prefix + k] });
+  } else {
+    const stride = bMidLen + 1;
+    const dp = new Uint16Array((aMidLen + 1) * stride);
+
+    for (let i = aMidLen - 1; i >= 0; i--) {
+      const aLine = a[prefix + i];
+      const row = i * stride;
+      const nextRow = (i + 1) * stride;
+      for (let j = bMidLen - 1; j >= 0; j--) {
+        if (aLine === b[prefix + j]) {
+          dp[row + j] = dp[nextRow + j + 1] + 1;
+        } else {
+          const down = dp[nextRow + j];
+          const right = dp[row + j + 1];
+          dp[row + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < aMidLen && j < bMidLen) {
+      if (a[prefix + i] === b[prefix + j]) {
+        out.push({ op: ' ', text: a[prefix + i] });
+        i++;
+        j++;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        out.push({ op: '-', text: a[prefix + i] });
+        i++;
+      } else {
+        out.push({ op: '+', text: b[prefix + j] });
+        j++;
+      }
+    }
+    while (i < aMidLen) {
+      out.push({ op: '-', text: a[prefix + i++] });
+    }
+    while (j < bMidLen) {
+      out.push({ op: '+', text: b[prefix + j++] });
     }
   }
-  while (i < m) {
-    out.push({ op: '-', text: a[i++] });
-  }
-  while (j < n) {
-    out.push({ op: '+', text: b[j++] });
+
+  for (let s = a.length - suffix; s < a.length; s++) {
+    out.push({ op: ' ', text: a[s] });
   }
   return out;
 }
@@ -139,7 +170,8 @@ export function cardTitle(item) {
   }
   if (item.kind === 'write') {
     const lineCount = item.preview ? item.preview.split('\n').length : 0;
-    return `${item.file || 'file'}  new · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`;
+    const suffix = item.truncated && lineCount > 0 ? '+' : '';
+    return `${item.file || 'file'}  new · ${lineCount}${suffix} ${lineCount === 1 && !suffix ? 'line' : 'lines'}`;
   }
   if (item.kind === 'command') {
     const firstLine = normalizeNewlines(item.command || '').split('\n')[0].trim();
@@ -169,8 +201,7 @@ export function resolveFullPath(rawPath, ws) {
   return `${left}${sep}${right}`;
 }
 
-export function firstDiffOffsets(before, after) {
-  const hunk = lineDiff(before, after);
+function offsetsFromHunk(hunk) {
   let beforeIdx = 0;
   let afterIdx = 0;
   let foundChange = false;
@@ -205,6 +236,10 @@ export function firstDiffOffsets(before, after) {
     afterOffset,
     matchLine: (matchLine || fallbackLine).slice(0, 140),
   };
+}
+
+export function firstDiffOffsets(before, after) {
+  return offsetsFromHunk(lineDiff(before, after));
 }
 
 function positiveInt(val) {
@@ -341,7 +376,11 @@ export function toWorkItem(ev) {
     const pairs = extractEditPairs(args);
 
     const fileCheck = redact('', rawPath);
-    const loc = resolveEditLocation(rawPath, args, pairs, fileCheck.hidden);
+    const explicitLine =
+      positiveInt(args.StartLine) ||
+      positiveInt(args.startLine) ||
+      positiveInt(args.ReplacementChunks?.[0]?.StartLine);
+
     if (fileCheck.hidden) {
       let added = 0;
       let removed = 0;
@@ -358,7 +397,7 @@ export function toWorkItem(ev) {
         kind: 'edit',
         file,
         ...(fullPath ? { fullPath } : {}),
-        line: loc.line,
+        line: explicitLine || 1,
         lang,
         diff: [{ op: ' ', text: fileCheck.text }],
         added,
@@ -367,15 +406,23 @@ export function toWorkItem(ev) {
       };
     }
 
-    // Redact full before/after strings prior to lineDiff so multi-line PEM blocks are fully masked.
+    // Single-pass diff: redact full before/after strings before lineDiff so multi-line PEM blocks
+    // stay masked and extract matchLine from the first hunk without running lineDiff twice.
     const diff = [];
     let added = 0;
     let removed = 0;
+    let safeMatch = '';
     pairs.forEach(([before, after], idx) => {
       if (idx > 0) diff.push({ op: '…', text: '' });
       const safeBefore = redact(String(before ?? ''), rawPath).text;
       const safeAfter = redact(String(after ?? ''), rawPath).text;
       const hunk = lineDiff(safeBefore, safeAfter);
+      if (idx === 0) {
+        const offsets = offsetsFromHunk(hunk);
+        if (offsets.matchLine && !offsets.matchLine.includes('••••')) {
+          safeMatch = offsets.matchLine;
+        }
+      }
       for (const d of hunk) {
         if (d.op === '+') added++;
         else if (d.op === '-') removed++;
@@ -390,8 +437,8 @@ export function toWorkItem(ev) {
       kind: 'edit',
       file,
       ...(fullPath ? { fullPath } : {}),
-      line: loc.line,
-      ...(loc.matchLine ? { matchLine: loc.matchLine } : {}),
+      line: explicitLine || 1,
+      ...(safeMatch ? { matchLine: safeMatch } : {}),
       lang,
       diff,
       added,

@@ -297,10 +297,11 @@ export function watchGit(ws, onGit, opts = {}) {
     }, false);
   }
 
+  const pollMs = watchers.length > 0 ? 4000 : 1500;
   const timer = setInterval(() => {
     pollHead();
     pollRemotes(false);
-  }, 1500);
+  }, pollMs);
   timer.unref();
 
   return () => {

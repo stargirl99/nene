@@ -7,10 +7,22 @@ import { cardTitle, collapseDiff } from '../server/work-items.mjs';
 import { listStickers } from '../server/stickers.mjs';
 import {
   CATALOG,
+  closetCategoryForSlot,
   isItemUnlocked,
+  migrateOutfit,
   paperThemeForItem,
 } from '../overlay/wardrobe.mjs';
 import { narrateDetail } from '../overlay/actor/lines.ts';
+import type {
+  AgentDetailSnapshot,
+  BabySnapshotRecord,
+  KnownAgentRecord,
+  ProjectContextSnapshot,
+  SwarmSummary,
+  UsageMetricsSnapshot,
+} from '../overlay/actor/types.ts';
+import { pickBabyAccentColor } from '../overlay/render/types.ts';
+import { formatSprintClock, pauseSprint, resumeSprint } from '../overlay/sprint.ts';
 import {
   formatFileLabel,
   formatHeaderMeta,
@@ -18,6 +30,7 @@ import {
   type OpenFileRequest,
   type WorkItem,
 } from '../overlay/work-card-helpers.ts';
+import { resolveEffectiveAppearance } from '../ui-shared/appearance.mjs';
 import { COPY } from '../ui-shared/copy.mjs';
 import {
   SNACK_ICONS,
@@ -30,6 +43,7 @@ import {
   type StickerIconId,
   type WardrobeIconId,
 } from '../ui-shared/icons.ts';
+import { SWATCH_COLORS } from '../ui-shared/wardrobe-palettes.mjs';
 import { MascotStage, type MascotOutfit, type MascotState } from './mascot';
 
 interface ErrorLocation {
@@ -87,18 +101,32 @@ interface NoteItem {
 }
 
 interface SidePaneOutfit extends MascotOutfit {
+  outerwear?: string | null;
   desk?: string | null;
   mukaSkin?: string | null;
+}
+
+interface OutfitPreset {
+  name: string;
+  outfit: SidePaneOutfit;
+  paperTheme?: string;
 }
 
 interface SafePrefs {
   focusMode: boolean;
   sprintEndsAt: number;
+  sprintPausedRemainingMs?: number;
   sprintPreset: 15 | 25 | 50;
   sprintPhase: 'focus' | 'break';
+  sprintAutoBreak?: boolean;
+  sprintAutoFocus?: boolean;
+  sprintsCompletedToday?: number;
+  sprintsDate?: string;
+  pinnedNoteId?: string | null;
   paperTheme: string;
   narration: 'dev' | 'cozy';
   outfit: SidePaneOutfit;
+  outfitPresets?: Array<OutfitPreset | null>;
 }
 
 interface LogEntry {
@@ -156,6 +184,7 @@ interface PetSnapshot {
   detail: string;
   reasoning?: string;
   tool: string;
+  activeFile?: FileTarget | null;
   isPreview: boolean;
   reaction: { kind: 'pet' | 'muka' | 'snack'; text: string; ts: number } | null;
   idleSeconds: number;
@@ -182,6 +211,20 @@ interface PetSnapshot {
   work?: WorkItem[];
   commands?: CommandItem[];
   recentFiles?: RecentFileEntry[];
+  babies?: Record<string, BabySnapshotRecord>;
+  knownAgents?: KnownAgentRecord[];
+  dismissedBabies?: string[];
+  swarm?: SwarmSummary;
+  context?: ProjectContextSnapshot;
+  usage?: UsageMetricsSnapshot;
+  appearance?: {
+    outfit?: SidePaneOutfit;
+    blanket?: boolean;
+    headphones?: boolean;
+    paperTheme?: string;
+    focusMode?: boolean;
+    sprintActive?: boolean;
+  };
   log: LogEntry[];
 }
 
@@ -237,20 +280,39 @@ const el = {
   sprintBtn: document.getElementById('toggle-sprint') as HTMLButtonElement,
   sprintIcon: document.getElementById('sprint-icon') as HTMLElement,
   sprintBadge: document.getElementById('sprint-badge') as HTMLElement,
+  sprintProgressBar: document.getElementById('sprint-progress-bar') as HTMLElement,
+  sprintProgressFill: document.getElementById('sprint-progress-fill') as HTMLElement,
   closetBtn: document.getElementById('toggle-closet') as HTMLButtonElement,
   compactBtn: document.getElementById('toggle-compact') as HTMLButtonElement,
   previewBtn: document.getElementById('toggle-preview') as HTMLButtonElement,
+  contextRibbon: document.getElementById('context-ribbon') as HTMLElement,
+  ctxArchDot: document.getElementById('ctx-arch-dot') as HTMLElement,
+  ctxProjName: document.getElementById('ctx-proj-name') as HTMLElement,
+  ctxProjArch: document.getElementById('ctx-proj-arch') as HTMLElement,
+  ctxActiveIntent: document.getElementById('ctx-active-intent') as HTMLButtonElement,
   previewBar: document.getElementById('preview-bar') as HTMLElement,
   previewChips: document.getElementById('preview-chips') as HTMLElement,
   sprintBar: document.getElementById('sprint-bar') as HTMLElement,
   sprintCountdown: document.getElementById('sprint-countdown') as HTMLElement,
+  btnSprintPause: document.getElementById('btn-sprint-pause') as HTMLButtonElement,
   btnSprintToggle: document.getElementById('btn-sprint-toggle') as HTMLButtonElement,
   btnSprintBreak: document.getElementById('btn-sprint-break') as HTMLButtonElement,
+  btnSprintAuto: document.getElementById('btn-sprint-auto') as HTMLButtonElement,
+  sprintToday: document.getElementById('sprint-today') as HTMLElement,
   closetDrawer: document.getElementById('closet-drawer') as HTMLElement,
+  closetPresets: document.getElementById('closet-presets') as HTMLElement,
   closetGrid: document.getElementById('closet-grid') as HTMLElement,
   narrationBtn: document.getElementById('toggle-narration') as HTMLButtonElement,
   previewIndicator: document.getElementById('preview-indicator') as HTMLElement,
+  focusIndicator: document.getElementById('focus-indicator') as HTMLElement,
   exitPreviewBtn: document.getElementById('exit-preview') as HTMLButtonElement,
+  telemetryLedger: document.getElementById('telemetry-ledger') as HTMLElement,
+  teleCtxRow: document.getElementById('tele-ctx-row') as HTMLElement,
+  teleModel: document.getElementById('tele-model') as HTMLElement,
+  teleCtxFill: document.getElementById('tele-ctx-fill') as HTMLElement,
+  teleCtxPct: document.getElementById('tele-ctx-pct') as HTMLElement,
+  teleCostRow: document.getElementById('tele-cost-row') as HTMLButtonElement,
+  teleCostVals: document.getElementById('tele-cost-vals') as HTMLElement,
   meterAffection: document.getElementById('meter-affection') as HTMLElement,
   valAffection: document.getElementById('val-affection') as HTMLElement,
   meterEnergy: document.getElementById('meter-energy') as HTMLElement,
@@ -259,10 +321,18 @@ const el = {
   valXp: document.getElementById('val-xp') as HTMLElement,
   btnPetNene: document.getElementById('btn-pet-nene') as HTMLButtonElement,
   btnPetMuka: document.getElementById('btn-pet-muka') as HTMLButtonElement,
+  notesHead: document.getElementById('notes-head') as HTMLElement,
+  notesPinnedPreview: document.getElementById('notes-pinned-preview') as HTMLElement,
+  notesClearDone: document.getElementById('notes-clear-done') as HTMLButtonElement,
   notesList: document.getElementById('notes-list') as HTMLElement,
   noteForm: document.getElementById('note-form') as HTMLFormElement,
   noteInput: document.getElementById('note-input') as HTMLInputElement,
   noteAddBtn: document.getElementById('note-add-btn') as HTMLButtonElement,
+  swarmRoster: document.getElementById('swarm-roster') as HTMLElement,
+  swarmRosterToggle: document.getElementById('swarm-roster-toggle') as HTMLButtonElement,
+  swarmRosterTitle: document.getElementById('swarm-roster-title') as HTMLElement,
+  swarmRosterCaret: document.getElementById('swarm-roster-caret') as HTMLElement,
+  swarmRosterList: document.getElementById('swarm-roster-list') as HTMLElement,
   statSummary: document.getElementById('stat-summary') as HTMLElement,
   folderTabs: document.querySelector('.folder-tabs') as HTMLElement,
   tabLog: document.getElementById('tab-log') as HTMLButtonElement,
@@ -278,7 +348,6 @@ const el = {
   diaryFeed: document.getElementById('diary-feed') as HTMLElement,
 };
 
-// Mount hand-drawn SVG icons and star cost labels on header buttons and snack shelf
 el.focusBtn.innerHTML = UI_ICONS.focus;
 el.sprintIcon.innerHTML = UI_ICONS.sprint;
 el.closetBtn.innerHTML = UI_ICONS.closet;
@@ -298,14 +367,15 @@ snackButtons.forEach((btn) => {
 });
 
 type TabId = 'log' | 'work' | 'commands' | 'turn' | 'diary';
-type ClosetCategory = 'wear' | 'desk' | 'muka' | 'paper';
+type ClosetCategory = 'nene' | 'muka' | 'desk' | 'paper';
 
 let transportMode: 'none' | 'mcp' | 'http' = 'none';
 let activeTab: TabId = 'log';
-let activeClosetCat: ClosetCategory = 'wear';
+let activeClosetCat: ClosetCategory = 'nene';
 let selectedDiaryDate = '';
 let pinned = true;
 let pollInFlight = false;
+let stateMutationSeq = 0;
 let lastState: MascotState = 'idle';
 let lastReactionTs = 0;
 let currentPreview: MascotState | null = null;
@@ -313,23 +383,56 @@ let latestStars: number | null = null;
 let latestLevel = 1;
 let latestOwnedItems: string[] = [];
 let latestBadges: string[] = [];
+let latestNotes: NoteItem[] = [];
+let latestUsage: UsageMetricsSnapshot | null = null;
+let latestActiveFile: FileTarget | null = null;
+let selectedWorkerLabel: string | null = null;
+let selectedWorkerId: string | null = null;
+let selectedWorkerDetail: AgentDetailSnapshot | null = null;
+let selectedWorkerLoading = false;
+let agentDetailReqSeq = 0;
+let lastAgentDetailFetchAt = 0;
+let lastBabiesMap: Record<string, BabySnapshotRecord> | undefined;
+let lastSwarmObj: SwarmSummary | undefined;
+let lastSnapNow = 0;
+let swarmRosterExpanded: boolean | null = null;
+let activePresetSlot = 0;
+let sprintTickTimer: number | null = null;
+let clearingExpiredSprint = false;
+
 let currentPrefs: SafePrefs = {
   focusMode: false,
   sprintEndsAt: 0,
+  sprintPausedRemainingMs: 0,
   sprintPreset: 25,
   sprintPhase: 'focus',
+  sprintAutoBreak: true,
+  sprintAutoFocus: false,
+  sprintsCompletedToday: 0,
+  sprintsDate: '',
+  pinnedNoteId: null,
   paperTheme: 'default',
   narration: 'dev',
-  outfit: { head: null, neck: null, muka: null, hoodie: null, desk: null, mukaSkin: null },
+  outfit: { head: null, neck: null, outerwear: null, hoodie: null, muka: null, desk: null, mukaSkin: null },
+  outfitPresets: [null, null, null],
 };
+
 let lastLogSignature = '';
 let lastWorkSignature = '';
 let lastCommandsSignature = '';
 let lastNotesSignature = '';
 let lastClosetSignature = '';
+let lastPresetsSignature = '';
 let lastBadgesSignature = '';
 let lastTurnSignature = '';
 let lastOutfitSignature = '';
+let lastContextSignature = '';
+let lastTelemetrySignature = '';
+let lastSwarmSignature = '';
+let lastVitalsSignature = '';
+let lastCaptionText = '';
+let lastLevelPillText = '';
+let lastStatSummaryText = '';
 let diaryReqSeq = 0;
 const expandedCmdIds = new Set<string>();
 
@@ -357,6 +460,36 @@ function formatTime(ts: number): string {
   const mm = String(d.getMinutes()).padStart(2, '0');
   const ss = String(d.getSeconds()).padStart(2, '0');
   return `${hh}:${mm}:${ss}`;
+}
+
+function formatUsd(usd?: number): string {
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return '$0.00';
+  if (usd > 0 && usd < 0.01) return '<$0.01';
+  return `$${usd < 100 ? usd.toFixed(2) : usd.toFixed(0)}`;
+}
+
+function formatTokens(n?: number): string {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}m`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(Math.round(n));
+}
+
+function formatAge(spawnedAt?: number, nowMs?: number): string {
+  if (typeof spawnedAt !== 'number' || !Number.isFinite(spawnedAt) || spawnedAt <= 0) return '';
+  const ref = typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const delta = Math.max(0, ref - spawnedAt);
+  if (delta > 48 * 3600_000) return '';
+  const sec = Math.floor(delta / 1000);
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) {
+    const rem = sec % 60;
+    return `${mins}m${rem > 0 ? ` ${rem}s` : ''}`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remM = mins % 60;
+  return `${hrs}h${remM > 0 ? ` ${remM}m` : ''}`;
 }
 
 function bindOpenAction(elTarget: HTMLElement, req: OpenFileRequest) {
@@ -457,42 +590,117 @@ async function copyTextToClipboard(text: string, btn?: HTMLButtonElement, doneLa
   }
 }
 
-function formatCountdown(msRemaining: number): string {
-  const totalSec = Math.max(0, Math.ceil(msRemaining / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
+function stopSprintInterval() {
+  if (sprintTickTimer !== null) {
+    window.clearInterval(sprintTickTimer);
+    sprintTickTimer = null;
+  }
+}
+
+function ensureSprintInterval() {
+  if (sprintTickTimer !== null) return;
+  sprintTickTimer = window.setInterval(() => {
+    syncSprintUi();
+  }, 1000);
+}
+
+function syncEffectiveStageOutfit() {
+  const ap = resolveEffectiveAppearance(currentPrefs, null, Date.now());
+  const eff: SidePaneOutfit = {
+    ...(ap.outfit as SidePaneOutfit),
+    blanket: ap.blanket,
+    headphones: ap.headphones,
+  };
+  const sig = JSON.stringify(eff);
+  if (sig !== lastOutfitSignature) {
+    lastOutfitSignature = sig;
+    stage.setOutfit(eff);
+  }
 }
 
 function syncSprintUi() {
   const now = Date.now();
-  const active = currentPrefs.sprintEndsAt > now;
-  const remaining = active ? currentPrefs.sprintEndsAt - now : 0;
+  const pausedMs = currentPrefs.sprintPausedRemainingMs || 0;
+  const rawEnds = currentPrefs.sprintEndsAt || 0;
+  const active = rawEnds > now && pausedMs <= 0;
+  // Give overlay/sprint-controller.mjs 3s to award +40* and increment sprintsCompletedToday first.
+  const inExpiryGrace = rawEnds > 0 && rawEnds <= now && rawEnds > now - 3000 && pausedMs <= 0;
+  const remaining = active ? rawEnds - now : pausedMs;
+
+  if (rawEnds > 0 && rawEnds <= now - 3000 && pausedMs <= 0 && !clearingExpiredSprint) {
+    clearingExpiredSprint = true;
+    stopSprintInterval();
+    const wasFocus = currentPrefs.sprintPhase !== 'break';
+    const nextPatch: Record<string, unknown> =
+      wasFocus && currentPrefs.sprintAutoBreak
+        ? { sprintEndsAt: now + 5 * 60_000, sprintPausedRemainingMs: 0, sprintPhase: 'break' }
+        : { sprintEndsAt: 0, sprintPausedRemainingMs: 0, sprintPhase: 'focus' };
+    void handleSetPrefs(nextPatch).finally(() => {
+      clearingExpiredSprint = false;
+    });
+  }
 
   for (const btn of presetButtons) {
     const presetVal = Number(btn.dataset.preset);
     btn.classList.toggle('active', presetVal === currentPrefs.sprintPreset);
   }
 
-  if (active) {
-    const text = formatCountdown(remaining);
+  const autoOn = currentPrefs.sprintAutoBreak !== false;
+  el.btnSprintAuto.setAttribute('aria-pressed', String(autoOn));
+  el.btnSprintAuto.textContent = `auto-break: ${autoOn ? 'on' : 'off'}`;
+  el.sprintToday.textContent = `today: ${currentPrefs.sprintsCompletedToday || 0}`;
+
+  const totalMs = (currentPrefs.sprintPhase === 'break' ? 5 : currentPrefs.sprintPreset || 25) * 60_000;
+
+  if (active || inExpiryGrace) {
+    ensureSprintInterval();
+    const text = formatSprintClock(active ? remaining : 0);
+    const pct = active
+      ? Math.max(0, Math.min(100, Math.round(((totalMs - remaining) / Math.max(1, totalMs)) * 100)))
+      : 100;
     el.sprintBadge.hidden = false;
     el.sprintBadge.textContent = currentPrefs.sprintPhase === 'break' ? `brk ${text}` : text;
     el.sprintCountdown.textContent =
       currentPrefs.sprintPhase === 'break' ? `break · ${text}` : `focus · ${text}`;
+    el.btnSprintPause.hidden = false;
+    el.btnSprintPause.textContent = 'pause';
     el.btnSprintToggle.textContent = 'end';
     el.btnSprintBreak.hidden = currentPrefs.sprintPhase === 'break';
+    el.sprintProgressBar.hidden = false;
+    el.sprintProgressFill.dataset.phase = currentPrefs.sprintPhase;
+    el.sprintProgressFill.style.width = `${pct}%`;
+  } else if (pausedMs > 0) {
+    stopSprintInterval();
+    const text = formatSprintClock(pausedMs);
+    const pct = Math.max(0, Math.min(100, Math.round(((totalMs - pausedMs) / Math.max(1, totalMs)) * 100)));
+    el.sprintBadge.hidden = false;
+    el.sprintBadge.textContent = `|| ${text}`;
+    el.sprintCountdown.textContent = `paused · ${text}`;
+    el.btnSprintPause.hidden = false;
+    el.btnSprintPause.textContent = 'resume';
+    el.btnSprintToggle.textContent = 'end';
+    el.btnSprintBreak.hidden = true;
+    el.sprintProgressBar.hidden = false;
+    el.sprintProgressFill.dataset.phase = currentPrefs.sprintPhase;
+    el.sprintProgressFill.style.width = `${pct}%`;
   } else {
+    stopSprintInterval();
     el.sprintBadge.hidden = true;
     el.sprintBadge.textContent = '';
     el.sprintCountdown.textContent = `${currentPrefs.sprintPreset}m ready`;
+    el.btnSprintPause.hidden = true;
     el.btnSprintToggle.textContent = `start ${currentPrefs.sprintPreset}m`;
     el.btnSprintBreak.hidden = false;
+    el.sprintProgressBar.hidden = true;
+    el.sprintProgressFill.style.width = '0%';
   }
+  syncEffectiveStageOutfit();
 }
 
 function syncPrefsUi() {
   el.focusBtn.setAttribute('aria-pressed', String(currentPrefs.focusMode));
+  el.shell.classList.toggle('is-focus', currentPrefs.focusMode);
+  el.focusIndicator.hidden = !currentPrefs.focusMode;
   el.narrationBtn.textContent = currentPrefs.narration === 'cozy' ? 'cozy' : 'dev';
   el.narrationBtn.setAttribute('aria-pressed', String(currentPrefs.narration === 'cozy'));
   applyPaperTheme(currentPrefs.paperTheme);
@@ -500,27 +708,80 @@ function syncPrefsUi() {
 }
 
 function closetItemsForCategory(cat: ClosetCategory) {
-  if (cat === 'desk') return CATALOG.filter((item) => item.slot === 'desk');
-  if (cat === 'muka') return CATALOG.filter((item) => item.slot === 'mukaSkin');
-  if (cat === 'paper') return CATALOG.filter((item) => item.slot === 'theme');
-  return CATALOG.filter((item) =>
-    item.slot === 'head' || item.slot === 'neck' || item.slot === 'hoodie' || item.slot === 'muka'
-  );
+  return CATALOG.filter((item) => closetCategoryForSlot(item.slot) === cat);
+}
+
+function renderClosetPresets() {
+  const presets = Array.isArray(currentPrefs.outfitPresets) ? currentPrefs.outfitPresets : [null, null, null];
+  const sig = `${activePresetSlot}|${activeClosetCat}|${presets.map((p) => p?.name || '').join('|')}`;
+  if (sig === lastPresetsSignature) return;
+  lastPresetsSignature = sig;
+
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < 3; i++) {
+    const saved = presets[i];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'closet-preset-btn' + (saved ? ' has-saved' : '');
+    btn.textContent = saved ? saved.name.toLowerCase() : `look ${i + 1}`;
+    btn.title = saved ? `wear ${saved.name.toLowerCase()} (right-click to overwrite)` : `save current look to slot ${i + 1}`;
+    btn.addEventListener('click', () => {
+      activePresetSlot = i;
+      if (saved) {
+        void handleSetPrefs({
+          outfit: migrateOutfit(saved.outfit),
+          ...(saved.paperTheme ? { paperTheme: saved.paperTheme } : {}),
+        });
+      } else {
+        void handleSavePreset(i);
+      }
+    });
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      activePresetSlot = i;
+      void handleSavePreset(i);
+    });
+    frag.appendChild(btn);
+  }
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'closet-preset-util';
+  saveBtn.textContent = 'save';
+  saveBtn.title = `save current look to slot ${activePresetSlot + 1}`;
+  saveBtn.addEventListener('click', () => {
+    void handleSavePreset(activePresetSlot);
+  });
+
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.className = 'closet-preset-util';
+  clearBtn.textContent = 'clear';
+  clearBtn.title = `clear ${activeClosetCat} items`;
+  clearBtn.addEventListener('click', () => {
+    void handleClearClosetCategory(activeClosetCat);
+  });
+
+  frag.append(saveBtn, clearBtn);
+  el.closetPresets.replaceChildren(frag);
 }
 
 function renderClosetGrid() {
+  renderClosetPresets();
   const items = closetItemsForCategory(activeClosetCat);
+  const outfit = migrateOutfit(currentPrefs.outfit) as SidePaneOutfit;
   const sig = [
     activeClosetCat,
     latestLevel,
     latestStars ?? '',
     latestOwnedItems.join(','),
     currentPrefs.paperTheme,
-    JSON.stringify(currentPrefs.outfit),
+    JSON.stringify(outfit),
   ].join('|');
   if (sig === lastClosetSignature) return;
   lastClosetSignature = sig;
 
+  const swatches = SWATCH_COLORS as Record<string, readonly string[]>;
   const frag = document.createDocumentFragment();
   for (const item of items) {
     const unlockedItem = isItemUnlocked(item, latestLevel, latestOwnedItems);
@@ -529,7 +790,7 @@ function renderClosetGrid() {
     const isTheme = item.slot === 'theme';
     const equipped = isTheme
       ? currentPrefs.paperTheme === paperThemeForItem(item.id)
-      : currentPrefs.outfit[item.slot as keyof SidePaneOutfit] === item.id;
+      : outfit[item.slot as keyof SidePaneOutfit] === item.id;
 
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -545,6 +806,20 @@ function renderClosetGrid() {
     iconWrap.className = 'closet-swatch-icon';
     iconWrap.innerHTML = WARDROBE_ICONS[item.id as WardrobeIconId] || '';
 
+    const colors = swatches[item.id];
+    if (Array.isArray(colors) && colors.length > 0) {
+      const dots = document.createElement('span');
+      dots.className = 'closet-swatch-dots';
+      dots.setAttribute('aria-hidden', 'true');
+      for (const c of colors.slice(0, 2)) {
+        const dot = document.createElement('span');
+        dot.className = 'closet-swatch-dot';
+        dot.style.backgroundColor = c;
+        dots.appendChild(dot);
+      }
+      iconWrap.appendChild(dots);
+    }
+
     const label = document.createElement('span');
     label.className = 'closet-swatch-label';
     label.textContent = item.label.toLowerCase();
@@ -552,9 +827,9 @@ function renderClosetGrid() {
     const hint = document.createElement('span');
     hint.className = 'closet-swatch-hint';
     if (equipped) {
-      hint.textContent = 'on';
+      hint.textContent = isTheme ? 'active' : item.slot === 'desk' ? 'placed' : 'on';
     } else if (unlockedItem) {
-      hint.textContent = isTheme ? 'use' : 'wear';
+      hint.textContent = isTheme ? 'use' : item.slot === 'desk' ? 'place' : 'wear';
     } else if (canBuy) {
       hint.textContent = `buy ${item.price} ★`;
     } else {
@@ -575,26 +850,369 @@ function renderClosetGrid() {
   el.closetGrid.replaceChildren(frag);
 }
 
+function renderContextRibbon(snap: PetSnapshot) {
+  const proj = snap.context?.project;
+  const act = snap.context?.activity;
+  const name = proj?.name?.trim().toLowerCase() || '';
+  const arch = proj?.archetype?.trim().toLowerCase() || '';
+  const intent = act?.why?.trim().toLowerCase() || act?.intent?.trim().toLowerCase() || '';
+  const activeFile = snap.activeFile?.fullPath ? snap.activeFile : null;
+  latestActiveFile = activeFile;
+
+  const sig = `${name}|${arch}|${intent}|${activeFile?.file || ''}:${activeFile?.line || ''}`;
+  if (sig === lastContextSignature) return;
+  lastContextSignature = sig;
+
+  if (!name && !arch) {
+    el.contextRibbon.hidden = true;
+    return;
+  }
+  el.contextRibbon.hidden = false;
+  el.ctxArchDot.dataset.arch = arch || 'code';
+  el.ctxProjName.textContent = name || 'workspace';
+  el.ctxProjName.title = proj?.summary || name || 'workspace';
+
+  if (arch) {
+    el.ctxProjArch.hidden = false;
+    el.ctxProjArch.textContent = arch;
+  } else {
+    el.ctxProjArch.hidden = true;
+  }
+
+  if (activeFile) {
+    const lbl = formatFileLabel(activeFile.file, activeFile.line);
+    el.ctxActiveIntent.hidden = false;
+    el.ctxActiveIntent.dataset.openable = 'true';
+    el.ctxActiveIntent.textContent = intent ? `${lbl} · ${intent} ↗` : `${lbl} ↗`;
+    el.ctxActiveIntent.title = `open ${activeFile.fullPath}:${activeFile.line || 1}`;
+  } else if (intent) {
+    el.ctxActiveIntent.hidden = false;
+    el.ctxActiveIntent.dataset.openable = 'false';
+    el.ctxActiveIntent.textContent = intent;
+    el.ctxActiveIntent.title = intent;
+  } else {
+    el.ctxActiveIntent.hidden = true;
+  }
+}
+
+function renderTelemetryLedger(usage?: UsageMetricsSnapshot | null) {
+  latestUsage = usage ?? null;
+  const hasCtx = typeof usage?.contextLeftPct === 'number' && Number.isFinite(usage.contextLeftPct);
+  const hasCost =
+    Boolean(usage?.daily || usage?.weekly || usage?.allTime) &&
+    ((usage?.daily?.costUsd ?? 0) > 0 ||
+      (usage?.weekly?.costUsd ?? 0) > 0 ||
+      (usage?.allTime?.costUsd ?? 0) > 0 ||
+      (usage?.daily?.calls ?? 0) > 0);
+
+  const sig = [
+    hasCtx ? Math.round(usage!.contextLeftPct!) : '',
+    usage?.modelLabel || usage?.model || '',
+    usage?.estimated ? 1 : 0,
+    usage?.compactions ?? 0,
+    usage?.contextUsed ?? 0,
+    usage?.contextWindow ?? 0,
+    hasCost ? `${usage?.daily?.costUsd?.toFixed(3)}:${usage?.weekly?.costUsd?.toFixed(3)}:${usage?.allTime?.costUsd?.toFixed(3)}` : '',
+  ].join('|');
+  if (sig === lastTelemetrySignature) return;
+  lastTelemetrySignature = sig;
+
+  if (!hasCtx && !hasCost) {
+    el.telemetryLedger.hidden = true;
+    return;
+  }
+  el.telemetryLedger.hidden = false;
+
+  if (hasCtx && usage) {
+    const pct = Math.max(0, Math.min(100, Math.round(usage.contextLeftPct!)));
+    const modelLbl = (usage.modelLabel || usage.model || 'model').toLowerCase();
+    const estPrefix = usage.estimated ? '~' : '';
+    el.teleCtxRow.hidden = false;
+    el.teleModel.textContent = modelLbl;
+    el.teleCtxFill.style.width = `${pct}%`;
+    el.teleCtxFill.dataset.level = pct < 15 ? 'low' : pct < 40 ? 'warn' : 'ok';
+    el.teleCtxPct.textContent = `${estPrefix}${pct}% left`;
+    const compNote = usage.compactions ? ` · ${usage.compactions} compactions` : '';
+    el.teleCtxRow.title = `${modelLbl}: ${formatTokens(usage.contextUsed)} / ${formatTokens(usage.contextWindow)} tokens${compNote}`;
+  } else {
+    el.teleCtxRow.hidden = true;
+  }
+
+  if (hasCost && usage) {
+    el.teleCostRow.hidden = false;
+    const d = formatUsd(usage.daily?.costUsd);
+    const w = formatUsd(usage.weekly?.costUsd);
+    const a = formatUsd(usage.allTime?.costUsd);
+    el.teleCostVals.textContent = `today ${d} · 7d ${w} · all ${a}`;
+  } else {
+    el.teleCostRow.hidden = true;
+  }
+}
+
+function fileBasename(filePath: string): string {
+  const parts = String(filePath).split(/[\\/]/);
+  return parts[parts.length - 1] || filePath;
+}
+
+async function fetchSelectedWorkerDetail(workerId: string, silent = false) {
+  if (!workerId) return;
+  const seq = ++agentDetailReqSeq;
+  lastAgentDetailFetchAt = Date.now();
+  if (!silent) {
+    selectedWorkerLoading = true;
+    lastSwarmSignature = '';
+    renderSwarmRoster(lastBabiesMap, lastSwarmObj, lastSnapNow);
+  }
+  const detail =
+    transportMode !== 'none'
+      ? await callTool<AgentDetailSnapshot>('app_get_agent_detail', { id: workerId })
+      : undefined;
+  if (seq !== agentDetailReqSeq || selectedWorkerId !== workerId) return;
+  selectedWorkerLoading = false;
+  selectedWorkerDetail = detail ?? null;
+  lastSwarmSignature = '';
+  renderSwarmRoster(lastBabiesMap, lastSwarmObj, lastSnapNow);
+}
+
+function buildInlineWorkerDrawer(worker: BabySnapshotRecord, detail: AgentDetailSnapshot | null, loading: boolean): HTMLElement {
+  const drawer = document.createElement('div');
+  drawer.className = 'swarm-detail-drawer';
+
+  const meta = document.createElement('div');
+  meta.className = 'swarm-detail-meta';
+  const modelLbl = (detail?.modelLabel || detail?.model || worker.model || worker.kind || 'worker').toLowerCase();
+  const modelSpan = document.createElement('span');
+  modelSpan.className = 'swarm-detail-model';
+  modelSpan.textContent = modelLbl;
+  meta.appendChild(modelSpan);
+
+  const tok = detail?.tokens;
+  if (tok && typeof tok.contextWindow === 'number' && tok.contextWindow > 0 && typeof tok.contextUsed === 'number') {
+    const pct = Math.max(0, Math.min(100, Math.round(((tok.contextWindow - tok.contextUsed) / tok.contextWindow) * 100)));
+    const ctxSpan = document.createElement('span');
+    ctxSpan.className = 'swarm-detail-ctx';
+    ctxSpan.dataset.level = pct < 15 ? 'low' : pct < 40 ? 'warn' : 'ok';
+    ctxSpan.textContent = `ctx ${pct}%`;
+    meta.appendChild(ctxSpan);
+  }
+  if (tok && typeof tok.costUsd === 'number' && Number.isFinite(tok.costUsd) && tok.costUsd > 0) {
+    const costSpan = document.createElement('span');
+    costSpan.className = 'swarm-detail-cost';
+    costSpan.textContent = formatUsd(tok.costUsd);
+    meta.appendChild(costSpan);
+  }
+  drawer.appendChild(meta);
+
+  const steps = Array.isArray(detail?.recentSteps) ? detail!.recentSteps : [];
+  if (loading && steps.length === 0) {
+    const loadEl = document.createElement('div');
+    loadEl.className = 'swarm-detail-empty';
+    loadEl.textContent = 'loading recent activity';
+    drawer.appendChild(loadEl);
+    return drawer;
+  }
+
+  if (steps.length === 0) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'swarm-detail-empty';
+    emptyEl.textContent = detail?.detail || worker.detail || 'waiting for first tool call';
+    drawer.appendChild(emptyEl);
+    return drawer;
+  }
+
+  const list = document.createElement('div');
+  list.className = 'swarm-detail-steps';
+  for (const step of [...steps].reverse().slice(0, 6)) {
+    const row = document.createElement('div');
+    row.className = 'swarm-step-row';
+    row.dataset.kind = step.kind || 'tool';
+
+    const head = document.createElement('div');
+    head.className = 'swarm-step-head';
+    const ts = document.createElement('span');
+    ts.className = 'swarm-step-ts';
+    ts.textContent = formatTime(step.ts);
+    const title = document.createElement('span');
+    title.className = 'swarm-step-title';
+    title.textContent = String(step.title || step.kind || 'step').toLowerCase();
+    title.title = step.title || '';
+    head.append(ts, title);
+    row.appendChild(head);
+
+    if (step.detail) {
+      const det = document.createElement('div');
+      det.className = 'swarm-step-detail';
+      det.textContent = step.detail;
+      det.title = step.detail;
+      row.appendChild(det);
+    }
+
+    if (step.filePath) {
+      const fp = step.filePath;
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'swarm-step-file';
+      openBtn.textContent = `${fileBasename(fp)} ↗`;
+      openBtn.title = `open ${fp}`;
+      openBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void handleOpenFile({ filePath: fp }, openBtn);
+      });
+      row.appendChild(openBtn);
+    }
+
+    list.appendChild(row);
+  }
+  drawer.appendChild(list);
+  return drawer;
+}
+
+function renderSwarmRoster(babies?: Record<string, BabySnapshotRecord>, swarm?: SwarmSummary, nowMs?: number) {
+  lastBabiesMap = babies;
+  lastSwarmObj = swarm;
+  lastSnapNow = nowMs || Date.now();
+
+  const active = Object.entries(babies || {})
+    .filter(([, b]) => b && b.phase !== 'home' && b.phase !== 'done')
+    .map(([id, b]) => ({ ...b, id: b.id || id }));
+
+  if (active.length === 0) {
+    if (selectedWorkerLabel || selectedWorkerId) {
+      selectedWorkerLabel = null;
+      selectedWorkerId = null;
+      selectedWorkerDetail = null;
+      selectedWorkerLoading = false;
+      lastLogSignature = '';
+    }
+    if (!el.swarmRoster.hidden) {
+      el.swarmRoster.hidden = true;
+      lastSwarmSignature = '';
+    }
+    return;
+  }
+
+  if (selectedWorkerId && !active.some((w) => w.id === selectedWorkerId)) {
+    selectedWorkerId = null;
+    selectedWorkerLabel = null;
+    selectedWorkerDetail = null;
+    selectedWorkerLoading = false;
+  }
+
+  if (swarmRosterExpanded === null) {
+    swarmRosterExpanded = window.innerHeight >= 860 && active.length <= 4;
+  }
+
+  const detailSig = selectedWorkerId
+    ? `${selectedWorkerId}:${selectedWorkerLoading ? 1 : 0}:${selectedWorkerDetail?.recentSteps?.length ?? 0}:${selectedWorkerDetail?.recentSteps?.slice(-1)[0]?.ts ?? 0}:${selectedWorkerDetail?.tokens?.costUsd ?? ''}`
+    : '';
+  const sig = [
+    swarmRosterExpanded ? 1 : 0,
+    selectedWorkerLabel || '',
+    detailSig,
+    swarm?.title || '',
+    ...active.map((b) => `${b.id}:${b.label}:${b.state}:${b.workerStatus || ''}:${b.detail || ''}:${formatAge(b.spawnedAt, nowMs)}`),
+  ].join('|');
+  if (sig === lastSwarmSignature) return;
+  lastSwarmSignature = sig;
+
+  el.swarmRoster.hidden = false;
+  const titleSuffix = swarm?.title ? ` · ${swarm.title.toLowerCase()}` : '';
+  el.swarmRosterTitle.textContent = `⋔ swarm · ${active.length} active${titleSuffix}`;
+  el.swarmRosterToggle.setAttribute('aria-expanded', String(swarmRosterExpanded));
+  el.swarmRosterCaret.textContent = swarmRosterExpanded ? '▾' : '▸';
+  el.swarmRosterList.hidden = !swarmRosterExpanded;
+
+  const frag = document.createDocumentFragment();
+  for (const w of active) {
+    const label = (w.label || w.role || 'agent').toLowerCase();
+    const isSelected = selectedWorkerId === w.id;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'swarm-worker-row' + (isSelected ? ' is-selected' : '');
+    row.setAttribute('aria-expanded', String(isSelected));
+
+    const dot = document.createElement('span');
+    dot.className = 'swarm-worker-dot';
+    dot.style.backgroundColor = pickBabyAccentColor(w.id || label);
+
+    const name = document.createElement('span');
+    name.className = 'swarm-worker-name';
+    name.textContent = label;
+
+    const status = document.createElement('span');
+    status.className = 'swarm-worker-status';
+    const st = w.workerStatus === 'waiting' ? 'waiting' : w.state || 'working';
+    const glyph = STATE_GLYPH[(w.state as MascotState) || 'thinking'] || '·';
+    status.textContent = w.detail ? `${glyph} ${st} · ${w.detail}` : `${glyph} ${st}`;
+    status.title = status.textContent;
+
+    const age = document.createElement('span');
+    age.className = 'swarm-worker-age';
+    age.textContent = formatAge(w.spawnedAt, nowMs);
+
+    row.append(dot, name, status, age);
+    row.addEventListener('click', () => {
+      if (selectedWorkerId === w.id) {
+        selectedWorkerId = null;
+        selectedWorkerLabel = null;
+        selectedWorkerDetail = null;
+        selectedWorkerLoading = false;
+      } else {
+        selectedWorkerId = w.id;
+        selectedWorkerLabel = label;
+        selectedWorkerDetail = null;
+        void fetchSelectedWorkerDetail(w.id, false);
+      }
+      lastSwarmSignature = '';
+      lastLogSignature = '';
+      renderSwarmRoster(babies, swarm, nowMs);
+      setActiveTab('log');
+    });
+    frag.appendChild(row);
+
+    if (isSelected) {
+      frag.appendChild(buildInlineWorkerDrawer(w, selectedWorkerDetail, selectedWorkerLoading));
+    }
+  }
+  el.swarmRosterList.replaceChildren(frag);
+}
+
 function renderNotesStrip(notes: NoteItem[]) {
-  const sig = notes.map((n) => `${n.id}:${n.done ? 1 : 0}:${n.text}`).join('|');
+  latestNotes = notes;
+  const pinnedId = currentPrefs.pinnedNoteId || null;
+  const sig = `${pinnedId || ''}|${notes.map((n) => `${n.id}:${n.done ? 1 : 0}:${n.text}`).join('|')}`;
   if (sig === lastNotesSignature) return;
   lastNotesSignature = sig;
 
   const activeCount = notes.filter((n) => !n.done).length;
+  const hasDone = notes.some((n) => n.done);
+  const pinnedNote = pinnedId ? notes.find((n) => n.id === pinnedId) : null;
+
   const full = activeCount >= 3;
   el.noteInput.disabled = full;
   el.noteAddBtn.disabled = full;
-  el.noteInput.placeholder = full ? '3 active notes pinned' : 'pin a quick note...';
+  el.noteInput.placeholder = full
+    ? '3 active notes pinned'
+    : notes.length === 0
+      ? COPY.notesEmpty
+      : 'pin a quick note';
+
+  el.notesHead.hidden = !pinnedNote && !hasDone;
+  el.notesPinnedPreview.textContent = pinnedNote ? `pinned: ${pinnedNote.text}` : '';
+  el.notesClearDone.hidden = !hasDone;
 
   if (!notes.length) {
+    el.notesList.hidden = true;
     el.notesList.replaceChildren();
     return;
   }
+  el.notesList.hidden = false;
 
   const frag = document.createDocumentFragment();
   for (const note of notes) {
+    const isPinned = pinnedId === note.id;
     const row = document.createElement('div');
-    row.className = 'note-row' + (note.done ? ' is-done' : '');
+    row.className = 'note-row' + (note.done ? ' is-done' : '') + (isPinned ? ' is-pinned' : '');
 
     const checkBtn = document.createElement('button');
     checkBtn.type = 'button';
@@ -611,6 +1229,16 @@ function renderNotesStrip(notes: NoteItem[]) {
     textSpan.textContent = note.text;
     textSpan.title = note.text;
 
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'note-pin';
+    pinBtn.innerHTML = UI_ICONS.pin;
+    pinBtn.title = isPinned ? 'unpin note' : 'pin note to top';
+    pinBtn.setAttribute('aria-label', pinBtn.title);
+    pinBtn.addEventListener('click', () => {
+      void handleSetPrefs({ pinnedNoteId: isPinned ? null : note.id });
+    });
+
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'note-del';
@@ -620,7 +1248,7 @@ function renderNotesStrip(notes: NoteItem[]) {
       void handleRemoveNote(note.id);
     });
 
-    row.append(checkBtn, textSpan, delBtn);
+    row.append(checkBtn, textSpan, pinBtn, delBtn);
     frag.appendChild(row);
   }
   el.notesList.replaceChildren(frag);
@@ -637,22 +1265,30 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
     currentPrefs = {
       ...currentPrefs,
       ...snap.prefs,
-      outfit: { ...currentPrefs.outfit, ...(snap.prefs.outfit || {}) },
+      outfit: migrateOutfit({ ...currentPrefs.outfit, ...(snap.prefs.outfit || {}) }) as SidePaneOutfit,
+      outfitPresets: Array.isArray(snap.prefs.outfitPresets)
+        ? [
+            snap.prefs.outfitPresets[0] ?? null,
+            snap.prefs.outfitPresets[1] ?? null,
+            snap.prefs.outfitPresets[2] ?? null,
+          ]
+        : currentPrefs.outfitPresets,
     };
     syncPrefsUi();
+  } else if (snap.outfit) {
+    currentPrefs = {
+      ...currentPrefs,
+      outfit: migrateOutfit(snap.outfit) as SidePaneOutfit,
+    };
+    syncEffectiveStageOutfit();
   }
 
-  stage.setState(snap.state);
-  const effectiveOutfit = snap.prefs?.outfit ?? snap.outfit;
-  if (effectiveOutfit !== undefined) {
-    const outfitSig = JSON.stringify(effectiveOutfit ?? null);
-    if (outfitSig !== lastOutfitSignature) {
-      lastOutfitSignature = outfitSig;
-      stage.setOutfit(effectiveOutfit);
-    }
-  }
+  const effectiveStageState: MascotState =
+    currentPrefs.focusMode && !snap.isPreview ? 'idle' : snap.state;
+  stage.setContextProp(currentPrefs.focusMode ? null : (snap.context?.project?.propHint ?? null));
+  stage.setState(effectiveStageState);
 
-  if (snap.state === 'error' && prevState !== 'error') {
+  if (snap.state === 'error' && prevState !== 'error' && !currentPrefs.focusMode) {
     el.stageFrame.classList.remove('shake');
     void el.stageFrame.offsetWidth;
     el.stageFrame.classList.add('shake');
@@ -660,14 +1296,14 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
 
   if (snap.reaction && snap.reaction.ts > lastReactionTs) {
     lastReactionTs = snap.reaction.ts;
-    if (!String(snap.reaction.text || '').startsWith('need ')) {
+    if (!String(snap.reaction.text || '').startsWith('need ') && !currentPrefs.focusMode) {
       stage.triggerReaction(snap.reaction.kind);
     }
   }
 
-  el.stageFrame.dataset.state = snap.state;
-  el.statusLine.dataset.state = snap.state;
-  el.stateGlyph.textContent = STATE_GLYPH[snap.state] || '·';
+  el.stageFrame.dataset.state = effectiveStageState;
+  el.statusLine.dataset.state = effectiveStageState;
+  el.stateGlyph.textContent = STATE_GLYPH[effectiveStageState] || '·';
   latestLevel = Number.isFinite(snap.stats.level) ? snap.stats.level : 1;
   latestOwnedItems = Array.isArray(snap.stats.ownedItems) ? snap.stats.ownedItems : [];
   latestBadges = Array.isArray(snap.stats.badges) ? snap.stats.badges : [];
@@ -680,45 +1316,64 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   }
   latestStars = typeof snap.stats.stars === 'number' && Number.isFinite(snap.stats.stars) ? snap.stats.stars : null;
   const starSuffix = latestStars !== null ? ` · ${latestStars} ★` : '';
-  el.levelPill.textContent = `lv ${snap.stats.level}${starSuffix}`;
+  const nextLevelPill = `lv ${snap.stats.level}${starSuffix}`;
+  if (nextLevelPill !== lastLevelPillText) {
+    lastLevelPillText = nextLevelPill;
+    el.levelPill.textContent = nextLevelPill;
+  }
   syncSnackShelf(latestStars, snap.snacks);
   if (!el.closetDrawer.hidden) {
     renderClosetGrid();
   }
+  renderContextRibbon(snap);
+  renderTelemetryLedger(snap.usage);
+  renderSwarmRoster(snap.babies, snap.swarm, snap.now);
   renderNotesStrip(Array.isArray(snap.notes) ? snap.notes : []);
 
   const rawCaption = snap.reaction?.text || snap.reasoning || snap.detail;
   const caption =
-    currentPrefs.narration === 'cozy' && !snap.reaction?.text && !snap.isPreview
-      ? narrateDetail('cozy', snap.state, rawCaption, snap.tool)
-      : rawCaption;
-  el.captionText.textContent = caption;
-  el.captionText.title = caption;
+    currentPrefs.focusMode && !snap.isPreview && !snap.reaction?.text
+      ? COPY.focusBanner
+      : currentPrefs.narration === 'cozy' && !snap.reaction?.text && !snap.isPreview
+        ? narrateDetail('cozy', snap.state, rawCaption, snap.tool)
+        : rawCaption;
+  if (caption !== lastCaptionText) {
+    lastCaptionText = caption;
+    el.captionText.textContent = caption;
+    el.captionText.title = caption;
+  }
 
   el.previewIndicator.hidden = !snap.isPreview;
   syncPreviewChipHighlight();
 
-  // Vitals as Departure Mono pixel tick meters
+  // Vitals dirty-check before touching DOM
   const aff = Math.max(0, Math.min(100, Math.round(snap.stats.affection)));
   const eng = Math.max(0, Math.min(100, Math.round(snap.stats.energy)));
   const xpPct = Math.max(0, Math.min(100, Math.round((snap.stats.xp / Math.max(1, snap.stats.nextLevelXp)) * 100)));
+  const vitalsSig = `${aff}:${eng}:${snap.stats.xp}/${snap.stats.nextLevelXp}`;
+  if (vitalsSig !== lastVitalsSignature) {
+    lastVitalsSignature = vitalsSig;
+    el.meterAffection.textContent = tickMeter(aff);
+    el.valAffection.textContent = String(aff);
+    el.meterEnergy.textContent = tickMeter(eng);
+    el.valEnergy.textContent = String(eng);
+    el.meterXp.textContent = tickMeter(xpPct);
+    el.valXp.textContent = `${snap.stats.xp}/${snap.stats.nextLevelXp}`;
+  }
 
-  el.meterAffection.textContent = tickMeter(aff);
-  el.valAffection.textContent = String(aff);
-  el.meterEnergy.textContent = tickMeter(eng);
-  el.valEnergy.textContent = String(eng);
-  el.meterXp.textContent = tickMeter(xpPct);
-  el.valXp.textContent = `${snap.stats.xp}/${snap.stats.nextLevelXp}`;
-
-  // Quiet single-sentence counters summary
   const tCount = snap.stats.tasksCompleted;
-  el.statSummary.textContent = `${tCount} ${tCount === 1 ? 'task' : 'tasks'} · ${snap.stats.toolsObserved} tool calls · streak ${snap.stats.streak}`;
+  const nextSummary = `${tCount} ${tCount === 1 ? 'task' : 'tasks'} · ${snap.stats.toolsObserved} tool calls · streak ${snap.stats.streak}`;
+  if (nextSummary !== lastStatSummaryText) {
+    lastStatSummaryText = nextSummary;
+    el.statSummary.textContent = nextSummary;
+  }
 
-  // Activity Log (only repaint DOM when entries change, newest at top)
-  const sortedLog = [...snap.log].sort((a, b) => (b.ts || 0) - (a.ts || 0));
-  const sig = sortedLog.map((item) => `${item.id}:${item.fileTarget ? 1 : 0}`).join('|');
-  if (sig !== lastLogSignature) {
-    lastLogSignature = sig;
+  // Fast raw signature checks BEFORE array copy + sort
+  const rawLog = Array.isArray(snap.log) ? snap.log : [];
+  const logSig = `${selectedWorkerLabel || ''}|${rawLog.map((item) => `${item.id}:${item.fileTarget ? 1 : 0}`).join('|')}`;
+  if (logSig !== lastLogSignature) {
+    lastLogSignature = logSig;
+    const sortedLog = [...rawLog].sort((a, b) => (b.ts || 0) - (a.ts || 0));
     if (!sortedLog.length) {
       const empty = document.createElement('div');
       empty.className = 'log-empty';
@@ -729,6 +1384,12 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
       for (const item of sortedLog) {
         const row = document.createElement('div');
         row.className = 'log-item';
+        if (
+          selectedWorkerLabel &&
+          (`${item.detail} ${item.tool}`.toLowerCase().includes(selectedWorkerLabel))
+        ) {
+          row.classList.add('is-worker-match');
+        }
 
         const tsSpan = document.createElement('span');
         tsSpan.className = 'log-ts';
@@ -766,25 +1427,23 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
     }
   }
 
-  const workItems = Array.isArray(snap.work)
-    ? [...snap.work].filter((w) => w.kind === 'edit' || w.kind === 'write').sort((a, b) => (b.ts || 0) - (a.ts || 0))
-    : [];
-  const recentFiles = Array.isArray(snap.recentFiles)
-    ? [...snap.recentFiles].sort((a, b) => (b.ts || 0) - (a.ts || 0))
-    : [];
+  const rawWork = Array.isArray(snap.work) ? snap.work : [];
+  const rawRecent = Array.isArray(snap.recentFiles) ? snap.recentFiles : [];
   const workSig =
-    workItems.map((w) => `${w.id}:${w.fullPath ? 1 : 0}`).join('|') +
+    rawWork.map((w) => `${w.id}:${w.kind}:${w.fullPath ? 1 : 0}`).join('|') +
     '||' +
-    recentFiles.map((f) => `${f.id}:${f.line}`).join('|');
+    rawRecent.map((f) => `${f.id}:${f.line}`).join('|');
   if (workSig !== lastWorkSignature) {
     lastWorkSignature = workSig;
+    const workItems = rawWork
+      .filter((w) => w.kind === 'edit' || w.kind === 'write')
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    const recentFiles = [...rawRecent].sort((a, b) => (b.ts || 0) - (a.ts || 0));
     renderWorkFeed(workItems, recentFiles);
   }
 
-  const commandItems = Array.isArray(snap.commands)
-    ? [...snap.commands].sort((a, b) => (b.ts || 0) - (a.ts || 0))
-    : [];
-  const cmdSig = commandItems
+  const rawCmds = Array.isArray(snap.commands) ? snap.commands : [];
+  const cmdSig = rawCmds
     .map(
       (c) =>
         `${c.id}:${c.status}:${c.exitCode ?? ''}:${c.durationMs ?? ''}:${c.output?.length ?? 0}:${c.error?.length ?? 0}:${c.errorDigest ?? ''}:${c.errorLoc?.line ?? ''}`
@@ -792,6 +1451,7 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
     .join('|');
   if (cmdSig !== lastCommandsSignature) {
     lastCommandsSignature = cmdSig;
+    const commandItems = [...rawCmds].sort((a, b) => (b.ts || 0) - (a.ts || 0));
     renderCommandsFeed(commandItems);
   }
 }
@@ -972,7 +1632,7 @@ function populateCommandBody(body: HTMLElement, item: CommandItem, expanded: boo
   } else {
     const emptyRow = document.createElement('div');
     emptyRow.className = 'cmd-muted';
-    emptyRow.textContent = item.status === 'running' ? 'running...' : '(no output)';
+    emptyRow.textContent = item.status === 'running' ? 'running' : '(no output)';
     body.appendChild(emptyRow);
   }
 }
@@ -1155,6 +1815,7 @@ async function callTool<T = PetSnapshot>(name: string, args: Record<string, unkn
       app_set_preview: '/api/preview',
       app_get_diary: '/api/diary',
       app_get_turn: '/api/turn',
+      app_get_agent_detail: '/api/agent-detail',
       app_open_file: '/api/open-file',
       app_buy_item: '/api/buy',
       app_get_prefs: '/api/prefs',
@@ -1162,20 +1823,28 @@ async function callTool<T = PetSnapshot>(name: string, args: Record<string, unkn
       app_add_note: '/api/notes',
       app_toggle_note: '/api/notes',
       app_remove_note: '/api/notes',
+      app_clear_done_notes: '/api/notes',
     };
     const url = endpointMap[name];
     if (!url) return undefined;
     try {
-      const isGet = name === 'app_get_state' || name === 'app_get_turn' || name === 'app_get_prefs';
+      const isGet =
+        name === 'app_get_state' ||
+        name === 'app_get_turn' ||
+        name === 'app_get_prefs' ||
+        name === 'app_get_agent_detail';
       const reqUrl =
         name === 'app_get_diary' && typeof args.date === 'string' && args.date
           ? `${url}?date=${encodeURIComponent(args.date)}`
-          : url;
+          : name === 'app_get_agent_detail' && typeof args.id === 'string' && args.id
+            ? `${url}?id=${encodeURIComponent(args.id)}`
+            : url;
       const method = isGet || name === 'app_get_diary' ? 'GET' : 'POST';
       let payload = args;
       if (name === 'app_add_note') payload = { action: 'add', ...args };
       else if (name === 'app_toggle_note') payload = { action: 'toggle', ...args };
       else if (name === 'app_remove_note') payload = { action: 'remove', ...args };
+      else if (name === 'app_clear_done_notes') payload = { action: 'clear_done' };
       const res = await fetch(reqUrl, {
         method,
         headers: method === 'GET' ? undefined : { 'Content-Type': 'application/json' },
@@ -1204,6 +1873,7 @@ async function handleOpenFile(req: OpenFileRequest, sourceEl?: HTMLElement) {
 }
 
 async function handlePet(target: 'nene' | 'muka') {
+  stateMutationSeq++;
   stage.triggerReaction(target === 'muka' ? 'muka' : 'pet');
   if (transportMode === 'none') {
     el.captionText.textContent =
@@ -1217,6 +1887,7 @@ async function handlePet(target: 'nene' | 'muka') {
 }
 
 async function handleFeed(snackId: string) {
+  stateMutationSeq++;
   if (transportMode === 'none') {
     stage.triggerReaction('snack');
     el.captionText.textContent = `tossed ${snackId} onto the desk!`;
@@ -1231,34 +1902,65 @@ async function handleFeed(snackId: string) {
     snap.stats?.stars === beforeStars;
   renderSnapshot(snap);
   if (rejected && snap.reaction?.text) {
+    lastCaptionText = snap.reaction.text;
     el.captionText.textContent = snap.reaction.text;
     el.captionText.title = snap.reaction.text;
   }
 }
 
 async function handleSetPrefs(patch: Record<string, unknown>) {
-  if (transportMode === 'none') {
-    currentPrefs = {
-      ...currentPrefs,
-      ...(patch as Partial<SafePrefs>),
-      outfit: {
-        ...currentPrefs.outfit,
-        ...((patch.outfit as Partial<SidePaneOutfit> | undefined) || {}),
-      },
-    };
-    syncPrefsUi();
-    stage.setOutfit(currentPrefs.outfit);
+  stateMutationSeq++;
+  const nextOutfit =
+    patch.outfit && typeof patch.outfit === 'object'
+      ? (migrateOutfit({ ...currentPrefs.outfit, ...(patch.outfit as Partial<SidePaneOutfit>) }) as SidePaneOutfit)
+      : currentPrefs.outfit;
+  currentPrefs = {
+    ...currentPrefs,
+    ...(patch as Partial<SafePrefs>),
+    outfit: nextOutfit,
+  };
+  syncPrefsUi();
+  syncEffectiveStageOutfit();
+  if (!el.closetDrawer.hidden) {
+    lastClosetSignature = '';
+    lastPresetsSignature = '';
     renderClosetGrid();
-    return;
   }
+  if (transportMode === 'none') return;
   const snap = await callTool<PetSnapshot>('app_set_prefs', patch);
   if (snap) {
     renderSnapshot(snap);
-    renderClosetGrid();
+    if (!el.closetDrawer.hidden) renderClosetGrid();
+  }
+}
+
+async function handleSavePreset(slotIdx: number) {
+  const existing = Array.isArray(currentPrefs.outfitPresets) ? [...currentPrefs.outfitPresets] : [null, null, null];
+  while (existing.length < 3) existing.push(null);
+  existing[slotIdx] = {
+    name: `look ${slotIdx + 1}`,
+    outfit: migrateOutfit(currentPrefs.outfit) as SidePaneOutfit,
+    paperTheme: currentPrefs.paperTheme,
+  };
+  await handleSetPrefs({ outfitPresets: existing });
+}
+
+async function handleClearClosetCategory(cat: ClosetCategory) {
+  if (cat === 'paper') {
+    await handleSetPrefs({ paperTheme: 'default' });
+    return;
+  }
+  if (cat === 'nene') {
+    await handleSetPrefs({ outfit: { head: null, neck: null, outerwear: null, hoodie: null } });
+  } else if (cat === 'muka') {
+    await handleSetPrefs({ outfit: { muka: null, mukaSkin: null } });
+  } else if (cat === 'desk') {
+    await handleSetPrefs({ outfit: { desk: null } });
   }
 }
 
 async function handleBuyItem(itemId: string) {
+  stateMutationSeq++;
   if (transportMode === 'none') return;
   const snap = await callTool<PetSnapshot>('app_buy_item', { itemId });
   if (!snap) return;
@@ -1279,30 +1981,51 @@ async function handleEquipItem(itemId: string) {
   const item = CATALOG.find((c) => c.id === itemId);
   if (!item) return;
   const slot = item.slot as keyof SidePaneOutfit;
-  const nextVal = currentPrefs.outfit[slot] === item.id ? null : item.id;
+  const migrated = migrateOutfit(currentPrefs.outfit) as SidePaneOutfit;
+  const nextVal = migrated[slot] === item.id ? null : item.id;
   await handleSetPrefs({ outfit: { [slot]: nextVal } });
 }
 
 async function handleAddNote(text: string) {
   const clean = text.trim();
   if (!clean || transportMode === 'none') return;
+  stateMutationSeq++;
   const snap = await callTool<PetSnapshot>('app_add_note', { text: clean });
   if (snap) renderSnapshot(snap);
 }
 
 async function handleToggleNote(id: string) {
   if (!id || transportMode === 'none') return;
+  stateMutationSeq++;
   const snap = await callTool<PetSnapshot>('app_toggle_note', { id });
   if (snap) renderSnapshot(snap);
 }
 
 async function handleRemoveNote(id: string) {
   if (!id || transportMode === 'none') return;
+  stateMutationSeq++;
   const snap = await callTool<PetSnapshot>('app_remove_note', { id });
   if (snap) renderSnapshot(snap);
 }
 
+async function handleClearDoneNotes() {
+  if (transportMode === 'none') return;
+  stateMutationSeq++;
+  if (transportMode === 'http') {
+    const snap = await callTool<PetSnapshot>('app_clear_done_notes');
+    if (snap) renderSnapshot(snap);
+    return;
+  }
+  const doneIds = latestNotes.filter((n) => n.done).map((n) => n.id);
+  let lastSnap: PetSnapshot | undefined;
+  for (const id of doneIds) {
+    lastSnap = await callTool<PetSnapshot>('app_remove_note', { id });
+  }
+  if (lastSnap) renderSnapshot(lastSnap);
+}
+
 async function handlePreview(state: MascotState | null) {
+  stateMutationSeq++;
   currentPreview = state;
   syncPreviewChipHighlight();
   if (transportMode === 'none') {
@@ -1322,11 +2045,18 @@ async function handlePreview(state: MascotState | null) {
 async function pollState() {
   if (transportMode === 'none' || pollInFlight || document.hidden) return;
   pollInFlight = true;
+  const startSeq = stateMutationSeq;
   try {
     const snap = await callTool<PetSnapshot>('app_get_state');
-    if (snap) renderSnapshot(snap);
+    // Discard stale poll snapshots if a user mutation landed while this poll was in flight.
+    if (snap && startSeq === stateMutationSeq) {
+      renderSnapshot(snap);
+    }
     if (activeTab === 'turn') {
       await loadTurnTab();
+    }
+    if (selectedWorkerId && swarmRosterExpanded && Date.now() - lastAgentDetailFetchAt >= 2400) {
+      void fetchSelectedWorkerDetail(selectedWorkerId, true);
     }
   } finally {
     pollInFlight = false;
@@ -1527,7 +2257,7 @@ async function loadDiaryTab(date?: string) {
     select.appendChild(opt);
   }
   select.addEventListener('change', () => {
-    loadDiaryTab(select.value);
+    void loadDiaryTab(select.value);
   });
   controls.append(copyRecapBtn, select);
   bar.append(heading, controls);
@@ -1596,6 +2326,38 @@ async function loadDiaryTab(date?: string) {
   body.textContent = lines.join('\n').trim() || 'quiet day today.';
   page.appendChild(body);
 
+  // API equivalent value breakdown by model when usage metrics exist
+  if (latestUsage && (latestUsage.byModel?.length || latestUsage.allTime)) {
+    const usageBox = document.createElement('div');
+    usageBox.className = 'usage-breakdown';
+    const uHead = document.createElement('div');
+    uHead.className = 'usage-breakdown-head';
+    const uTitle = document.createElement('span');
+    uTitle.textContent = `api equivalent value · all ${formatUsd(latestUsage.allTime?.costUsd)}`;
+    const uSub = document.createElement('span');
+    uSub.className = 'usage-breakdown-sub';
+    uSub.textContent = `today ${formatUsd(latestUsage.daily?.costUsd)} · 7d ${formatUsd(latestUsage.weekly?.costUsd)}`;
+    uHead.append(uTitle, uSub);
+    usageBox.appendChild(uHead);
+
+    for (const m of (latestUsage.byModel || []).slice(0, 6)) {
+      const mRow = document.createElement('div');
+      mRow.className = 'usage-model-row';
+      const mName = document.createElement('span');
+      mName.className = 'usage-model-name';
+      mName.textContent = (m.label || m.model || 'model').toLowerCase();
+      const mTok = document.createElement('span');
+      mTok.className = 'usage-model-tokens';
+      mTok.textContent = `${formatTokens(m.tokens)} tok · ${m.calls}`;
+      const mCost = document.createElement('span');
+      mCost.className = 'usage-model-cost';
+      mCost.textContent = formatUsd(m.costUsd);
+      mRow.append(mName, mTok, mCost);
+      usageBox.appendChild(mRow);
+    }
+    page.appendChild(usageBox);
+  }
+
   const allStickers = listStickers();
   const earnedSet = new Set(latestBadges);
   const stickerSec = document.createElement('div');
@@ -1637,13 +2399,48 @@ el.btnPetMuka.addEventListener('click', () => handlePet('muka'));
 document.querySelectorAll<HTMLButtonElement>('.snack-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const snackId = btn.dataset.snack;
-    if (snackId) handleFeed(snackId);
+    if (snackId) void handleFeed(snackId);
   });
+});
+
+el.ctxActiveIntent.addEventListener('click', () => {
+  if (!latestActiveFile?.fullPath) return;
+  void handleOpenFile(
+    {
+      filePath: latestActiveFile.fullPath,
+      line: latestActiveFile.line,
+      matchLine: latestActiveFile.matchLine,
+    },
+    el.ctxActiveIntent
+  );
+});
+
+el.teleCostRow.addEventListener('click', () => {
+  setActiveTab('diary');
+});
+
+el.swarmRosterToggle.addEventListener('click', () => {
+  swarmRosterExpanded = !swarmRosterExpanded;
+  el.swarmRosterToggle.setAttribute('aria-expanded', String(swarmRosterExpanded));
+  el.swarmRosterCaret.textContent = swarmRosterExpanded ? '▾' : '▸';
+  el.swarmRosterList.hidden = !swarmRosterExpanded;
+});
+
+el.notesClearDone.addEventListener('click', () => {
+  void handleClearDoneNotes();
 });
 
 el.compactBtn.addEventListener('click', () => {
   const isCompact = el.shell.classList.toggle('compact');
   el.compactBtn.setAttribute('aria-pressed', String(isCompact));
+  if (isCompact) {
+    el.previewBar.hidden = true;
+    el.sprintBar.hidden = true;
+    el.closetDrawer.hidden = true;
+    el.previewBtn.setAttribute('aria-expanded', 'false');
+    el.sprintBtn.setAttribute('aria-expanded', 'false');
+    el.closetBtn.setAttribute('aria-expanded', 'false');
+  }
   if (transportMode === 'http') {
     fetch('/api/compact', {
       method: 'POST',
@@ -1705,14 +2502,26 @@ presetButtons.forEach((btn) => {
   });
 });
 
+el.btnSprintPause.addEventListener('click', () => {
+  const now = Date.now();
+  if ((currentPrefs.sprintPausedRemainingMs || 0) > 0) {
+    const resumed = resumeSprint(currentPrefs.sprintPausedRemainingMs || 0, now);
+    void handleSetPrefs(resumed);
+  } else if (currentPrefs.sprintEndsAt > now) {
+    const paused = pauseSprint(currentPrefs.sprintEndsAt, now);
+    void handleSetPrefs(paused);
+  }
+});
+
 el.btnSprintToggle.addEventListener('click', () => {
   const now = Date.now();
-  if (currentPrefs.sprintEndsAt > now) {
-    void handleSetPrefs({ sprintEndsAt: 0, sprintPhase: 'focus' });
+  if (currentPrefs.sprintEndsAt > now || (currentPrefs.sprintPausedRemainingMs || 0) > 0) {
+    void handleSetPrefs({ sprintEndsAt: 0, sprintPausedRemainingMs: 0, sprintPhase: 'focus' });
   } else {
     const mins = currentPrefs.sprintPreset || 25;
     void handleSetPrefs({
       sprintPhase: 'focus',
+      sprintPausedRemainingMs: 0,
       sprintEndsAt: now + mins * 60_000,
     });
   }
@@ -1722,8 +2531,14 @@ el.btnSprintBreak.addEventListener('click', () => {
   const now = Date.now();
   void handleSetPrefs({
     sprintPhase: 'break',
+    sprintPausedRemainingMs: 0,
     sprintEndsAt: now + 5 * 60_000,
   });
+});
+
+el.btnSprintAuto.addEventListener('click', () => {
+  const nextAuto = currentPrefs.sprintAutoBreak === false;
+  void handleSetPrefs({ sprintAutoBreak: nextAuto });
 });
 
 closetCatButtons.forEach((btn) => {
@@ -1737,6 +2552,7 @@ closetCatButtons.forEach((btn) => {
       b.setAttribute('aria-selected', String(active));
     });
     lastClosetSignature = '';
+    lastPresetsSignature = '';
     renderClosetGrid();
   });
 });
@@ -1753,12 +2569,6 @@ el.noteForm.addEventListener('submit', (e) => {
   el.noteInput.value = '';
   void handleAddNote(val);
 });
-
-window.setInterval(() => {
-  if (currentPrefs.sprintEndsAt > 0) {
-    syncSprintUi();
-  }
-}, 1000);
 
 el.exitPreviewBtn.addEventListener('click', () => handlePreview(null));
 
@@ -1861,4 +2671,3 @@ async function boot() {
 }
 
 boot();
-

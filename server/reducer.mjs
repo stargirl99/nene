@@ -131,12 +131,20 @@ export const PET_MUKA_LINES = [
   'muka chirped softly and scurried a little faster.',
 ];
 
-const SPAWN_TOOL_RE = /invoke_subagent|swarm|run_workflow/i;
+const NON_SPAWN_SWARM_RE = /^(?:swarm_wait|read_board|post_message)$/i;
+const SPAWN_TOOL_RE = /^(?:invoke_subagent|browser_subagent|run_workflow|swarm)$/i;
+
+function baseToolName(tool) {
+  return String(tool || '')
+    .trim()
+    .replace(/^[^:]+:/, '');
+}
 
 export function isSpawnToolEvent(tool, args) {
-  const name = String(tool || '');
-  if (!SPAWN_TOOL_RE.test(name)) return false;
-  if (/^swarm$/i.test(name)) {
+  const base = baseToolName(tool);
+  if (!base || NON_SPAWN_SWARM_RE.test(base)) return false;
+  if (!SPAWN_TOOL_RE.test(base)) return false;
+  if (/^swarm$/i.test(base)) {
     const action = typeof args?.action === 'string' ? args.action.toLowerCase() : '';
     return action === 'add';
   }
@@ -222,7 +230,7 @@ function extractShortTarget(args) {
 }
 
 export function classifyTool(toolName = '', args = {}) {
-  const name = String(toolName || '').toLowerCase();
+  const name = baseToolName(toolName).toLowerCase();
   const shortTarget = extractShortTarget(args);
 
   if (!name) {
@@ -239,6 +247,25 @@ export function classifyTool(toolName = '', args = {}) {
       state: 'thinking',
       detail: safeFocus,
       reason: `shifting focus: ${safeFocus.toLowerCase()}.`,
+    };
+  }
+
+  if (name === 'swarm_wait') {
+    return {
+      state: 'thinking',
+      detail: 'listening on swarm board',
+      reason: 'waiting for swarm workers to report back on the board.',
+    };
+  }
+
+  if (name === 'post_message' || name === 'read_board') {
+    return {
+      state: 'delegating',
+      detail: name === 'post_message' ? 'posting to swarm board' : 'reading swarm board',
+      reason:
+        name === 'post_message'
+          ? 'sharing an update with the swarm on the message board.'
+          : 'checking the latest swarm updates from the board.',
     };
   }
 
@@ -291,9 +318,23 @@ export function classifyTool(toolName = '', args = {}) {
   }
 
   if (
+    name.includes('subagent') ||
+    name === 'swarm' ||
+    name.includes('run_workflow') ||
+    name.includes('send_message')
+  ) {
+    return {
+      state: 'delegating',
+      detail: shortTarget ? `coordinating ${shortTarget}` : 'coordinating helper agents',
+      reason: shortTarget
+        ? `handing off a slice to ${shortTarget} so we can work in parallel.`
+        : 'coordinating with a helper subagent.',
+    };
+  }
+
+  if (
     name.includes('run_command') ||
     name.includes('command_status') ||
-    name.includes('run_workflow') ||
     name.includes('manage_task') ||
     name.includes('send_command')
   ) {
@@ -323,20 +364,6 @@ export function classifyTool(toolName = '', args = {}) {
       reason: shortTarget
         ? `checking ${shortTarget} in the browser.`
         : 'inspecting live web output.',
-    };
-  }
-
-  if (
-    name.includes('subagent') ||
-    name.includes('swarm') ||
-    name.includes('send_message')
-  ) {
-    return {
-      state: 'delegating',
-      detail: shortTarget ? `coordinating ${shortTarget}` : 'coordinating helper agents',
-      reason: shortTarget
-        ? `handing off a slice to ${shortTarget} so we can work in parallel.`
-        : 'coordinating with a helper subagent.',
     };
   }
 
@@ -399,31 +426,51 @@ function reduceCare(next, ev) {
   if (action === 'baby_link') {
     const childId = typeof care.childId === 'string' ? care.childId.trim() : '';
     if (!childId) return next;
-    const label = typeof care.label === 'string' ? redact(care.label.trim()).text.slice(0, 32) : 'Helper';
+    const label = typeof care.label === 'string' ? redact(care.label.trim()).text.slice(0, 32) : '';
     const parent = typeof care.parent === 'string' ? care.parent : next.activeConv || '';
     const parentTranscript =
       typeof care.parentTranscript === 'string' ? care.parentTranscript : next.transcriptPath || '';
     next.babies = next.babies || {};
-    if (!next.babies[childId]) {
+    const existing = next.babies[childId];
+    if (!existing) {
       next.babies[childId] = {
+        id: childId,
         label: label || 'Helper',
+        role: typeof care.role === 'string' && care.role.trim() ? care.role.trim() : 'helper',
+        kind: care.kind === 'swarm' ? 'swarm' : 'subagent',
+        ...(typeof care.model === 'string' && care.model ? { model: care.model } : {}),
         parent,
         parentTranscript,
         phase: 'hatch',
-        state: 'thinking',
+        state: typeof care.state === 'string' && care.state ? care.state : 'thinking',
+        workerStatus: typeof care.workerStatus === 'string' ? care.workerStatus : 'working',
+        ...(typeof care.detail === 'string' && care.detail ? { detail: redact(care.detail).text.slice(0, 64) } : {}),
         spawnedAt: ts,
       };
       next.children = next.children || {};
       if (parent) next.children[childId] = parent;
+    } else {
+      if (label) existing.label = label;
+      if (typeof care.role === 'string' && care.role.trim()) existing.role = care.role.trim();
+      if (care.kind === 'swarm' || care.kind === 'subagent') existing.kind = care.kind;
+      if (typeof care.model === 'string' && care.model) existing.model = care.model;
+      if (typeof care.state === 'string' && care.state) existing.state = care.state;
+      if (typeof care.workerStatus === 'string' && care.workerStatus) existing.workerStatus = care.workerStatus;
+      if (typeof care.detail === 'string' && care.detail) existing.detail = redact(care.detail).text.slice(0, 64);
+      if (parent && !existing.parent) existing.parent = parent;
+      if (parentTranscript && !existing.parentTranscript) existing.parentTranscript = parentTranscript;
     }
     return next;
   }
 
-  if (action === 'baby_returning') {
+  if (action === 'baby_returning' || action === 'baby_return') {
     const childId = typeof care.childId === 'string' ? care.childId.trim() : '';
     if (childId && next.babies?.[childId] && next.babies[childId].phase !== 'home') {
+      const isErr = care.resultStatus === 'error' || care.error;
       next.babies[childId].phase = 'returning';
-      next.babies[childId].state = 'celebrating';
+      next.babies[childId].workerStatus = 'done';
+      next.babies[childId].state = isErr ? 'error' : 'celebrating';
+      next.babies[childId].resultStatus = isErr ? 'error' : 'ok';
       next.babies[childId].returningAt = ts;
     }
     return next;
@@ -839,6 +886,7 @@ function reduceInPlace(next, ev) {
     if (ev.transcript) next.transcriptPath = ev.transcript;
     if (ev.prompt) next.lastUserInput = ev.prompt;
     if (ev.ws) next.workspacePath = ev.ws;
+    if (typeof ev.model === 'string' && ev.model) next.activeModel = ev.model;
   }
 
   let nextState = next.liveState;
@@ -958,6 +1006,8 @@ function reduceInPlace(next, ev) {
           kind: 'command',
           command: workItem.command,
           status: 'running',
+          ...(typeof ev.callId === 'string' && ev.callId ? { callId: ev.callId } : {}),
+          ...(toolArgs.IsDaemon === true ? { isDaemon: true } : {}),
         };
         const cmdList = Array.isArray(next.commands[key]) ? next.commands[key] : [];
         delete next.commands[key];
@@ -979,6 +1029,9 @@ function reduceInPlace(next, ev) {
         }
       }
     }
+    if (classified.state === 'reading' || isSpawnToolEvent(toolName, toolArgs)) {
+      evaluateAndApplyStickers(next, ts);
+    }
     logEvent = 'PreToolUse';
     shouldLog = true;
   } else if (ev.kind === 'tool_post') {
@@ -992,7 +1045,22 @@ function reduceInPlace(next, ev) {
       const key = conv || '';
       const cmds = next.commands[key];
       if (Array.isArray(cmds) && cmds.length > 0) {
-        const targetCmd = cmds.find((c) => c && c.status === 'running') || (!cmds[0]?.finishedAt ? cmds[0] : null);
+        let targetCmd = null;
+        if (typeof ev.callId === 'string' && ev.callId) {
+          targetCmd = cmds.find((c) => c && c.callId === ev.callId) || null;
+        }
+        if (!targetCmd) {
+          // Match oldest still-running command (FIFO) because cmds is stored newest-first.
+          for (let ci = cmds.length - 1; ci >= 0; ci--) {
+            if (cmds[ci] && cmds[ci].status === 'running') {
+              targetCmd = cmds[ci];
+              break;
+            }
+          }
+        }
+        if (!targetCmd && !cmds[0]?.finishedAt) {
+          targetCmd = cmds[0];
+        }
         if (targetCmd) {
           targetCmd.finishedAt = ts;
           targetCmd.durationMs = Math.max(0, ts - (targetCmd.ts || ts));
@@ -1016,6 +1084,7 @@ function reduceInPlace(next, ev) {
       next.stats.streak = 0;
       next.stats.affection = clamp((next.stats.affection || 70) - 1, 20, 100);
       grantStarsMutable(next.stats, STAR_REWARDS.ERROR_SURVIVED);
+      evaluateAndApplyStickers(next, ts);
       if (ownsLive && next.turnDots.length > 0) {
         next.turnDots[next.turnDots.length - 1] = { error: true };
       }
@@ -1034,7 +1103,7 @@ function reduceInPlace(next, ev) {
     const stopCmds = next.commands[conv || ''];
     if (Array.isArray(stopCmds)) {
       for (const cmd of stopCmds) {
-        if (cmd && cmd.status === 'running') {
+        if (cmd && cmd.status === 'running' && !cmd.isDaemon) {
           cmd.finishedAt = ts;
           cmd.durationMs = Math.max(0, ts - (cmd.ts || ts));
           cmd.status = isErrStop ? 'error' : 'ok';

@@ -32,6 +32,7 @@ export class UiaTracker extends EventEmitter {
     this.buf = '';
     this.stopped = false;
     this.paused = true;
+    this.busy = false;
     this.restartTimer = null;
     this.crashCount = 0;
   }
@@ -55,6 +56,9 @@ export class UiaTracker extends EventEmitter {
     // Swallow async EPIPE errors if PowerShell exits mid-write.
     proc.stdin?.on('error', () => {});
 
+    if (this.busy) {
+      this._sendCmd('busy');
+    }
     if (!this.paused) {
       this._sendCmd('resume');
     }
@@ -119,6 +123,19 @@ export class UiaTracker extends EventEmitter {
     if (!this.paused) return;
     this.paused = false;
     this._sendCmd('resume');
+  }
+
+  setBusy(flag) {
+    const next = Boolean(flag);
+    if (next === this.busy) return;
+    this.busy = next;
+    this._sendCmd(next ? 'busy' : 'idle');
+  }
+
+  requestScan() {
+    if (!this.paused) {
+      this._sendCmd('scan');
+    }
   }
 
   stop() {

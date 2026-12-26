@@ -43,11 +43,13 @@ function compileRules(rules) {
   }));
 }
 
+const COMPILED_DEFAULT_RULES = compileRules(DEFAULT_UIA_RULES);
+
 export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1) {
   const s = typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : 1;
   const winW = Math.max(1, (Number(win?.width) || 1280) / s);
   const winH = Math.max(1, (Number(win?.height) || 800) / s);
-  const compiled = compileRules(rules);
+  const compiled = rules === DEFAULT_UIA_RULES ? COMPILED_DEFAULT_RULES : compileRules(rules);
 
   const out = {
     chatInput: undefined,
@@ -109,11 +111,16 @@ export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1) {
     }
   }
 
-  // Clip scrolled/occluded editorTabs against tabs-container, editor part, and sidePane boundary.
-  const tabMinX = tabsClip ? tabsClip.x - 4 : editorClip ? editorClip.x - 4 : 0;
+  // Clip scrolled/occluded editorTabs against tabs-container, editor part, and sidePane boundary (left or right docked).
+  let tabMinX = tabsClip ? tabsClip.x - 4 : editorClip ? editorClip.x - 4 : 0;
   let tabMaxX = tabsClip ? tabsClip.x + tabsClip.width + 4 : editorClip ? editorClip.x + editorClip.width + 4 : winW;
   if (out.sidePane) {
-    tabMaxX = Math.min(tabMaxX, out.sidePane.x);
+    const spCenterX = out.sidePane.x + out.sidePane.width / 2;
+    if (spCenterX < winW * 0.45) {
+      tabMinX = Math.max(tabMinX, out.sidePane.x + out.sidePane.width);
+    } else {
+      tabMaxX = Math.min(tabMaxX, out.sidePane.x);
+    }
   }
   for (const tab of rawTabs) {
     const left = Math.max(tab.rect.x, tabMinX);

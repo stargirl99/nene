@@ -77,3 +77,32 @@ test('classifyUia clips occluded scrolled editorTabs that overflow tabs-containe
   }
 });
 
+test('classifyUia detects Antigravity IDE active-frame Agent pane when docked right or left', () => {
+  const win = { x: 0, y: 0, width: 1920, height: 1032 };
+  const ideRightEls = [
+    { role: 'Document', name: 'Agent', aid: 'active-frame', cls: '', rect: [1211, 42, 707, 964] },
+    { role: 'ComboBox', name: 'Message input', aid: '', cls: '', rect: [1236, 894, 657, 49] },
+    { role: 'Tab', name: '', aid: '', cls: 'tabs-container', rect: [254, 42, 818, 36] },
+    { role: 'TabItem', name: 'plan.json, preview', aid: '', cls: 'tab active', rect: [254, 42, 145, 36] },
+    { role: 'Button', name: 'Allow', aid: '', cls: '', rect: [1500, 820, 80, 28] },
+  ];
+  const right = classifyUia(ideRightEls, win, DEFAULT_UIA_RULES, 1);
+  assert.equal(right.sidePane?.x, 1211);
+  assert.equal(right.chatInput?.x, 1236);
+  assert.equal(right.editorTabs.length, 1);
+  assert.equal(right.approval, true);
+
+  // Left-docked Agent pane should still match sidePane and clip tabs against right edge of sidePane
+  const ideLeftEls = [
+    { role: 'Document', name: 'Agent', aid: 'active-frame', cls: '', rect: [50, 42, 600, 964] },
+    { role: 'Tab', name: '', aid: '', cls: 'tabs-container', rect: [660, 42, 900, 36] },
+    { role: 'TabItem', name: 'main.mjs', aid: '', cls: 'tab active', rect: [660, 42, 140, 36] },
+    { role: 'Button', name: 'Approve', aid: '', cls: '', rect: [300, 820, 80, 28] },
+  ];
+  const left = classifyUia(ideLeftEls, win, DEFAULT_UIA_RULES, 1);
+  assert.equal(left.sidePane?.x, 50);
+  assert.equal(left.editorTabs.length, 1);
+  assert.equal(left.editorTabs[0].label, 'main.mjs');
+  assert.equal(left.approval, true);
+});
+

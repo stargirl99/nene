@@ -20,20 +20,20 @@ test('picks correct monitor for side-by-side and negative-x left monitor', () =>
 
   const leftDock = dockBounds(displays[1].workArea);
   assert.deepEqual(leftDock, {
-    x: -1920 + 1920 - 300 - 16,
-    y: 1040 - 176 - 16,
-    width: 300,
-    height: 176,
+    x: -1920 + 1920 - 320 - 16,
+    y: 1040 - 196 - 16,
+    width: 320,
+    height: 196,
   });
 });
 
 test('respects taskbar on top (workArea.y = 40)', () => {
   const wa = { x: 0, y: 40, width: 1440, height: 860 };
   assert.deepEqual(dockBounds(wa), {
-    x: 1440 - 300 - 16,
-    y: 40 + 860 - 176 - 16,
-    width: 300,
-    height: 176,
+    x: 1440 - 320 - 16,
+    y: 40 + 860 - 196 - 16,
+    width: 320,
+    height: 196,
   });
 });
 

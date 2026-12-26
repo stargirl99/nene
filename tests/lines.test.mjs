@@ -3,16 +3,19 @@ import assert from 'node:assert/strict';
 import { createBrain } from '../overlay/actor/brain.ts';
 import { daypartEnergy, daypartOf, seasonOf, weekdayFlavorOf } from '../overlay/actor/daypart.ts';
 import {
+  ARCHETYPE_LINES,
   BREAK_LINES,
   COMBO_LINES,
   COZY_STATE_LABELS,
   GREETINGS,
+  INTENT_LINES,
   PERCH_LINES,
   SALTY_LINES,
   SEASONAL_LINES,
   SPRINT_LINES,
   WEEKDAY_LINES,
   WELCOME_LINE,
+  contextLineFor,
   cozyDetailFor,
   greetingFor,
   narrateDetail,
@@ -159,4 +162,49 @@ test('seasonal, weekday, break, and cozy narration lines are lowercase, plain AS
 
   assert.equal(narrateDetail('dev', 'reading', 'reading server/index.mjs', 'read_file'), 'reading server/index.mjs');
   assert.equal(narrateDetail('cozy', 'reading', 'reading server/index.mjs', 'read_file'), 'checking your files');
+});
+
+test('contextLineFor covers all 14 project archetypes and all 9 intents with clean lowercase ASCII copy', () => {
+  const archetypes = [
+    'plugin',
+    'desktop-app',
+    'web-app',
+    'backend-api',
+    'game',
+    'novel-fiction',
+    'research-data',
+    'ml-ai',
+    'cli-tool',
+    'library-sdk',
+    'mobile-app',
+    'docs-notes',
+    'infra-devops',
+    'code',
+  ];
+  for (const arch of archetypes) {
+    const line = contextLineFor({ project: { archetype: arch } }, () => 0.25);
+    assert.ok(line && line.length > 0 && line.length <= 40, `missing/invalid archetype line for ${arch}: ${line}`);
+    assert.equal(line, line.toLowerCase(), `archetype ${arch} not lowercase: ${line}`);
+    assert.match(line, /^[\x20-\x7e]+$/, `archetype ${arch} non-ASCII: ${line}`);
+    assert.ok(ARCHETYPE_LINES[arch].includes(line));
+  }
+
+  const intents = [
+    'debugging',
+    'building',
+    'optimizing',
+    'refactoring',
+    'testing',
+    'polishing',
+    'writing',
+    'investigating',
+    'documenting',
+  ];
+  for (const intent of intents) {
+    const line = contextLineFor({ activity: { intent } }, () => 0.25);
+    assert.ok(line && line.length > 0 && line.length <= 40, `missing/invalid intent line for ${intent}: ${line}`);
+    assert.equal(line, line.toLowerCase(), `intent ${intent} not lowercase: ${line}`);
+    assert.match(line, /^[\x20-\x7e]+$/, `intent ${intent} non-ASCII: ${line}`);
+    assert.ok(INTENT_LINES[intent].includes(line));
+  }
 });

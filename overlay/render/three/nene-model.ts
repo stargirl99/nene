@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import { SVGLoader } from 'three/examples/jsm/loaders/SVGLoader.js';
 import {
+  ACCESSORY_PALETTES,
+  resolveCollarColor,
   resolveHoodiePalette,
+  resolveOuterwear,
+  resolveSleeveColor,
   WARDROBE_PALETTES,
 } from '../../../ui-shared/wardrobe-palettes.mjs';
 import type { PropId } from '../../actor/types.ts';
 import { createFaceDecal, type FaceDecalHandle } from './face.ts';
 import { NENE_HAIR_SVG } from './hair-paths.ts';
-import { addOutline, PALETTE, toon } from './materials.ts';
+import { addOutline, PALETTE, skinToon, toon, weldOutlineNormals } from './materials.ts';
 import { buildProps, type PropsHandle } from './props.ts';
 
 export type JointId =
@@ -35,12 +39,14 @@ export type JointId =
 export interface OutfitConfig {
   head?: string | null;
   neck?: string | null;
+  outerwear?: string | null;
   muka?: string | null;
   hoodie?: string | null;
   desk?: string | null;
   mukaSkin?: string | null;
   coat?: boolean;
   blanket?: boolean;
+  headphones?: boolean;
 }
 
 export interface NeneRig {
@@ -67,11 +73,6 @@ export interface NeneRig {
   dispose(): void;
 }
 
-/**
- * Projects a flat extruded hair geometry onto the head ellipsoid (rx, ry, rz)
- * and welds averaged smooth normals across shared vertices so BackSide outlines
- * extrude seamlessly without shard cracking.
- */
 export function wrapMeshToHeadEllipsoid(
   geo: THREE.BufferGeometry,
   rx: number,
@@ -117,34 +118,7 @@ export function wrapMeshToHeadEllipsoid(
     pos.setXYZ(i, vx, vy, vz);
   }
   pos.needsUpdate = true;
-  geo.computeVertexNormals();
-
-  // Weld averaged normals across coincident vertices so outline extrusion never cracks at seams.
-  const norm = geo.attributes.normal;
-  if (norm) {
-    const buckets = new Map<string, [number, number, number]>();
-    const keys: string[] = new Array(pos.count);
-    for (let i = 0; i < pos.count; i++) {
-      const k = `${Math.round(pos.getX(i) * 20)},${Math.round(pos.getY(i) * 20)},${Math.round(pos.getZ(i) * 20)}`;
-      keys[i] = k;
-      const acc = buckets.get(k);
-      if (acc) {
-        acc[0] += norm.getX(i);
-        acc[1] += norm.getY(i);
-        acc[2] += norm.getZ(i);
-      } else {
-        buckets.set(k, [norm.getX(i), norm.getY(i), norm.getZ(i)]);
-      }
-    }
-    for (let i = 0; i < pos.count; i++) {
-      const acc = buckets.get(keys[i])!;
-      const len = Math.hypot(acc[0], acc[1], acc[2]) || 1;
-      norm.setXYZ(i, acc[0] / len, acc[1] / len, acc[2] / len);
-    }
-    norm.needsUpdate = true;
-  }
-
-  return geo;
+  return weldOutlineNormals(geo);
 }
 
 function placeOnHeadEllipsoid(
@@ -211,7 +185,7 @@ function extrudeHairFromSvg(
           wrapEllipsoid.radialDepth
         );
       } else {
-        geo.computeVertexNormals();
+        weldOutlineNormals(geo);
       }
       const mesh = addOutline(new THREE.Mesh(geo, mat), 1.3);
       group.add(mesh);
@@ -234,6 +208,32 @@ function createStarShape(outerR: number, innerR: number): THREE.Shape {
   return s;
 }
 
+function createRoundedRectShape(w: number, h: number, r: number): THREE.Shape {
+  const s = new THREE.Shape();
+  const hw = w / 2;
+  const hh = h / 2;
+  const cr = Math.min(r, hw, hh);
+  s.moveTo(-hw + cr, -hh);
+  s.lineTo(hw - cr, -hh);
+  s.quadraticCurveTo(hw, -hh, hw, -hh + cr);
+  s.lineTo(hw, hh - cr);
+  s.quadraticCurveTo(hw, hh, hw - cr, hh);
+  s.lineTo(-hw + cr, hh);
+  s.quadraticCurveTo(-hw, hh, -hw, hh - cr);
+  s.lineTo(-hw, -hh + cr);
+  s.quadraticCurveTo(-hw, -hh, -hw + cr, -hh);
+  return s;
+}
+
+function createCatEarShape(w: number, h: number): THREE.Shape {
+  const s = new THREE.Shape();
+  s.moveTo(-w, 0);
+  s.quadraticCurveTo(-w * 0.72, h * 0.68, 0, h);
+  s.quadraticCurveTo(w * 0.72, h * 0.68, w, 0);
+  s.quadraticCurveTo(0, -1.6, -w, 0);
+  return s;
+}
+
 export function buildNene(): NeneRig {
   const disposables: Array<{ dispose(): void }> = [];
   const track = <T extends { dispose(): void }>(x: T): T => {
@@ -244,7 +244,6 @@ export function buildNene(): NeneRig {
   const root = new THREE.Group();
   root.name = 'nene_root';
 
-  // Joint hierarchy calibrated for ~132px chibi silhouette (feet at y = 0)
   const hips = new THREE.Group();
   hips.position.set(0, 36, 0);
   root.add(hips);
@@ -269,7 +268,6 @@ export function buildNene(): NeneRig {
   headCenter.position.set(0, 26, 0);
   head.add(headCenter);
 
-  // Soft ground shadow disc under feet
   const shadowMat = track(
     new THREE.MeshBasicMaterial({ color: 0x090a10, transparent: true, opacity: 0.35, depthWrite: false })
   );
@@ -278,7 +276,8 @@ export function buildNene(): NeneRig {
   shadow.position.set(0, 0.5, -2);
   root.add(shadow);
 
-  // Oversized cozy hoodie dress (Lathe bell profile ordered bottom-to-top for outward normals)
+  // Oversized cozy hoodie dress (oval Z = 0.86 for soft anime 3/4 profile)
+  const TORSO_Z = 0.86;
   const hoodiePts = [
     new THREE.Vector2(27.5, -15),
     new THREE.Vector2(30.5, -14),
@@ -287,10 +286,13 @@ export function buildNene(): NeneRig {
     new THREE.Vector2(19.5, 24),
     new THREE.Vector2(13, 28),
   ];
-  // Uncached per-rig toon materials preserve Fresnel rim shader without mutating shared cache.
   const hoodieMat = track(toon(PALETTE.hoodie, {}));
   const hoodieDarkMat = track(toon(PALETTE.hoodieDark, {}));
   const sleeveMat = track(toon(PALETTE.hoodie, {}));
+  const innerTeeMat = track(toon(PALETTE.cream, {}));
+  const drawstringMat = track(toon(WARDROBE_PALETTES.default.drawstring, {}));
+  const drawstringTipMat = track(toon(WARDROBE_PALETTES.default.tip, {}));
+  const glassesMat = track(toon(PALETTE.brass, {}));
 
   const hoodieGroup = new THREE.Group();
   hoodieGroup.name = 'nene_hoodie';
@@ -301,19 +303,27 @@ export function buildNene(): NeneRig {
   hoodieMesh.name = 'hoodie_body';
   hoodieGroup.add(hoodieMesh);
 
-  // Subtle kangaroo pocket ridge on lower front hoodie
-  const pocketMesh = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(22, 10.5, 4.5)), hoodieDarkMat),
-    0.8
+  // Soft beveled kangaroo pocket
+  const pocketGeo = weldOutlineNormals(
+    track(
+      new THREE.ExtrudeGeometry(createRoundedRectShape(21, 10, 3.2), {
+        depth: 2.6,
+        bevelEnabled: true,
+        bevelThickness: 0.8,
+        bevelSize: 0.8,
+        bevelSegments: 2,
+      })
+    )
   );
-  pocketMesh.position.set(0, -6.5, 25.2);
+  const pocketMesh = addOutline(new THREE.Mesh(pocketGeo, hoodieDarkMat), 0.75);
+  pocketMesh.position.set(0, -6.5, 24.4);
   pocketMesh.rotation.x = -0.18;
   hoodieGroup.add(pocketMesh);
 
   hoodieGroup.position.set(0, 4, 0);
+  hoodieGroup.scale.set(1, 1, TORSO_Z);
   hips.add(hoodieGroup);
 
-  // Hood collar + rear hood fold + cream inner tee
   const hoodCollar = addOutline(
     new THREE.Mesh(track(new THREE.TorusGeometry(17.5, 4.6, 12, 24)), hoodieDarkMat),
     1.3
@@ -331,17 +341,16 @@ export function buildNene(): NeneRig {
   rearHoodFold.position.set(0, 3.5, -10.5);
   chest.add(rearHoodFold);
 
-  const innerShirt = new THREE.Mesh(track(new THREE.CylinderGeometry(11.5, 12.5, 7, 16)), toon(PALETTE.cream));
+  const innerShirt = new THREE.Mesh(track(new THREE.CylinderGeometry(11.5, 12.5, 7, 16)), innerTeeMat);
   innerShirt.position.set(0, 6.5, 2);
   chest.add(innerShirt);
 
-  // Hoodie drawstrings on independent springs
   const makeDrawstring = (side: -1 | 1): THREE.Group => {
     const pivot = new THREE.Group();
-    pivot.position.set(side * 6.5, 3, 18.5);
-    const cord = new THREE.Mesh(track(new THREE.CylinderGeometry(1.0, 1.0, 13, 8)), toon(PALETTE.cream));
+    pivot.position.set(side * 6.5, 3, 17.2);
+    const cord = new THREE.Mesh(track(new THREE.CylinderGeometry(1.0, 1.0, 13, 8)), drawstringMat);
     cord.position.set(0, -6.5, 0);
-    const tip = new THREE.Mesh(track(new THREE.SphereGeometry(1.7, 8, 8)), toon(PALETTE.amber));
+    const tip = new THREE.Mesh(track(new THREE.SphereGeometry(1.7, 8, 8)), drawstringTipMat);
     tip.position.set(0, -13, 0);
     pivot.add(cord, tip);
     chest.add(pivot);
@@ -350,8 +359,8 @@ export function buildNene(): NeneRig {
   const stringL = makeDrawstring(-1);
   const stringR = makeDrawstring(1);
 
-  // Neck-resting headphones (shown when not locked in)
   const hpNeck = new THREE.Group();
+  hpNeck.name = 'nene_hp_neck';
   const neckBand = new THREE.Mesh(
     track(new THREE.TorusGeometry(16, 2.2, 8, 20, Math.PI)),
     toon(PALETTE.headphone)
@@ -374,7 +383,6 @@ export function buildNene(): NeneRig {
   hpNeck.add(neckBand, neckCupL, neckCupR);
   chest.add(hpNeck);
 
-  // Rolled terracotta cuff profile (ordered bottom-to-top for outward normals)
   const cuffPts = [
     new THREE.Vector2(5.4, -2.4),
     new THREE.Vector2(6.9, -1.7),
@@ -383,8 +391,8 @@ export function buildNene(): NeneRig {
     new THREE.Vector2(5.6, 2.3),
   ];
   const cuffGeo = track(new THREE.LatheGeometry(cuffPts, 18));
+  const cuffMat = track(toon(PALETTE.cuffs, {}));
 
-  // Arms
   const buildArm = (side: -1 | 1) => {
     const shoulder = new THREE.Group();
     shoulder.position.set(side * 20, 4, 0);
@@ -407,7 +415,7 @@ export function buildNene(): NeneRig {
       1.4
     );
     foreMesh.position.set(0, -6, 0);
-    const cuff = addOutline(new THREE.Mesh(cuffGeo, toon(PALETTE.cuffs)), 1.0);
+    const cuff = addOutline(new THREE.Mesh(cuffGeo, cuffMat), 1.0);
     cuff.name = side < 0 ? 'cuff_l' : 'cuff_r';
     cuff.position.set(0, -11.2, 0);
     forearm.add(foreMesh, cuff);
@@ -416,7 +424,7 @@ export function buildNene(): NeneRig {
     hand.position.set(0, -13, 0);
     forearm.add(hand);
     const handMesh = addOutline(
-      new THREE.Mesh(track(new THREE.SphereGeometry(5.2, 12, 10)), toon(PALETTE.skin)),
+      new THREE.Mesh(track(new THREE.SphereGeometry(5.2, 12, 10)), skinToon(PALETTE.skin)),
       1.1
     );
     hand.add(handMesh);
@@ -427,7 +435,6 @@ export function buildNene(): NeneRig {
   const armL = buildArm(-1);
   const armR = buildArm(1);
 
-  // Legs (cozy knit socks + terracotta slippers)
   const buildLeg = (side: -1 | 1) => {
     const thigh = new THREE.Group();
     thigh.position.set(side * 9, -4, 0);
@@ -466,17 +473,15 @@ export function buildNene(): NeneRig {
   const legL = buildLeg(-1);
   const legR = buildLeg(1);
 
-  // Head sphere (r = 34, chibi ellipsoid)
+  // Head sphere with warm peach skin ramp
   const headGeo = track(new THREE.SphereGeometry(34, 24, 20));
-  const headMesh = addOutline(new THREE.Mesh(headGeo, toon(PALETTE.skin)), 1.6);
+  const headMesh = addOutline(new THREE.Mesh(headGeo, skinToon(PALETTE.skin)), 1.6);
   headMesh.scale.set(1, 0.95, 0.92);
   headCenter.add(headMesh);
 
-  // Curved canvas face decal
   const face = createFaceDecal();
   headCenter.add(face.mesh);
 
-  // Closed bob back-hair cap + 5 tapered spring wisps (no open-shell BackSide outline gaps)
   const backHair = new THREE.Group();
   backHair.name = 'nene_back_hair';
   backHair.position.set(0, 1, -2);
@@ -502,21 +507,18 @@ export function buildNene(): NeneRig {
   }
   headCenter.add(backHair);
 
-  // Top hair crown dome
   const crownGeo = track(new THREE.SphereGeometry(36.2, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.36));
   const crown = addOutline(new THREE.Mesh(crownGeo, toon(PALETTE.hair)), 1.5);
   crown.scale.set(1.03, 0.99, 0.96);
   crown.position.set(0, 1.5, -0.5);
   headCenter.add(crown);
 
-  // Curved ellipsoid-wrapped front bangs from 2D SVG paths
   const bangEllipsoid = { rx: 35.2, ry: 35.2 * 0.95, rz: 35.2 * 0.92, radialDepth: 4.0 };
   const bangsGroup = extrudeHairFromSvg(NENE_HAIR_SVG.bangs, 75, 56, 0.94, 4.2, track, bangEllipsoid);
   bangsGroup.name = 'nene_bangs';
   bangsGroup.position.set(0, 1.5, 0);
   headCenter.add(bangsGroup);
 
-  // Crown hair-sheen highlight tightly conformed to crown ellipsoid curve
   const highlightCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-22, 16, 25.5),
     new THREE.Vector3(-8, 22, 28.5),
@@ -529,15 +531,14 @@ export function buildNene(): NeneRig {
   );
   headCenter.add(highlight);
 
-  // Brass + terracotta hairpins anchored onto head ellipsoid surface normal
   const hairpinGroup = new THREE.Group();
   hairpinGroup.name = 'nene_hairpin';
   const pin1 = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(10, 2.4, 2.0)), toon(PALETTE.amber)),
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(10, 2.4, 2.0))), toon(PALETTE.amber)),
     0.8
   );
   const pin2 = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(8.5, 2.0, 2.0)), toon(PALETTE.terracotta)),
+    new THREE.Mesh(weldOutlineNormals(track(new THREE.BoxGeometry(8.5, 2.0, 2.0))), toon(PALETTE.terracotta)),
     0.8
   );
   pin2.position.set(0.6, -3.4, 0);
@@ -546,20 +547,21 @@ export function buildNene(): NeneRig {
   hairpinGroup.rotateZ(0.22);
   headCenter.add(hairpinGroup);
 
-  // Side hair locks on springs
+  // Side hair locks angled gently inward so 3/4 views wrap softly around cheeks
   const hairL = new THREE.Group();
   hairL.position.set(-28, 6, 14);
-  const lockL = extrudeHairFromSvg(NENE_HAIR_SVG.sideLockLeft, 43, 50, 0.95, 4.5, track);
+  const lockL = extrudeHairFromSvg(NENE_HAIR_SVG.sideLockLeft, 43, 50, 0.95, 4.2, track);
+  lockL.rotation.y = 0.24;
   hairL.add(lockL);
   headCenter.add(hairL);
 
   const hairR = new THREE.Group();
   hairR.position.set(28, 6, 14);
-  const lockR = extrudeHairFromSvg(NENE_HAIR_SVG.sideLockRight, 107, 50, 0.95, 4.5, track);
+  const lockR = extrudeHairFromSvg(NENE_HAIR_SVG.sideLockRight, 107, 50, 0.95, 4.2, track);
+  lockR.rotation.y = -0.24;
   hairR.add(lockR);
   headCenter.add(hairR);
 
-  // Bouncy ahoge tube on spring
   const ahoge = new THREE.Group();
   ahoge.name = 'nene_ahoge';
   ahoge.position.set(0, 34, 2);
@@ -576,7 +578,7 @@ export function buildNene(): NeneRig {
   ahoge.add(ahogeMesh);
   headCenter.add(ahoge);
 
-  // Over-ear headphones (shown when locked in; lifted +2.5px when beanie is equipped)
+  // Over-ear headphones (earcups counter-scaled when lifted over beanie so they stay true size)
   const hpHead = new THREE.Group();
   hpHead.name = 'nene_hp_head';
   const hpArc = addOutline(
@@ -604,21 +606,22 @@ export function buildNene(): NeneRig {
     g.position.set(side * 37.5, -2, 0);
     return g;
   };
-  hpHead.add(hpArc, makeEarCup(-1), makeEarCup(1));
+  const earCupL = makeEarCup(-1);
+  const earCupR = makeEarCup(1);
+  hpHead.add(hpArc, earCupL, earCupR);
   hpHead.visible = false;
   headCenter.add(hpHead);
 
-  // Brass reading glasses with curved temple arms
+  // Reading / equippable round glasses
   const glasses = new THREE.Group();
   glasses.name = 'nene_glasses';
-  const brassMat = toon(PALETTE.brass);
-  const rimL = new THREE.Mesh(track(new THREE.TorusGeometry(9.2, 1.1, 8, 22)), brassMat);
+  const rimL = new THREE.Mesh(track(new THREE.TorusGeometry(9.2, 1.15, 8, 22)), glassesMat);
   rimL.position.set(-12.5, -1, 33.2);
   rimL.rotation.y = -0.22;
-  const rimR = new THREE.Mesh(track(new THREE.TorusGeometry(9.2, 1.1, 8, 22)), brassMat);
+  const rimR = new THREE.Mesh(track(new THREE.TorusGeometry(9.2, 1.15, 8, 22)), glassesMat);
   rimR.position.set(12.5, -1, 33.2);
   rimR.rotation.y = 0.22;
-  const bridge = new THREE.Mesh(track(new THREE.CylinderGeometry(0.9, 0.9, 7, 8)), brassMat);
+  const bridge = new THREE.Mesh(track(new THREE.CylinderGeometry(0.9, 0.9, 7, 8)), glassesMat);
   bridge.rotation.z = Math.PI / 2;
   bridge.position.set(0, 0, 34.4);
   const makeTemple = (side: -1 | 1) => {
@@ -628,87 +631,193 @@ export function buildNene(): NeneRig {
       new THREE.Vector3(side * 35.4, 2.2, 3),
       new THREE.Vector3(side * 34.8, -1.5, -4),
     ]);
-    return new THREE.Mesh(track(new THREE.TubeGeometry(curve, 12, 0.85, 6, false)), brassMat);
+    return new THREE.Mesh(track(new THREE.TubeGeometry(curve, 12, 0.85, 6, false)), glassesMat);
   };
   glasses.add(rimL, rimR, bridge, makeTemple(-1), makeTemple(1));
   glasses.visible = false;
   headCenter.add(glasses);
 
-  // Outfit accessories (wardrobe, hidden by default)
+  // Scarf with curved draped knit tail, stripe, and fringe (stacks cleanly with outerwear)
   const scarf = new THREE.Group();
   scarf.name = 'outfit_scarf';
   const scarfRing = addOutline(
-    new THREE.Mesh(track(new THREE.TorusGeometry(19.8, 4.8, 10, 22)), toon(PALETTE.amber)),
+    new THREE.Mesh(track(new THREE.TorusGeometry(19.8, 4.9, 10, 24)), toon(ACCESSORY_PALETTES.scarf.main)),
     1.2
   );
   scarfRing.rotation.x = Math.PI / 2;
   scarfRing.position.set(0, 2, 0);
   const scarfTail = new THREE.Group();
   scarfTail.name = 'scarf_tail_pivot';
-  scarfTail.position.set(10, 0, 21);
+  scarfTail.position.set(10, 0, 20.5);
   scarfTail.rotation.x = -0.14;
-  const scarfTailMesh = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(8.8, 19, 3.6)), toon(PALETTE.amber)),
-    1.1
+  const tailGeo = weldOutlineNormals(
+    track(
+      new THREE.ExtrudeGeometry(createRoundedRectShape(8.8, 19, 2.2), {
+        depth: 2.8,
+        bevelEnabled: true,
+        bevelThickness: 0.6,
+        bevelSize: 0.5,
+        bevelSegments: 2,
+      })
+    )
   );
-  scarfTailMesh.position.set(0, -10, 0);
+  const scarfTailMesh = addOutline(new THREE.Mesh(tailGeo, toon(ACCESSORY_PALETTES.scarf.dark)), 1.0);
+  scarfTailMesh.position.set(0, -10, -1.4);
   scarfTailMesh.rotation.z = 0.14;
-  scarfTail.add(scarfTailMesh);
+  const scarfStripe = new THREE.Mesh(
+    track(new THREE.BoxGeometry(8.9, 2.6, 3.8)),
+    toon(ACCESSORY_PALETTES.scarf.stripe)
+  );
+  scarfStripe.position.set(0.6, -14.5, 0);
+  scarfStripe.rotation.z = 0.14;
+  const scarfFringe = new THREE.Mesh(
+    track(new THREE.BoxGeometry(8.4, 2.2, 3.0)),
+    toon(ACCESSORY_PALETTES.scarf.fringe)
+  );
+  scarfFringe.position.set(1.2, -20.2, 0);
+  scarfFringe.rotation.z = 0.14;
+  scarfTail.add(scarfTailMesh, scarfStripe, scarfFringe);
   scarf.add(scarfRing, scarfTail);
   scarf.visible = false;
   neck.add(scarf);
 
+  // Sculpted smooth cat ears offset behind headphone band so hpArc never slices them
   const catEars = new THREE.Group();
   catEars.name = 'outfit_cat_ears';
+  const catOuterGeo = weldOutlineNormals(
+    track(
+      new THREE.ExtrudeGeometry(createCatEarShape(8.2, 16), {
+        depth: 3.6,
+        bevelEnabled: true,
+        bevelThickness: 1.0,
+        bevelSize: 0.8,
+        bevelSegments: 2,
+      })
+    )
+  );
+  const catInnerGeo = track(
+    new THREE.ExtrudeGeometry(createCatEarShape(4.6, 10.5), {
+      depth: 1.2,
+      bevelEnabled: false,
+    })
+  );
   const makeCatEar = (side: -1 | 1) => {
     const g = new THREE.Group();
-    const outer = addOutline(
-      new THREE.Mesh(track(new THREE.ConeGeometry(8, 15, 4)), toon(PALETTE.headphone)),
-      1.1
-    );
-    const inner = new THREE.Mesh(track(new THREE.ConeGeometry(4.5, 10, 4)), toon(PALETTE.amber));
-    inner.position.set(0, -1, 2.2);
+    const outer = addOutline(new THREE.Mesh(catOuterGeo, toon(ACCESSORY_PALETTES['cat-ears'].outer)), 1.1);
+    outer.position.set(0, 0, -1.8);
+    const inner = new THREE.Mesh(catInnerGeo, toon(ACCESSORY_PALETTES['cat-ears'].inner));
+    inner.position.set(0, 1.5, 1.8);
     g.add(outer, inner);
-    g.position.set(side * 22, 37, 0);
-    g.rotation.z = -side * 0.38;
+    g.position.set(side * 21, 30, -5.5);
+    g.rotation.z = -side * 0.36;
+    g.rotation.y = side * 0.14;
     return g;
   };
   catEars.add(makeCatEar(-1), makeCatEar(1));
   catEars.visible = false;
   headCenter.add(catEars);
 
+  // Knit beanie with cuffed brim + pom-pom
   const beanie = new THREE.Group();
   beanie.name = 'outfit_beanie';
   const beanieDome = addOutline(
-    new THREE.Mesh(track(new THREE.SphereGeometry(37.5, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.45)), toon(PALETTE.terracotta)),
+    new THREE.Mesh(
+      track(new THREE.SphereGeometry(37.5, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.45)),
+      toon(ACCESSORY_PALETTES.beanie.dome)
+    ),
     1.4
   );
   const beanieBrim = addOutline(
-    new THREE.Mesh(track(new THREE.TorusGeometry(35.5, 5.2, 10, 24)), toon(PALETTE.amber)),
+    new THREE.Mesh(track(new THREE.TorusGeometry(35.5, 5.2, 10, 24)), toon(ACCESSORY_PALETTES.beanie.brim)),
     1.2
   );
   beanieBrim.rotation.x = Math.PI / 2;
   beanieBrim.position.y = 6;
-  beanie.add(beanieDome, beanieBrim);
+  const beaniePom = addOutline(
+    new THREE.Mesh(track(new THREE.SphereGeometry(6.8, 12, 10)), toon(ACCESSORY_PALETTES.beanie.pom)),
+    1.0
+  );
+  beaniePom.position.set(0, 39.5, -1);
+  beanie.add(beanieDome, beanieBrim, beaniePom);
   beanie.position.set(0, 6, -1);
   beanie.visible = false;
   headCenter.add(beanie);
 
-  const starClipGeo = track(
-    new THREE.ExtrudeGeometry(createStarShape(7.5, 3.4), {
-      depth: 2.0,
-      bevelEnabled: true,
-      bevelThickness: 0.6,
-      bevelSize: 0.5,
-      bevelSegments: 1,
-    })
+  // Tilted wool painter beret (new head item)
+  const beret = new THREE.Group();
+  beret.name = 'outfit_beret';
+  const beretTop = addOutline(
+    new THREE.Mesh(track(new THREE.SphereGeometry(32, 22, 14)), toon(ACCESSORY_PALETTES.beret.main)),
+    1.3
   );
-  const starClip = addOutline(new THREE.Mesh(starClipGeo, toon(PALETTE.amber)), 0.9);
+  beretTop.scale.set(1.18, 0.36, 1.08);
+  beretTop.position.set(0, 6, 0);
+  const beretBand = addOutline(
+    new THREE.Mesh(track(new THREE.TorusGeometry(28.5, 3.2, 8, 22)), toon(ACCESSORY_PALETTES.beret.dark)),
+    1.0
+  );
+  beretBand.rotation.x = Math.PI / 2;
+  beretBand.position.set(0, -2, 0);
+  const beretStem = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(1.4, 2.0, 6.5, 8)), toon(ACCESSORY_PALETTES.beret.stem)),
+    0.7
+  );
+  beretStem.position.set(1.5, 19, 0);
+  beretStem.rotation.z = -0.25;
+  beret.add(beretTop, beretBand, beretStem);
+  beret.position.set(-5, 31, -2);
+  beret.rotation.z = 0.24;
+  beret.rotation.x = -0.14;
+  beret.visible = false;
+  headCenter.add(beret);
+
+  const starClipGeo = weldOutlineNormals(
+    track(
+      new THREE.ExtrudeGeometry(createStarShape(7.5, 3.4), {
+        depth: 2.0,
+        bevelEnabled: true,
+        bevelThickness: 0.6,
+        bevelSize: 0.5,
+        bevelSegments: 1,
+      })
+    )
+  );
+  const starClip = addOutline(new THREE.Mesh(starClipGeo, toon(ACCESSORY_PALETTES['star-pin'].main)), 0.9);
   starClip.name = 'outfit_star_clip';
   placeOnHeadEllipsoid(starClip, 19.5, 14, 36.2, 36.2 * 0.95, 36.2 * 0.92, 1.6);
   starClip.visible = false;
   headCenter.add(starClip);
 
+  // Twin-loop hair ribbon bow (new head item)
+  const hairRibbon = new THREE.Group();
+  hairRibbon.name = 'outfit_hair_ribbon';
+  const ribLoopGeo = track(new THREE.SphereGeometry(5.6, 12, 10));
+  const ribL = addOutline(new THREE.Mesh(ribLoopGeo, toon(ACCESSORY_PALETTES['hair-ribbon'].main)), 0.8);
+  ribL.scale.set(1.3, 0.82, 0.55);
+  ribL.position.set(-5.8, 0.4, 0);
+  ribL.rotation.z = 0.25;
+  const ribR = addOutline(new THREE.Mesh(ribLoopGeo, toon(ACCESSORY_PALETTES['hair-ribbon'].main)), 0.8);
+  ribR.scale.set(1.3, 0.82, 0.55);
+  ribR.position.set(5.8, 0.4, 0);
+  ribR.rotation.z = -0.25;
+  const ribKnot = addOutline(
+    new THREE.Mesh(track(new THREE.SphereGeometry(2.8, 10, 8)), toon(ACCESSORY_PALETTES['hair-ribbon'].knot)),
+    0.6
+  );
+  const ribTailGeo = track(new THREE.BoxGeometry(2.6, 9, 1.2));
+  const ribTailL = new THREE.Mesh(ribTailGeo, toon(ACCESSORY_PALETTES['hair-ribbon'].dark));
+  ribTailL.position.set(-2.5, -5.5, -0.5);
+  ribTailL.rotation.z = 0.22;
+  const ribTailR = new THREE.Mesh(ribTailGeo, toon(ACCESSORY_PALETTES['hair-ribbon'].dark));
+  ribTailR.position.set(2.5, -5.5, -0.5);
+  ribTailR.rotation.z = -0.22;
+  hairRibbon.add(ribL, ribR, ribKnot, ribTailL, ribTailR);
+  placeOnHeadEllipsoid(hairRibbon, 20, 14, 36.2, 36.2 * 0.95, 36.2 * 0.92, 2.0);
+  hairRibbon.rotateZ(0.24);
+  hairRibbon.visible = false;
+  headCenter.add(hairRibbon);
+
+  // Winter duffle coat with cream fur trim, lapels, and golden toggles
   const winterCoat = new THREE.Group();
   winterCoat.name = 'outfit_winter_coat';
   const coatPts = [
@@ -724,23 +833,74 @@ export function buildNene(): NeneRig {
   );
   coatMesh.name = 'winter_coat_body';
   const coatTrim = addOutline(
-    new THREE.Mesh(track(new THREE.TorusGeometry(32.5, 3.0, 8, 22)), toon(PALETTE.cream)),
+    new THREE.Mesh(track(new THREE.TorusGeometry(32.5, 3.0, 8, 22)), toon(WARDROBE_PALETTES['winter-coat'].trim)),
     1.1
   );
   coatTrim.rotation.x = Math.PI / 2;
   coatTrim.position.y = -14;
-  winterCoat.add(coatMesh, coatTrim);
+  const toggleGeo = track(new THREE.CapsuleGeometry(1.3, 4.2, 4, 8));
+  const toggleMat = toon(WARDROBE_PALETTES['winter-coat'].toggle);
+  const toggle1 = new THREE.Mesh(toggleGeo, toggleMat);
+  toggle1.rotation.z = Math.PI / 2;
+  toggle1.position.set(0, 11, 24.2);
+  const toggle2 = new THREE.Mesh(toggleGeo, toggleMat);
+  toggle2.rotation.z = Math.PI / 2;
+  toggle2.position.set(0, 1, 28.4);
+  const coatPlacket = new THREE.Mesh(
+    track(new THREE.BoxGeometry(2.0, 38, 2.0)),
+    toon(WARDROBE_PALETTES['winter-coat'].seam)
+  );
+  coatPlacket.position.set(0, 5, 25.5);
+  coatPlacket.rotation.x = -0.18;
+  winterCoat.add(coatMesh, coatTrim, coatPlacket, toggle1, toggle2);
   winterCoat.position.set(0, 4, 0);
+  winterCoat.scale.set(1, 1, TORSO_Z);
   winterCoat.visible = false;
   hips.add(winterCoat);
 
-  // Night-owl cozy shoulder blanket (local hours 01:00..04:59)
+  // Open-front knit cardigan (layers cleanly over hoodie/inner tee!)
+  const cardigan = new THREE.Group();
+  cardigan.name = 'outfit_cardigan_knit';
+  const cardPts = [
+    new THREE.Vector2(32.2, -14.5),
+    new THREE.Vector2(30.2, -5),
+    new THREE.Vector2(24.8, 12),
+    new THREE.Vector2(20.2, 23.5),
+    new THREE.Vector2(14.5, 27.5),
+  ];
+  // Partial lathe leaves an open front gap (theta ~56deg centered on +Z) so hoodie peeks through.
+  const cardGeo = track(new THREE.LatheGeometry(cardPts, 20, Math.PI * 0.16, Math.PI * 1.68));
+  const cardMat = track(toon(WARDROBE_PALETTES['cardigan-knit'].main, { side: THREE.DoubleSide }));
+  const cardMesh = addOutline(new THREE.Mesh(cardGeo, cardMat), 1.3);
+  cardMesh.name = 'cardigan_body';
+  const cardTrimGeo = track(new THREE.CapsuleGeometry(1.5, 34, 4, 8));
+  const cardTrimMat = toon(WARDROBE_PALETTES['cardigan-knit'].trim);
+  const trimL = new THREE.Mesh(cardTrimGeo, cardTrimMat);
+  trimL.position.set(-10.5, 5, 24.5);
+  trimL.rotation.set(-0.18, 0, -0.12);
+  const trimR = new THREE.Mesh(cardTrimGeo, cardTrimMat);
+  trimR.position.set(10.5, 5, 24.5);
+  trimR.rotation.set(-0.18, 0, 0.12);
+  const btnGeo = track(new THREE.SphereGeometry(1.7, 8, 8));
+  const btnMat = toon(WARDROBE_PALETTES['cardigan-knit'].button);
+  for (const by of [11, 2, -6]) {
+    const b = new THREE.Mesh(btnGeo, btnMat);
+    b.position.set(-9.5, by, 26.2 + (11 - by) * 0.16);
+    cardigan.add(b);
+  }
+  cardigan.add(cardMesh, trimL, trimR);
+  cardigan.position.set(0, 4, 0);
+  cardigan.scale.set(1, 1, TORSO_Z);
+  cardigan.visible = false;
+  hips.add(cardigan);
+
+  // Night-owl cozy shoulder blanket shawl (higher profile clears arms without clipping)
   const blanket = new THREE.Group();
   blanket.name = 'outfit_blanket';
   const blanketPts = [
-    new THREE.Vector2(35.5, -10),
-    new THREE.Vector2(33.5, 4),
-    new THREE.Vector2(28, 19),
+    new THREE.Vector2(34.5, 0),
+    new THREE.Vector2(32.5, 8),
+    new THREE.Vector2(27.5, 19),
     new THREE.Vector2(22, 26),
     new THREE.Vector2(16.5, 29.5),
   ];
@@ -750,20 +910,19 @@ export function buildNene(): NeneRig {
   );
   blanketMesh.name = 'blanket_body';
   const blanketHem = addOutline(
-    new THREE.Mesh(track(new THREE.TorusGeometry(34.5, 2.4, 8, 20)), toon(PALETTE.amber)),
+    new THREE.Mesh(track(new THREE.TorusGeometry(33.8, 2.3, 8, 20)), toon(PALETTE.amber)),
     0.9
   );
   blanketHem.rotation.x = Math.PI / 2;
-  blanketHem.position.y = -9;
+  blanketHem.position.y = 0.8;
   blanket.add(blanketMesh, blanketHem);
   blanket.position.set(0, 6, 0);
+  blanket.scale.set(1, 1, TORSO_Z);
   blanket.visible = false;
   hips.add(blanket);
 
-  // Task props parented to chest / hips / handR and desk props parented to root
   const props: PropsHandle = buildProps({ root, chest, hips, handR: armR.hand });
 
-  // Invisible raycastable hit capsule covering Nene's 122x132 silhouette
   const hitMat = track(
     new THREE.MeshBasicMaterial({
       transparent: true,
@@ -801,6 +960,20 @@ export function buildNene(): NeneRig {
   };
 
   let blanketCoatScale = 1;
+  let hasScarf = false;
+  let hpActive = false;
+  let poseGlasses = false;
+  let outfitGlasses = false;
+
+  function syncHeadphones() {
+    hpHead.visible = hpActive;
+    hpNeck.visible = !hpActive && !hasScarf;
+  }
+
+  function syncGlasses() {
+    glasses.visible = poseGlasses || outfitGlasses;
+    glassesMat.color.set(outfitGlasses ? ACCESSORY_PALETTES['glasses-round'].frame : PALETTE.brass);
+  }
 
   return {
     root,
@@ -813,37 +986,70 @@ export function buildNene(): NeneRig {
       props.setProp(p);
     },
     setOutfit(o?: OutfitConfig | null) {
-      scarf.visible = o?.neck === 'scarf';
-      catEars.visible = o?.head === 'cat-ears';
+      hasScarf = o?.neck === 'scarf';
+      scarf.visible = hasScarf;
+
       const beanieOn = o?.head === 'beanie';
-      beanie.visible = beanieOn;
-      // Prevent ahoge poke-through and beanie/headphone z-fighting.
-      ahoge.visible = !beanieOn;
-      hpHead.scale.setScalar(beanieOn ? 40 / 37.5 : 1);
-
+      const beretOn = o?.head === 'beret';
       const hasStarPin = o?.head === 'star-pin' || o?.head === 'star-clip';
-      starClip.visible = hasStarPin;
-      hairpinGroup.visible = !hasStarPin;
+      const hasRibbon = o?.head === 'hair-ribbon';
+      outfitGlasses = o?.head === 'glasses-round';
 
-      const coatOn = Boolean(o?.coat || o?.neck === 'winter-coat');
+      catEars.visible = o?.head === 'cat-ears';
+      beanie.visible = beanieOn;
+      beret.visible = beretOn;
+      ahoge.visible = !beanieOn && !beretOn;
+
+      // Lift headphone headband radius over beanie while keeping earcups true to size.
+      const hpScale = beanieOn ? 40 / 37.5 : 1;
+      hpHead.scale.setScalar(hpScale);
+      const cupInv = 1 / hpScale;
+      earCupL.scale.setScalar(cupInv);
+      earCupR.scale.setScalar(cupInv);
+
+      starClip.visible = hasStarPin && !beanieOn;
+      hairRibbon.visible = hasRibbon && !beanieOn;
+      hairpinGroup.visible = !hasStarPin && !hasRibbon && !beanieOn && !beretOn;
+
+      const outer = resolveOuterwear(o);
+      const coatOn = outer === 'winter-coat';
+      const cardiganOn = outer === 'cardigan-knit';
+      const blanketOn = Boolean(o?.blanket);
+
       winterCoat.visible = coatOn;
+      cardigan.visible = cardiganOn;
       hoodieGroup.visible = !coatOn;
-      blanket.visible = Boolean(o?.blanket);
-      blanketCoatScale = coatOn && o?.blanket ? 1.06 : 1;
-      blanket.scale.set(blanketCoatScale, 1, blanketCoatScale);
+      blanket.visible = blanketOn;
+      blanketCoatScale = (coatOn || cardiganOn) && blanketOn ? 1.06 : 1;
+      blanket.scale.set(blanketCoatScale, 1, blanketCoatScale * TORSO_Z);
+
+      // Hide hoodie drawstrings under winter coat or blanket so they never poke through.
+      stringL.visible = !coatOn && !blanketOn;
+      stringR.visible = !coatOn && !blanketOn;
 
       const pal = resolveHoodiePalette(o);
       hoodieMat.color.set(pal.main);
-      hoodieDarkMat.color.set(pal.dark);
-      sleeveMat.color.set(coatOn ? WARDROBE_PALETTES['winter-coat'].main : pal.main);
+      hoodieDarkMat.color.set(resolveCollarColor(o));
+      sleeveMat.color.set(resolveSleeveColor(o));
+      cuffMat.color.set(coatOn ? WARDROBE_PALETTES['winter-coat'].trim : PALETTE.cuffs);
+      innerTeeMat.color.set(pal.innerTee || PALETTE.cream);
+      drawstringMat.color.set(pal.drawstring || PALETTE.cream);
+      drawstringTipMat.color.set(pal.tip || PALETTE.amber);
+
+      if (typeof o?.headphones === 'boolean') {
+        hpActive = o.headphones;
+      }
+      syncHeadphones();
+      syncGlasses();
       props.setDeskProp(o?.desk ?? null);
     },
     setHeadphones(on: boolean) {
-      hpHead.visible = on;
-      hpNeck.visible = !on;
+      hpActive = Boolean(on);
+      syncHeadphones();
     },
     setGlasses(on: boolean) {
-      glasses.visible = on;
+      poseGlasses = Boolean(on);
+      syncGlasses();
     },
     setGrounded(grounded: boolean) {
       shadow.visible = grounded;
@@ -851,12 +1057,14 @@ export function buildNene(): NeneRig {
     },
     setSitHem(amount: number) {
       const a = Math.max(0, Math.min(1, amount));
-      const zScale = 1 + 0.14 * a;
+      const zScale = TORSO_Z * (1 + 0.14 * a);
       const pitchX = -0.1 * a;
       hoodieGroup.scale.set(1, 1, zScale);
       hoodieGroup.rotation.x = pitchX;
       winterCoat.scale.set(1, 1, zScale);
       winterCoat.rotation.x = pitchX;
+      cardigan.scale.set(1, 1, zScale);
+      cardigan.rotation.x = pitchX;
       blanket.scale.set(blanketCoatScale, 1, blanketCoatScale * zScale);
       blanket.rotation.x = pitchX;
     },

@@ -9,11 +9,16 @@ export const PHYS = {
   JUMP_V: 620,
   MAX_FALL: 1400,
   RESTITUTION: 0.25,
-  GROUND_FRICTION: 8,
+  GROUND_FRICTION: 14,
+  WALK_ACCEL: 900,
+  RUN_ACCEL: 1400,
 };
 
 function findByKind(surfaces: Surface[], kind: Surface['kind']): Surface | undefined {
-  return surfaces.find((s) => s.kind === kind);
+  for (let i = 0; i < surfaces.length; i++) {
+    if (surfaces[i].kind === kind) return surfaces[i];
+  }
+  return undefined;
 }
 
 function getBounds(surfaces: Surface[]) {
@@ -110,11 +115,16 @@ export function physicsStep(
     const speed = (input.run ? PHYS.RUN : PHYS.WALK) * speedMul;
 
     if (input.moveX !== 0) {
-      vx = input.moveX * speed;
+      const targetVx = input.moveX * speed;
+      const reversing = vx !== 0 && Math.sign(vx) !== input.moveX;
+      const accel = (input.run ? PHYS.RUN_ACCEL : PHYS.WALK_ACCEL) * (reversing ? 1.45 : 1);
+      const maxDelta = accel * dt;
+      const diff = targetVx - vx;
+      vx = Math.abs(diff) <= maxDelta ? targetVx : vx + Math.sign(diff) * maxDelta;
     } else {
       const decay = Math.exp(-PHYS.GROUND_FRICTION * dt);
       vx *= decay;
-      if (Math.abs(vx) < 1) vx = 0;
+      if (Math.abs(vx) < 4) vx = 0;
     }
 
     x += vx * dt;
@@ -175,16 +185,36 @@ export function physicsStep(
       vy = -input.climb * PHYS.CLIMB;
       y += vy * dt;
 
-      if (y <= wall.a.y && input.climb > 0 && b.ceiling) {
-        mode = 'ceiling';
-        surfaceId = b.ceiling.id;
-        y = b.ceiling.a.y;
-        vy = 0;
-      } else if (y >= wall.b.y && b.floor) {
-        mode = 'ground';
-        surfaceId = b.floor.id;
-        y = b.floor.a.y;
-        vy = 0;
+      // Only transition to ceiling/floor when the wall physically meets them; interior walls release instead of teleporting.
+      const meetsCeiling = Boolean(b.ceiling && Math.abs(wall.a.y - b.ceiling.a.y) <= 8);
+      const meetsFloor = Boolean(b.floor && Math.abs(wall.b.y - b.floor.a.y) <= 8);
+
+      if (y <= wall.a.y && input.climb > 0) {
+        if (meetsCeiling && b.ceiling) {
+          mode = 'ceiling';
+          surfaceId = b.ceiling.id;
+          y = b.ceiling.a.y;
+          vy = 0;
+        } else {
+          mode = 'air';
+          surfaceId = null;
+          y = wall.a.y;
+          vx = wall.kind === 'wall-right' ? -70 : 70;
+          vy = -180;
+        }
+      } else if (y >= wall.b.y) {
+        if (meetsFloor && b.floor) {
+          mode = 'ground';
+          surfaceId = b.floor.id;
+          y = b.floor.a.y;
+          vy = 0;
+        } else {
+          mode = 'air';
+          surfaceId = null;
+          y = wall.b.y;
+          vx = wall.kind === 'wall-right' ? -40 : 40;
+          vy = 20;
+        }
       } else {
         y = Math.max(wall.a.y, Math.min(wall.b.y, y));
       }
@@ -197,7 +227,10 @@ export function physicsStep(
       vy = 20;
     } else {
       const speed = input.run ? PHYS.RUN * 0.7 : PHYS.CLIMB;
-      vx = input.moveX * speed;
+      const targetVx = input.moveX * speed;
+      const maxDelta = 640 * dt;
+      const diff = targetVx - vx;
+      vx = Math.abs(diff) <= maxDelta ? targetVx : vx + Math.sign(diff) * maxDelta;
       x += vx * dt;
       y = ceil.a.y;
       vy = 0;
@@ -230,7 +263,6 @@ export function physicsStep(
     let nextX = prevX + vx * dt;
     let nextY = prevY + vy * dt;
 
-    // Wall bounce
     if (nextX < b.minX) {
       noteImpact('wall', Math.abs(vx));
       nextX = b.minX;
@@ -241,14 +273,12 @@ export function physicsStep(
       vx = -Math.abs(vx) * PHYS.RESTITUTION;
     }
 
-    // Ceiling bonk
     if (nextY < b.minY) {
       noteImpact('ceiling', Math.abs(vy));
       nextY = b.minY;
       vy = Math.abs(vy) * PHYS.RESTITUTION;
     }
 
-    // Swept downward collision against floor & ledges
     let landed: { surf: Surface; hitX: number; hitY: number; t: number } | null = null;
     if (vy > 0) {
       for (const s of surfaces) {
@@ -278,7 +308,7 @@ export function physicsStep(
         surfaceId = null;
       } else {
         vy = 0;
-        vx *= 0.5;
+        vx *= 0.45;
         mode = 'ground';
         surfaceId = landed.surf.id;
       }
@@ -317,4 +347,3 @@ export function physicsStep(
         facing,
       };
 }
-

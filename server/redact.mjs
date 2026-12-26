@@ -56,12 +56,18 @@ export function redactText(text) {
   return redact(text).text;
 }
 
+const FAST_SECRET_HINT_RE =
+  /[=:]|sk-|gh[posur]_|github_pat_|AKIA|AIza|xox[baprs]-|glpat-|npm_|hf_|Bearer\s|eyJ|PRIVATE KEY/i;
+
 export function redact(text, file) {
   if (isSensitiveFile(file)) {
     return { text: HIDDEN_TEXT, hidden: true };
   }
   if (typeof text !== 'string' || !text) {
     return { text: String(text || ''), hidden: false };
+  }
+  if (text === HIDDEN_TEXT || !FAST_SECRET_HINT_RE.test(text)) {
+    return { text, hidden: false };
   }
 
   let out = text.replace(PRIVATE_KEY_BLOCK_RE, MASK);

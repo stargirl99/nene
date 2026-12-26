@@ -41,7 +41,7 @@ for (const entry of fs.readdirSync(overlaySrc, { withFileTypes: true })) {
   fs.copyFileSync(path.join(overlaySrc, entry.name), path.join(overlayDst, entry.name));
 }
 
-// Copy shared runtime .mjs modules imported by unbundled overlay/server scripts (e.g. wardrobe-palettes.mjs).
+// Copy shared runtime .mjs modules imported by unbundled overlay/server scripts (e.g. wardrobe-palettes.mjs, appearance.mjs).
 const sharedSrc = path.join(root, 'ui-shared');
 const sharedDst = path.join(pluginDir, 'ui-shared');
 if (fs.existsSync(sharedSrc)) {
@@ -63,6 +63,18 @@ try {
   }
 } catch {
   // handled below
+}
+if (!electronPath) {
+  const directBin = path.join(
+    root,
+    'node_modules',
+    'electron',
+    'dist',
+    process.platform === 'win32' ? 'electron.exe' : 'electron'
+  );
+  if (fs.existsSync(directBin)) {
+    electronPath = directBin;
+  }
 }
 
 const launcherPath = path.join(pluginDir, 'launcher.json');

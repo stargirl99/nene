@@ -1,5 +1,6 @@
 import type { Daypart, Season, WeekdayFlavor } from './daypart.ts';
 import { INTRO_GREET_LINES } from './intro.ts';
+import type { ProjectContextSnapshot } from './types.ts';
 
 export type NarrationMode = 'dev' | 'cozy';
 
@@ -22,6 +23,48 @@ export const WEEKDAY_LINES: Record<WeekdayFlavor, readonly string[]> = {
   friday: ['friday stretch, almost there', 'wrapping up the week?'],
   weekend: ['weekend side quest?', 'no rush today'],
   midweek: ['steady midweek rhythm', 'good pace today'],
+};
+
+export const ARCHETYPE_LINES: Record<string, readonly string[]> = {
+  'novel-fiction': ['plotting the next chapter', 'fresh ink, quiet room', 'muka likes this draft'],
+  novel: ['plotting the next chapter', 'fresh ink, quiet room', 'muka likes this draft'],
+  fiction: ['drafting a new scene', 'quiet page, warm tea', 'tuning the prose rhythm'],
+  'docs-notes': ['tidying up the notes', 'making the docs read clean'],
+  docs: ['tidying up the notes', 'making the docs read clean'],
+  'web-app': ['polishing the layout', 'tweaking the ui flow'],
+  web: ['polishing the layout', 'tweaking the ui flow'],
+  'backend-api': ['tracing the api routes', 'keeping endpoints steady'],
+  game: ['tuning the game loop', 'playtest time soon?'],
+  'desktop-app': ['wiring up the desktop app', 'tightening window feel'],
+  desktop: ['wiring up the desktop app', 'tightening window feel'],
+  plugin: ['building out the plugin', 'checking all the hooks'],
+  'cli-tool': ['sharpening the cli flags', 'fast tools feel good'],
+  cli: ['sharpening the cli flags', 'fast tools feel good'],
+  'ml-ai': ['watching the metrics closely', 'checking model weights'],
+  ml: ['watching the metrics closely', 'checking model weights'],
+  'research-data': ['digging through references', 'connecting the dots'],
+  research: ['digging through references', 'connecting the dots'],
+  'library-sdk': ['keeping the api surface clean', 'zero extra bloat'],
+  library: ['keeping the api surface clean', 'zero extra bloat'],
+  'mobile-app': ['tuning touch and layout', 'smooth gestures feel nice'],
+  'infra-devops': ['checking pipelines and configs', 'keeping deploys steady'],
+  code: ['steady focus on the codebase', 'one clean edit at a time'],
+};
+
+export const INTENT_LINES: Record<string, readonly string[]> = {
+  debugging: ['hunting down that edge case', 'tracing the bug step by step'],
+  building: ['piecing the new feature together', 'steady progress, looking good'],
+  optimizing: ['shaving off every millisecond', 'making this loop silky fast'],
+  testing: ['verifying every case', 'running the suite clean'],
+  refactoring: ['trimming the rough edges', 'making this cleaner to read'],
+  polishing: ['dialing in the final details', 'clean finish makes it shine'],
+  styling: ['dialing in the visual feel', 'tuning spacing and palette'],
+  writing: ['putting words on the page', 'drafting cleanly'],
+  investigating: ['following the clues closely', 'reading through the trail'],
+  documenting: ['writing it down cleanly', 'future us will thank us'],
+  researching: ['reading through the sources', 'gathering context first'],
+  planning: ['sketching the blueprint', 'mapping out the steps'],
+  shipping: ['getting ready to ship', 'final pass before wrap'],
 };
 
 export const SALTY_LINES = [
@@ -88,6 +131,21 @@ export function seasonalLineFor(s: Season, rng: () => number): string {
 
 export function weekdayLineFor(flavor: WeekdayFlavor, rng: () => number): string {
   return pickLine(WEEKDAY_LINES[flavor] ?? WEEKDAY_LINES.midweek, rng);
+}
+
+export function contextLineFor(
+  context: ProjectContextSnapshot | null | undefined,
+  rng: () => number
+): string | null {
+  const intent = String(context?.activity?.intent || '').trim().toLowerCase();
+  if (intent && intent in INTENT_LINES) {
+    return pickLine(INTENT_LINES[intent], rng);
+  }
+  const arch = String(context?.project?.archetype || '').trim().toLowerCase();
+  if (arch && arch in ARCHETYPE_LINES) {
+    return pickLine(ARCHETYPE_LINES[arch], rng);
+  }
+  return null;
 }
 
 export function sprintStartLine(preset: number): string {

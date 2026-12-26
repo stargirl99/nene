@@ -5,10 +5,13 @@ import {
   SPRINT_MS,
   SPRINT_PRESETS,
   formatSprintChipLabel,
+  formatSprintClock,
   formatSprintLeft,
   normalizeSprintPhase,
   normalizeSprintPreset,
+  pauseSprint,
   presetDurationMs,
+  resumeSprint,
   sprintPhaseStatus,
   sprintStatus,
   startBreakSprint,
@@ -181,4 +184,22 @@ test('15/25/50m focus presets, 5m break phase, and restart-safe sprintPhaseStatu
   assert.equal(doneBreak.justFinished, true);
   assert.equal(doneBreak.phase, 'break');
   assert.equal(doneBreak.offerBreak, false);
+
+  // Pause & resume helpers and clock formatting
+  assert.equal(formatSprintClock(125_000), '2:05');
+  assert.equal(formatSprintClock(0), '0:00');
+  const paused = pauseSprint(100_000, 40_000);
+  assert.deepEqual(paused, { sprintEndsAt: 0, sprintPausedRemainingMs: 60_000 });
+  const resumed = resumeSprint(paused.sprintPausedRemainingMs, 200_000);
+  assert.deepEqual(resumed, { sprintEndsAt: 260_000, sprintPausedRemainingMs: 0 });
+
+  // Chip resting opacity raises for offer-break and paused phases, and exposes cached box
+  const host = makeFakeHost(900);
+  const chip = mountSprintChip(host);
+  chip.update('5m break', { x: 200, y: 700 }, 'offer-break');
+  assert.equal(host.children[0].style.opacity, '0.92');
+  const box = chip.getBox();
+  assert.ok(box && box.w > 0 && box.h > 0);
+  chip.update(null, { x: 200, y: 700 });
+  assert.equal(chip.getBox(), null);
 });
