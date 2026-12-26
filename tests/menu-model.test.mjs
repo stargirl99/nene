@@ -33,6 +33,10 @@ function sampleState(overrides = {}) {
     streamBg: 'transparent',
     streamMode: false,
     autostart: true,
+    autoUpdate: true,
+    updatePhase: 'idle',
+    updateAvailable: false,
+    updateCount: 0,
     sprintActive: false,
     sprintPaused: false,
     sprintPreset: 25,
@@ -52,11 +56,18 @@ test('buildMenuModel produces care, closet, and settings tabs with lowercase lab
   const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss', 'close-stream']);
   const settingsControls = model.settings.filter((i) => !footerIds.has(i.id));
   const settingsFooter = model.settings.filter((i) => footerIds.has(i.id));
-  assert.equal(settingsControls.length, 15);
+  assert.equal(settingsControls.length, 17);
   assert.deepEqual(
     settingsFooter.map((i) => i.id),
     ['calibrate', 'drop-floor', 'dismiss']
   );
+
+  const autoUpdateItem = settingsControls.find((i) => i.id === 'auto-update');
+  assert.deepEqual(autoUpdateItem, { kind: 'toggle', id: 'auto-update', label: 'auto-update', on: true, section: 'stream' });
+  const loadUpdateItem = settingsControls.find((i) => i.id === 'load-update');
+  assert.equal(loadUpdateItem?.kind, 'action');
+  assert.equal(loadUpdateItem?.label, 'load update');
+  assert.equal(loadUpdateItem?.disabled, false);
 
   const volumeItem = settingsControls.find((i) => i.id === 'volume');
   assert.deepEqual(volumeItem, {
@@ -151,8 +162,25 @@ test('buildMenuModel reflects wardrobe locks, outerwear migration, stream contro
   const streamWin = buildMenuModel(sampleState({ stream: true, streamMode: true }));
   assert.equal(streamWin.settings.some((i) => i.id === 'calibrate'), false);
   assert.equal(streamWin.settings.some((i) => i.id === 'dock'), false);
+  assert.equal(streamWin.settings.some((i) => i.id === 'auto-update'), false);
+  assert.equal(streamWin.settings.some((i) => i.id === 'load-update'), false);
   assert.equal(streamWin.settings.some((i) => i.id === 'dismiss'), false);
   assert.equal(streamWin.settings.some((i) => i.id === 'close-stream'), true);
+
+  // Update states reflect cleanly on auto-update toggle & load-update action
+  const avail = buildMenuModel(
+    sampleState({ autoUpdate: false, updatePhase: 'available', updateAvailable: true, updateCount: 3 })
+  );
+  assert.equal(avail.settings.find((i) => i.id === 'auto-update')?.on, false);
+  const availBtn = avail.settings.find((i) => i.id === 'load-update');
+  assert.equal(availBtn?.label, 'load update (3)');
+  assert.equal(availBtn?.active, true);
+  assert.equal(availBtn?.disabled, false);
+
+  const pulling = buildMenuModel(sampleState({ updatePhase: 'pulling' }));
+  const pullBtn = pulling.settings.find((i) => i.id === 'load-update');
+  assert.equal(pullBtn?.label, 'pulling…');
+  assert.equal(pullBtn?.disabled, true);
 });
 
 test('menu care tab includes toss toy, timeline, 15/25/50m sprint preset, pause, break offer, and phase labels', () => {

@@ -244,12 +244,18 @@ test('prefs bump rev/updatedBy, migrate legacy winter-coat to outerwear, and val
   }
 });
 
-test('pickSafePrefs and sanitizePrefsPatch round-trip dockEnabled cleanly', () => {
+test('pickSafePrefs and sanitizePrefsPatch round-trip dockEnabled and autoUpdate cleanly', () => {
+  assert.equal(DEFAULT_PREFS.autoUpdate, true);
   assert.equal(pickSafePrefs({}).dockEnabled, true);
   assert.equal(pickSafePrefs({ dockEnabled: false }).dockEnabled, false);
+  assert.equal(pickSafePrefs({}).autoUpdate, true);
+  assert.equal(pickSafePrefs({ autoUpdate: false }).autoUpdate, false);
   assert.deepEqual(sanitizePrefsPatch({ dockEnabled: false }, { stats: { level: 1 } }), { dockEnabled: false });
   assert.deepEqual(sanitizePrefsPatch({ dockEnabled: true }, { stats: { level: 1 } }), { dockEnabled: true });
   assert.deepEqual(sanitizePrefsPatch({ dockEnabled: 'nope' }, { stats: { level: 1 } }), {});
+  assert.deepEqual(sanitizePrefsPatch({ autoUpdate: false }, { stats: { level: 1 } }), { autoUpdate: false });
+  assert.deepEqual(sanitizePrefsPatch({ autoUpdate: true }, { stats: { level: 1 } }), { autoUpdate: true });
+  assert.deepEqual(sanitizePrefsPatch({ autoUpdate: 'nope' }, { stats: { level: 1 } }), {});
 });
 
 test('avatarScale validates allowed steps and outfit.face migrates legacy glasses-round', () => {

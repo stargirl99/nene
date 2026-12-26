@@ -45,6 +45,11 @@ import {
   findToolOutput,
 } from '../server/transcript.mjs';
 import { readRecentEvents, turnSteps } from '../server/turn.mjs';
+import {
+  createUpdateController,
+  spawnRelaunchHelper,
+  watchUpdateState,
+} from '../server/updater.mjs';
 import { extractFileTarget, toWorkItem } from '../server/work-items.mjs';
 import {
   renderToastAvatarSvg,
@@ -139,6 +144,7 @@ let tracker = null;
 let uiaTracker = null;
 let stopWatcher = null;
 let stopPrefsWatcher = null;
+let stopUpdateWatcher = null;
 let stopGitWatch = null;
 let gitDirtyPoller = null;
 let gitDirtyCount = 0;
@@ -153,6 +159,8 @@ let debounceTimer = null;
 let missingQuitTimer = null;
 let avatarRefreshTimer = null;
 let quitting = false;
+let restartingForUpdate = false;
+let updateController = null;
 
 let prefs = loadPrefs(dataDir);
 let lastLocalPrefsRev = prefs.rev || 0;
@@ -520,10 +528,29 @@ function rebuildTrayMenu(force = false) {
   const lv = currentState.stats?.level || 1;
   const st = currentState.liveState || 'idle';
   const avatarScale = prefs.avatarScale ?? 1;
-  const sig = `${lv}|${st}|${userHidden ? 1 : 0}|${prefs.focusMode ? 1 : 0}|${prefs.dockEnabled ? 1 : 0}|${sprintRunning ? 1 : 0}|${sprintPaused ? 1 : 0}|${prefs.sprintPreset || 25}|${avatarScale}`;
+  const upd = updateController?.getStatus?.() || null;
+  const updPhase = upd?.phase || 'idle';
+  const updCount = upd?.updateCount || 0;
+  const updAvail = Boolean(upd?.available);
+  const updBusy =
+    updPhase === 'checking' ||
+    updPhase === 'pulling' ||
+    updPhase === 'deps' ||
+    updPhase === 'building' ||
+    updPhase === 'installing' ||
+    updPhase === 'restarting';
+  const sig = `${lv}|${st}|${userHidden ? 1 : 0}|${prefs.focusMode ? 1 : 0}|${prefs.dockEnabled ? 1 : 0}|${prefs.autoUpdate ? 1 : 0}|${updPhase}|${updAvail ? 1 : 0}|${updCount}|${sprintRunning ? 1 : 0}|${sprintPaused ? 1 : 0}|${prefs.sprintPreset || 25}|${avatarScale}`;
   if (!force && sig === lastTrayMenuSig) return;
   lastTrayMenuSig = sig;
   tray.setToolTip(`Nene & Muka · lv ${lv} · ${st}`);
+
+  const loadUpdateLabel = updBusy
+    ? updPhase === 'checking'
+      ? 'Checking for Updates…'
+      : 'Loading Update…'
+    : updAvail
+      ? `Load Update (${updCount || 1} new)`
+      : 'Load Update';
 
   const sprintItems = sprintRunning
     ? [
@@ -601,6 +628,22 @@ function rebuildTrayMenu(force = false) {
     ...sprintItems,
     { type: 'separator' },
     {
+      label: 'Auto-Update',
+      type: 'checkbox',
+      checked: Boolean(prefs.autoUpdate),
+      click: () => {
+        saveOverlayPrefs({ autoUpdate: !prefs.autoUpdate });
+      },
+    },
+    {
+      label: loadUpdateLabel,
+      enabled: !updBusy,
+      click: () => {
+        void updateController?.loadNow?.();
+      },
+    },
+    { type: 'separator' },
+    {
       label: 'Focus Antigravity IDE (Ctrl+Alt+F)',
       click: () => {
         void focusAntigravity();
@@ -651,6 +694,7 @@ function applyPrefsUpdate(nextPrefs, { fromExternal = false } = {}) {
   }
   syncStreamWindow();
   sprintController.sync(prefs);
+  updateController?.syncAutoEnabled?.(Boolean(prefs.autoUpdate));
   broadcast('muka:prefs-changed', prefs);
   evaluatePresence(true);
   scheduleToastAvatarRefresh(false);
@@ -1856,6 +1900,32 @@ function clearMissingQuitTimer() {
   }
 }
 
+function relaunchOverlayForUpdate(status) {
+  if (restartingForUpdate || quitting) return;
+  restartingForUpdate = true;
+  const verLabel = status?.currentShort || status?.currentVersion || 'latest';
+  logOverlay(`restarting overlay for update (${verLabel})`);
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('muka:update-status', { ...status, phase: 'restarting' });
+  }
+  const spawned = spawnRelaunchHelper({
+    appRoot: root,
+    dataDir,
+    waitPid: process.pid,
+  });
+  if (!spawned) {
+    restartingForUpdate = false;
+    logOverlay('update applied, but relaunch helper could not be spawned');
+    return;
+  }
+  try {
+    app.releaseSingleInstanceLock();
+  } catch {
+    // ignore if unavailable
+  }
+  quitOverlay();
+}
+
 function quitOverlay() {
   if (quitting) return;
   quitting = true;
@@ -2252,6 +2322,14 @@ function cleanup() {
     stopPrefsWatcher();
     stopPrefsWatcher = null;
   }
+  if (stopUpdateWatcher) {
+    stopUpdateWatcher();
+    stopUpdateWatcher = null;
+  }
+  if (updateController) {
+    updateController.stop();
+    updateController = null;
+  }
   if (stopGitWatch) {
     stopGitWatch();
     stopGitWatch = null;
@@ -2348,6 +2426,9 @@ function createWindow() {
     const b = cachedStageBounds || win.getBounds();
     win.webContents.send('muka:bounds', { width: b.width, height: b.height });
     win.webContents.send('muka:prefs-changed', prefs);
+    if (updateController) {
+      win.webContents.send('muka:update-status', updateController.getStatus());
+    }
     if (latestLayout) win.webContents.send('muka:layout', latestLayout);
     win.webContents.send('muka:visibility', win.isVisible());
     currentState = loadSnapshot(dataDir).state;
@@ -2437,6 +2518,34 @@ function createWindow() {
   syncGitWatcher(currentState.workspacePath);
   syncStreamWindow();
   sprintController.sync(prefs);
+
+  updateController = createUpdateController({
+    appRoot: root,
+    dataDir,
+    isAutoEnabled: () => Boolean(prefs.autoUpdate),
+    isBusy: () => {
+      const now = Date.now();
+      const st = currentState.liveState || 'idle';
+      const activeTask =
+        st !== 'idle' && st !== 'sleeping' && st !== 'celebrating' && st !== 'error';
+      return activeTask || isSprintFocusActive(now);
+    },
+    onStatus: (status) => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('muka:update-status', status);
+      }
+      rebuildTrayMenu();
+    },
+    onRestart: (status) => {
+      relaunchOverlayForUpdate(status);
+    },
+  });
+  updateController.start();
+  stopUpdateWatcher = watchUpdateState(dataDir, (raw) => {
+    updateController?.handleExternalState?.(raw);
+  });
+  rebuildTrayMenu(true);
+
   registerHotkeys();
 
   slowTimer = setInterval(() => {
@@ -2460,6 +2569,7 @@ function createWindow() {
     lastLongRunningMs = lrMs;
     prunePendingCommands(now);
     pollAwayBabies();
+    updateController?.onActivityIdle?.();
     evaluatePresence(false);
     pushState(false);
   }, 1800);
@@ -2821,6 +2931,29 @@ ipcMain.handle('muka:prefs-get', (e) => {
 
 ipcMain.handle('muka:prefs-set', (_e, patch) => {
   return saveOverlayPrefs(patch || {}, { validateUnlock: true });
+});
+
+ipcMain.handle('muka:update-status', (e) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return null;
+  }
+  return updateController?.getStatus?.() || null;
+});
+
+ipcMain.handle('muka:update-check', async (e) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return null;
+  }
+  return updateController ? await updateController.checkNow() : null;
+});
+
+ipcMain.handle('muka:update-load', async (e) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return { ok: false, updated: false, error: 'disabled in stream mode' };
+  }
+  return updateController
+    ? await updateController.loadNow()
+    : { ok: false, updated: false, error: 'updater unavailable' };
 });
 
 ipcMain.handle('muka:focus-ag', () => focusAntigravity());

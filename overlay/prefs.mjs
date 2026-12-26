@@ -47,6 +47,7 @@ export const DEFAULT_PREFS = {
   layout: null,
   breakNudges: true,
   autostart: true,
+  autoUpdate: true,
   dismissedAt: 0,
   lastMemoryDate: '',
   sprintEndsAt: 0,
@@ -158,6 +159,7 @@ export function mergePrefs(base, patch) {
   merged.streamWindow = Boolean(merged.streamWindow);
   merged.breakNudges = Boolean(merged.breakNudges);
   merged.autostart = Boolean(merged.autostart);
+  merged.autoUpdate = Boolean(merged.autoUpdate);
   merged.dismissedAt =
     typeof merged.dismissedAt === 'number' && Number.isFinite(merged.dismissedAt) && merged.dismissedAt >= 0
       ? merged.dismissedAt

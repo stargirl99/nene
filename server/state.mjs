@@ -390,6 +390,7 @@ export function pickSafePrefs(prefs) {
         : 'system',
     focusMode: Boolean(p.focusMode),
     dockEnabled: p.dockEnabled !== undefined ? Boolean(p.dockEnabled) : true,
+    autoUpdate: p.autoUpdate !== undefined ? Boolean(p.autoUpdate) : true,
     avatarScale: p.avatarScale === 0.75 || p.avatarScale === 1.25 ? p.avatarScale : 1,
     sprintEndsAt:
       typeof p.sprintEndsAt === 'number' && Number.isFinite(p.sprintEndsAt) && p.sprintEndsAt >= 0
@@ -428,6 +429,7 @@ export function sanitizePrefsPatch(patch, state) {
 
   if (typeof patch.focusMode === 'boolean') clean.focusMode = patch.focusMode;
   if (typeof patch.dockEnabled === 'boolean') clean.dockEnabled = patch.dockEnabled;
+  if (typeof patch.autoUpdate === 'boolean') clean.autoUpdate = patch.autoUpdate;
   if (patch.avatarScale === 0.75 || patch.avatarScale === 1 || patch.avatarScale === 1.25) {
     clean.avatarScale = patch.avatarScale;
   }

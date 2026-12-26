@@ -598,6 +598,47 @@ select:focus-visible,
   color: var(--sage);
 }
 
+.update-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.update-status {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  color: var(--ink-3);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-status[data-state="available"] {
+  color: var(--amber);
+}
+
+.update-status[data-state="error"] {
+  color: var(--rose);
+}
+
+.drawer-action.is-update-ready {
+  border-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 16%, var(--paper));
+  color: var(--amber);
+}
+
+.drawer-action:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 /* Pose preview strip */
 .preview-bar {
   padding: 6px 12px;

@@ -35,7 +35,7 @@ All surfaces read one local append-only event log (`events.jsonl`), share prefer
 - **Side-pane MCP App (`ui/`, `server/index.mjs`):** Opens inside Antigravity's side pane or sidebar (`open_pet`) with the project context ribbon (project, git branch, and live writing word counts), model context gauge + turns-left burn estimate, API value ledger, collapsible swarm roster with inline worker inspection, vitals (`mood`, `energy`, `exp`), snack shelf, pinned micro-notes, pose previews, and five notebook tabs: **activity**, **changes**, **commands**, **this turn**, and **diary** (with inline filtering on activity and commands feeds).
 - **Floating Subagent Inspector (`overlay/agent-window.mjs`, `overlay/agent.ts`):** Native-frame `440x520` window opened by clicking any Baby Muka copy on the overlay or dock. Streams redacted tool calls, reasoning summaries, swarm board posts, context left, and token/cost totals for that specific worker with step-kind filter pills (`all | tool | thought | board | error`), smart scroll lock (`↑ N new`), and per-step copy (0 background polling when closed).
 - **OBS stream window (`overlay/stream-window.mjs`):** Taskbar-free `480x300` capture window titled `Nene & Muka Stream` with `clear`, `green` (`#00FF00`), or `dark` (`#11131B`) backdrops and enforced stream-safe scrubbing (generic `copy` badges and generic action titles only).
-- **System tray & outfit-aware Windows toasts (`overlay/toast-identity.mjs`, `overlay/toasts.mjs`):** Dynamically rasterizes Nene's current outfit and mood into the tray icon and Windows toast thumbnail (`nene-toast-<hash>.png`), with tray quick toggles for outside dock and avatar size (`0.75x | 1x | 1.25x`).
+- **System tray & outfit-aware Windows toasts (`overlay/toast-identity.mjs`, `overlay/toasts.mjs`):** Dynamically rasterizes Nene's current outfit and mood into the tray icon and Windows toast thumbnail (`nene-toast-<hash>.png`), with tray quick toggles for outside dock, avatar size (`0.75x | 1x | 1.25x`), **Auto-Update**, and manual **Load Update**.
 
 ---
 
@@ -89,7 +89,7 @@ All surfaces read one local append-only event log (`events.jsonl`), share prefer
 - **Multi-runner test scoreboard (`server/test-summary.mjs`):** Parses test results from `node:test`, `jest`, `vitest`, `pytest`, `cargo test`, and `go test`; Muka holds up a `✓ P  ✗ F` scoreboard for 6s.
 - **Night owl & break nudges:** Between `01:00` and `04:59` local time Nene wears a shoulder blanket; after 90 continuous active minutes she suggests a stretch break (`ok, stretching` for +15 stars or `later` to snooze 30m).
 - **Turn timeline, work cards, session diary, micro-notes & stickers:** Double-click Nene to replay steps from the current turn (`server/turn.mjs`); copy diff, write, or command snippets directly from live work cards (`overlay/work-card.ts`); fold daily activity, per-project metrics, writing word counts, and peak hour into local markdown/JSON diary archives (`server/diary.mjs`); pin up to 3 micro-notes with +5 star check-off rewards (`server/notes.mjs`); unlock 12 milestone stickers (+25 stars each, `server/stickers.mjs`).
-- **Zero-step autostart:** Launching Antigravity boots the MCP server (`dist/server.mjs`), which starts the overlay automatically (with a `SessionStart` / first-turn hook fallback). Dismissing Nene keeps her closed until Antigravity restarts; closing Antigravity exits the overlay cleanly after ~20s.
+- **Zero-step autostart & optional auto-updater (`server/updater.mjs`, `overlay/relaunch.mjs`):** Launching Antigravity boots the MCP server (`dist/server.mjs`), which starts the overlay automatically (with a `SessionStart` / first-turn hook fallback). Dismissing Nene keeps her closed until Antigravity restarts; closing Antigravity exits the overlay cleanly after ~20s. When **auto-update** is on (default), Nene checks `origin` in the background (waiting until idle if a turn or focus sprint is active), fast-forwards clean checkouts, runs `npm install` only when dependencies change, rebuilds bundles, reinstalls the plugin, and restarts the overlay cleanly; toggle **auto-update** off anytime and use **load update** (in Settings, the Side Pane drawer, or the System Tray) to update on demand.
 
 ---
 
@@ -167,14 +167,15 @@ If Windows UI Automation cannot detect your Antigravity panes, open `settings` -
 
 ## Local Data & Privacy
 
-All state stays strictly local—there is no telemetry, cloud sync, or outbound network traffic (all UI fonts are embedded at build time). Secret-like patterns (`API_KEY`, `Bearer`, `Basic`, `sk-*`, `ghp_*`, `AKIA*`/`ASIA*`, Stripe/SendGrid tokens, Slack/Discord webhooks, private keys, HTTP and database connection URL credentials, etc.) and sensitive files (`.env*`, `.envrc`, `*.pem`, `*.key`, `service-account*.json`, `.htpasswd`, credentials) are masked or stripped by `server/redact.mjs` before hitting `events.jsonl`, diff cards, diary files, transcripts, or the Subagent Inspector.
+All session state stays strictly local—there is no telemetry or cloud sync (all UI fonts are embedded at build time; the only optional network call is checking/pulling updates from your configured git remote or GitHub when **auto-update** is enabled or you click **load update**). Secret-like patterns (`API_KEY`, `Bearer`, `Basic`, `sk-*`, `ghp_*`, `AKIA*`/`ASIA*`, Stripe/SendGrid tokens, Slack/Discord webhooks, private keys, HTTP and database connection URL credentials, etc.) and sensitive files (`.env*`, `.envrc`, `*.pem`, `*.key`, `service-account*.json`, `.htpasswd`, credentials) are masked or stripped by `server/redact.mjs` before hitting `events.jsonl`, diff cards, diary files, transcripts, or the Subagent Inspector.
 
 Runtime data lives under `%USERPROFILE%\.gemini\antigravity\plugin_data\muka-pet\` (or `PLUGIN_DATA` when set by the host):
 
 ```text
 %USERPROFILE%\.gemini\antigravity\plugin_data\muka-pet\
   events.jsonl            # append-only hook & care event bus (rotates to events.1.jsonl at 2 MiB)
-  overlay-prefs.json      # renderer, focus mode, sprint, audio, outfit, presets, calibration, stream prefs
+  overlay-prefs.json      # renderer, focus mode, sprint, audio, outfit, presets, calibration, stream, auto-update prefs
+  update-state.json       # cached updater check result, current commit, and restart handoff token
   pet-state.json          # incremental snapshot cache & byte cursor
   usage-metrics.json      # rolling 35-day daily, weekly, all-time, and per-model API value ledger
   nene-toast-<hash>.png   # rasterized outfit-aware Windows toast & tray avatar cache

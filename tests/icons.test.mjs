@@ -100,6 +100,7 @@ test('SNACK_ICONS, WARDROBE_ICONS, STICKER_ICONS, and UI_ICONS are inline SVGs w
     'heart',
     'muka',
     'reset',
+    'update',
     'inspect',
     'close',
   ]) {

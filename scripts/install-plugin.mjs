@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -8,6 +9,34 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const root = path.resolve(__dirname, '..');
 const pluginDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'muka-pet');
+
+function readGitText(args) {
+  try {
+    return execFileSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+      timeout: 4000,
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function readPackageVersion() {
+  for (const rel of ['package.json', 'plugin.json']) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'));
+      if (typeof parsed?.version === 'string' && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // try next manifest
+    }
+  }
+  return '';
+}
 
 const dirsToCopy = ['server', 'hooks', 'dist', 'assets'];
 const filesToCopy = ['plugin.json', 'mcp_config.json', 'hooks.json', 'README.md'];
@@ -79,12 +108,25 @@ if (!electronPath) {
 
 const launcherPath = path.join(pluginDir, 'launcher.json');
 if (electronPath) {
+  const installedCommit = readGitText(['rev-parse', 'HEAD']);
+  const installedShort = installedCommit ? installedCommit.slice(0, 7) : '';
+  const detectedBranch = readGitText(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const branch = detectedBranch && detectedBranch !== 'HEAD' ? detectedBranch : 'main';
+  const repoUrl = readGitText(['remote', 'get-url', 'origin']) || 'https://github.com/stargirl99/nene.git';
+  const installedVersion = readPackageVersion();
   fs.writeFileSync(
     launcherPath,
     JSON.stringify(
       {
         electronPath,
         mainPath: path.join(overlayDst, 'main.mjs'),
+        repoRoot: root,
+        repoUrl,
+        branch,
+        installedCommit,
+        installedShort,
+        installedVersion,
+        installedAt: Date.now(),
       },
       null,
       2

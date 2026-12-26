@@ -8,6 +8,7 @@ import { getDiaryEntry } from './diary.mjs';
 import { appendEvent } from './events.mjs';
 import { openFileInEditor } from './open-file.mjs';
 import { readAgentDetail } from './swarm-watcher.mjs';
+import { applyUpdate, checkForUpdates, getInitialUpdateStatus } from './updater.mjs';
 import { ensureOverlay, isOverlayRunning } from '../overlay/launcher.mjs';
 import { loadPrefs, savePrefs } from '../overlay/prefs.mjs';
 import {
@@ -27,6 +28,7 @@ const APP_MIME = 'text/html;profile=mcp-app';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const PLUGIN_ROOT = path.resolve(__dirname, '..');
 
 function parseDataDirArg() {
   for (const arg of process.argv.slice(2)) {
@@ -384,6 +386,7 @@ server.registerTool(
     inputSchema: {
       focusMode: z.boolean().optional(),
       dockEnabled: z.boolean().optional(),
+      autoUpdate: z.boolean().optional(),
       avatarScale: z.union([z.literal(0.75), z.literal(1), z.literal(1.25)]).optional(),
       sprintEndsAt: z.number().nonnegative().optional(),
       sprintPausedRemainingMs: z.number().nonnegative().optional(),
@@ -520,6 +523,62 @@ server.registerTool(
   }
 );
 
+server.registerTool(
+  'app_get_update_status',
+  {
+    title: 'Get companion update status',
+    description: 'App-only handler returning current version, commit, and auto-updater status.',
+    inputSchema: {},
+    _meta: APP_ONLY,
+  },
+  async () => {
+    const status = getInitialUpdateStatus({ appRoot: PLUGIN_ROOT, dataDir: DATA_DIR });
+    return {
+      content: [{ type: 'text', text: status.phase }],
+      structuredContent: status,
+    };
+  }
+);
+
+server.registerTool(
+  'app_check_update',
+  {
+    title: 'Check for companion updates',
+    description: 'App-only handler that fetches from origin and reports whether a newer commit is available.',
+    inputSchema: {},
+    _meta: APP_ONLY,
+  },
+  async () => {
+    const status = await checkForUpdates({ appRoot: PLUGIN_ROOT, dataDir: DATA_DIR });
+    return {
+      content: [{ type: 'text', text: status.available ? `update available (${status.updateCount})` : status.phase }],
+      structuredContent: status,
+    };
+  }
+);
+
+server.registerTool(
+  'app_load_update',
+  {
+    title: 'Load and install companion update',
+    description: 'App-only handler that checks for updates, pulls fast-forward commits, rebuilds, reinstalls the plugin, and signals an overlay restart.',
+    inputSchema: {},
+    _meta: APP_ONLY,
+  },
+  async () => {
+    const res = await applyUpdate({ appRoot: PLUGIN_ROOT, dataDir: DATA_DIR });
+    const text = res.updated
+      ? `updated to ${res.status.currentShort || res.status.currentVersion}`
+      : res.ok
+        ? 'up to date'
+        : res.status?.error || 'update failed';
+    return {
+      content: [{ type: 'text', text }],
+      structuredContent: res,
+    };
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
 
@@ -530,10 +589,9 @@ try {
 } catch {
   // fail open
 }
-const pluginRoot = path.resolve(__dirname, '..');
 setTimeout(() => {
   try {
-    ensureOverlay({ pluginRoot, dataDir: DATA_DIR, reason: 'mcp-boot' });
+    ensureOverlay({ pluginRoot: PLUGIN_ROOT, dataDir: DATA_DIR, reason: 'mcp-boot' });
   } catch {
     // never disrupt stdio MCP transport
   }

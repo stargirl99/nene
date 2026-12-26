@@ -139,6 +139,7 @@ type AvatarScaleValue = 0.75 | 1 | 1.25;
 interface SafePrefs {
   focusMode: boolean;
   dockEnabled: boolean;
+  autoUpdate?: boolean;
   avatarScale?: AvatarScaleValue;
   sprintEndsAt: number;
   sprintPausedRemainingMs?: number;
@@ -193,6 +194,25 @@ interface CommandItem {
   errorDigest?: string | null;
   finishedAt?: number;
   durationMs?: number;
+}
+
+interface UpdateStatusInfo {
+  phase: string;
+  available: boolean;
+  canApply?: boolean;
+  currentVersion?: string;
+  currentShort?: string;
+  updateCount?: number;
+  summary?: string;
+  error?: string;
+}
+
+interface LoadUpdateResult {
+  ok?: boolean;
+  updated?: boolean;
+  busy?: boolean;
+  status?: UpdateStatusInfo;
+  error?: string;
 }
 
 interface SnackInfo {
@@ -351,6 +371,9 @@ const el = {
   scaleBtn: document.getElementById('toggle-scale') as HTMLButtonElement | null,
   dockBtn: document.getElementById('toggle-dock') as HTMLButtonElement | null,
   narrationBtn: document.getElementById('toggle-narration') as HTMLButtonElement,
+  autoUpdateBtn: document.getElementById('toggle-auto-update') as HTMLButtonElement | null,
+  updateStatus: document.getElementById('update-status') as HTMLElement | null,
+  loadUpdateBtn: document.getElementById('btn-load-update') as HTMLButtonElement | null,
   previewIndicator: document.getElementById('preview-indicator') as HTMLElement,
   focusIndicator: document.getElementById('focus-indicator') as HTMLElement,
   exitPreviewBtn: document.getElementById('exit-preview') as HTMLButtonElement,
@@ -465,6 +488,7 @@ let clearingExpiredSprint = false;
 let currentPrefs: SafePrefs = {
   focusMode: false,
   dockEnabled: true,
+  autoUpdate: true,
   avatarScale: 1,
   sprintEndsAt: 0,
   sprintPausedRemainingMs: 0,
@@ -499,6 +523,8 @@ let lastLevelPillText = '';
 let lastStatSummaryText = '';
 let diaryReqSeq = 0;
 const expandedCmdIds = new Set<string>();
+let latestUpdateStatus: UpdateStatusInfo | null = null;
+let updateLoadInFlight = false;
 
 const stage = new MascotStage(el.puppetMount, el.fxCanvas, {
   onPetNene: () => handlePet('nene'),
@@ -789,8 +815,102 @@ function syncPrefsUi() {
     el.dockBtn.textContent = on ? 'dock on' : 'dock off';
     el.dockBtn.setAttribute('aria-pressed', String(on));
   }
+  if (el.autoUpdateBtn) {
+    const autoOn = currentPrefs.autoUpdate !== false;
+    el.autoUpdateBtn.textContent = autoOn ? 'auto-update: on' : 'auto-update: off';
+    el.autoUpdateBtn.setAttribute('aria-pressed', String(autoOn));
+  }
   applyPaperTheme(currentPrefs.paperTheme);
   syncSprintUi();
+}
+
+function renderUpdateStrip() {
+  const st = latestUpdateStatus;
+  const phase = st?.phase || 'idle';
+  const busy =
+    updateLoadInFlight ||
+    phase === 'checking' ||
+    phase === 'pulling' ||
+    phase === 'deps' ||
+    phase === 'building' ||
+    phase === 'installing' ||
+    phase === 'restarting';
+  const count = typeof st?.updateCount === 'number' && st.updateCount > 0 ? st.updateCount : 0;
+
+  if (el.updateStatus) {
+    if (busy) {
+      el.updateStatus.textContent = phase === 'checking' ? 'checking…' : `${phase}…`;
+    } else if (phase === 'error' && st?.error) {
+      el.updateStatus.textContent = st.error;
+    } else if (st?.available) {
+      el.updateStatus.textContent = count > 1 ? `${count} updates ready` : 'update ready';
+    } else if (phase === 'up-to-date') {
+      el.updateStatus.textContent = st?.currentShort ? `up to date · ${st.currentShort}` : 'up to date';
+    } else if (phase === 'updated') {
+      el.updateStatus.textContent = st?.currentShort ? `updated · ${st.currentShort}` : 'updated';
+    } else {
+      el.updateStatus.textContent = st?.currentShort
+        ? `${st.currentVersion || 'v0.9'} · ${st.currentShort}`
+        : st?.currentVersion || '';
+    }
+    el.updateStatus.dataset.state = phase === 'error' ? 'error' : st?.available ? 'available' : 'idle';
+    el.updateStatus.title = st?.error || st?.summary || el.updateStatus.textContent || '';
+  }
+
+  if (el.loadUpdateBtn) {
+    el.loadUpdateBtn.disabled = busy;
+    el.loadUpdateBtn.textContent = busy
+      ? phase === 'checking'
+        ? 'checking…'
+        : 'loading…'
+      : st?.available
+        ? count > 1
+          ? `load update (${count})`
+          : 'load update'
+        : phase === 'error'
+          ? 'retry update'
+          : 'load update';
+    el.loadUpdateBtn.classList.toggle('is-update-ready', Boolean(st?.available && !busy));
+  }
+}
+
+async function refreshUpdateStatus() {
+  if (transportMode === 'none') return;
+  const st = await callTool<UpdateStatusInfo>('app_get_update_status');
+  if (st) {
+    latestUpdateStatus = st;
+    renderUpdateStrip();
+  }
+}
+
+async function handleLoadUpdate() {
+  if (transportMode === 'none' || updateLoadInFlight) return;
+  updateLoadInFlight = true;
+  latestUpdateStatus = {
+    ...(latestUpdateStatus || { phase: 'checking', available: false }),
+    phase: 'checking',
+    error: '',
+  };
+  renderUpdateStrip();
+  try {
+    const res = await callTool<LoadUpdateResult>('app_load_update');
+    if (res?.status) {
+      latestUpdateStatus = res.status;
+    }
+    if (res?.ok && res?.updated) {
+      const tag = res.status?.currentShort || res.status?.currentVersion || 'latest';
+      showTemporaryCaption(`updated to ${tag} · restarting overlay`, 3800);
+    } else if (res?.ok && !res?.updated) {
+      const tag = res.status?.currentShort || res.status?.currentVersion || '';
+      showTemporaryCaption(tag ? `already up to date (${tag})` : 'already up to date', 2800);
+    } else if (res && !res.ok) {
+      const msg = res.status?.error || res.error || 'update failed';
+      showTemporaryCaption(msg.toLowerCase(), 3800);
+    }
+  } finally {
+    updateLoadInFlight = false;
+    renderUpdateStrip();
+  }
 }
 
 function mapSlotToClosetCategory(slot: string): ClosetCategory {
@@ -1485,6 +1605,8 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   syncSnackShelf(latestStars, snap.snacks);
   if (!el.closetDrawer.hidden) {
     renderClosetGrid();
+    renderUpdateStrip();
+    void refreshUpdateStatus();
   }
   renderContextRibbon(snap);
   renderTelemetryLedger(snap.usage);
@@ -2022,6 +2144,9 @@ async function callTool<T = PetSnapshot>(name: string, args: Record<string, unkn
       app_toggle_note: '/api/notes',
       app_remove_note: '/api/notes',
       app_clear_done_notes: '/api/notes',
+      app_get_update_status: '/api/update-status',
+      app_check_update: '/api/update-check',
+      app_load_update: '/api/update-load',
     };
     const url = endpointMap[name];
     if (!url) return undefined;
@@ -2030,7 +2155,8 @@ async function callTool<T = PetSnapshot>(name: string, args: Record<string, unkn
         name === 'app_get_state' ||
         name === 'app_get_turn' ||
         name === 'app_get_prefs' ||
-        name === 'app_get_agent_detail';
+        name === 'app_get_agent_detail' ||
+        name === 'app_get_update_status';
       const reqUrl =
         name === 'app_get_diary' && typeof args.date === 'string' && args.date
           ? `${url}?date=${encodeURIComponent(args.date)}`
@@ -2775,6 +2901,8 @@ function toggleDrawer(which: 'preview' | 'sprint' | 'closet') {
   }
   if (!el.closetDrawer.hidden) {
     renderClosetGrid();
+    renderUpdateStrip();
+    void refreshUpdateStatus();
   }
   if (!el.sprintBar.hidden) {
     syncSprintUi();
@@ -2872,6 +3000,15 @@ el.scaleBtn?.addEventListener('click', () => {
 el.dockBtn?.addEventListener('click', () => {
   const next = currentPrefs.dockEnabled === false;
   void handleSetPrefs({ dockEnabled: next });
+});
+
+el.autoUpdateBtn?.addEventListener('click', () => {
+  const next = currentPrefs.autoUpdate === false;
+  void handleSetPrefs({ autoUpdate: next });
+});
+
+el.loadUpdateBtn?.addEventListener('click', () => {
+  void handleLoadUpdate();
 });
 
 el.activityFilter?.addEventListener('input', () => {
@@ -2999,6 +3136,7 @@ async function boot() {
       el.compactBtn.setAttribute('aria-pressed', 'true');
     }
     await pollState();
+    void refreshUpdateStatus();
     window.setInterval(pollState, 900);
     return;
   }
@@ -3008,6 +3146,7 @@ async function boot() {
     transportMode = 'mcp';
     applyTheme(app.getHostContext());
     await pollState();
+    void refreshUpdateStatus();
     window.setInterval(pollState, 1200);
   } catch {
     transportMode = 'none';

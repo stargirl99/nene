@@ -155,6 +155,7 @@ interface OverlayPrefs {
   streamWindow?: boolean;
   streamBg?: 'transparent' | 'chroma' | 'dark';
   autostart?: boolean;
+  autoUpdate?: boolean;
   renderer?: 'svg' | '3d';
   avatarScale?: AvatarScale;
   outfit?: ExtendedOutfit;
@@ -209,6 +210,27 @@ interface WindowTransferPayload {
   durationMs?: number;
 }
 
+interface UpdateStatusPayload {
+  phase: string;
+  available: boolean;
+  canApply?: boolean;
+  source?: string;
+  branch?: string;
+  currentVersion?: string;
+  currentCommit?: string;
+  currentShort?: string;
+  remoteCommit?: string;
+  remoteShort?: string;
+  behind?: number;
+  updateCount?: number;
+  dirty?: boolean;
+  summary?: string;
+  error?: string;
+  autoPending?: boolean;
+  lastCheckedAt?: number;
+  lastUpdatedAt?: number;
+}
+
 type OverlaySnapshot = PetSnapshot & {
   turnCompletion?: TurnCompletionKind;
   activeWorkersCount?: number;
@@ -228,6 +250,9 @@ interface OverlayApi {
   setPreview: (state: string) => Promise<PetSnapshot>;
   getPrefs: () => Promise<OverlayPrefs>;
   setPrefs: (patch: Partial<OverlayPrefs>) => Promise<OverlayPrefs>;
+  getUpdateStatus?: () => Promise<UpdateStatusPayload | null>;
+  checkUpdate?: () => Promise<UpdateStatusPayload | null>;
+  loadUpdate?: () => Promise<{ ok?: boolean; updated?: boolean; busy?: boolean; status?: UpdateStatusPayload; error?: string }>;
   sprintAction?: (payload: {
     action: 'start' | 'pause' | 'resume' | 'break' | 'end';
     presetMin?: SprintPreset;
@@ -283,6 +308,7 @@ interface OverlayApi {
   onStruggle?: (cb: (struggling: boolean) => void) => () => void;
   onRecap?: (cb: (recap: Recap | null) => void) => () => void;
   onMemory?: (cb: (payload: { line: string }) => void) => () => void;
+  onUpdateStatus?: (cb: (status: UpdateStatusPayload | null) => void) => () => void;
 }
 
 declare global {
@@ -459,6 +485,9 @@ let paperTheme = 'default';
 let streamWindowEnabled = false;
 let streamBg: 'transparent' | 'chroma' | 'dark' = 'transparent';
 let autostartEnabled = true;
+let autoUpdateEnabled = true;
+let updateStatus: UpdateStatusPayload | null = null;
+let updateWelcomeShown = false;
 let outfitPresets: Array<OutfitPreset | null> = [null, null, null];
 let activeMenuTab: MenuTab = 'care';
 let activeClosetCat: ClosetCategory = 'head';
@@ -3302,6 +3331,12 @@ function getMenuModel() {
     streamBg,
     streamMode: isStreamMode,
     autostart: autostartEnabled,
+    autoUpdate: autoUpdateEnabled,
+    updatePhase: updateStatus?.phase || 'idle',
+    updateAvailable: Boolean(updateStatus?.available),
+    updateCount: updateStatus?.updateCount || 0,
+    updateVersion: updateStatus?.currentShort || updateStatus?.currentVersion || '',
+    updateError: updateStatus?.error || '',
     sprintActive,
     sprintPaused: sprintPausedRemainingMs > 0,
     sprintRemainingLabel: remLabel,
@@ -3445,6 +3480,9 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       const targetId = item.id.slice('respawn:'.length);
       if (targetId) fireIpc(window.mukaOverlay?.respawnBaby?.(targetId));
       closeMenu();
+    } else if (item.id === 'load-update') {
+      if (item.disabled) return;
+      void triggerLoadUpdate();
     } else if (item.id === 'calibrate') {
       // Avoid blur/restoreFocus bounce right before setCalibrating(true) claims focus.
       closeMenu(false);
@@ -3544,6 +3582,9 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
     } else if (item.id === 'autostart') {
       autostartEnabled = !autostartEnabled;
       fireIpc(window.mukaOverlay?.setPrefs({ autostart: autostartEnabled }));
+    } else if (item.id === 'auto-update') {
+      autoUpdateEnabled = !autoUpdateEnabled;
+      fireIpc(window.mukaOverlay?.setPrefs({ autoUpdate: autoUpdateEnabled }));
     }
     renderMenu(true);
     return;
@@ -4241,7 +4282,7 @@ function renderMenu(preserveFocus = false) {
     const sectionTitles: Record<'audio' | 'companion' | 'stream', string> = {
       audio: 'audio',
       companion: 'companion',
-      stream: 'stream & window',
+      stream: 'stream & updates',
     };
     const sectionContainers = new Map<string, HTMLDivElement>();
     const sectionToggleGrids = new Map<string, HTMLDivElement>();
@@ -4272,16 +4313,61 @@ function renderMenu(preserveFocus = false) {
     };
 
     let companionPair: HTMLDivElement | null = null;
+    let updateRow: HTMLDivElement | null = null;
+    const ensureUpdateRow = () => {
+      if (!updateRow) {
+        const parent = ensureSection('stream');
+        updateRow = document.createElement('div');
+        updateRow.className = 'ctx-update-row';
+        parent.appendChild(updateRow);
+      }
+      return updateRow;
+    };
+
     items.forEach((item, idx) => {
       if (item.kind === 'slider') {
         const parent = ensureSection(item.section || 'audio');
         const { row, input } = buildSliderRow(item);
         parent.appendChild(row);
         focusEls[idx] = input;
+      } else if (item.kind === 'toggle' && item.id === 'auto-update') {
+        const row = ensureUpdateRow();
+        const btn = buildToggleRow(item, () => void activateMenuItem(item));
+        btn.title = 'automatically check and install updates from github';
+        row.appendChild(btn);
+        focusEls[idx] = btn;
       } else if (item.kind === 'toggle') {
         const grid = ensureToggleGrid(item.section || 'companion');
         const btn = buildToggleRow(item, () => void activateMenuItem(item));
         grid.appendChild(btn);
+        focusEls[idx] = btn;
+      } else if (item.kind === 'action' && item.id === 'load-update') {
+        const row = ensureUpdateRow();
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ctx-update-btn' + (item.active ? ' is-active' : '');
+        btn.disabled = Boolean(item.disabled);
+        const ver = updateStatus?.currentShort || updateStatus?.currentVersion || '';
+        const err = updateStatus?.error || '';
+        const sum = updateStatus?.summary || '';
+        btn.title = err
+          ? err
+          : updateStatus?.available && sum
+            ? `${sum} (click to load)`
+            : ver
+              ? `current build ${ver} · click to check and load update`
+              : 'check github and load latest update';
+        if (item.icon) {
+          const ic = document.createElement('span');
+          ic.className = 'ctx-update-icon';
+          ic.innerHTML = item.icon;
+          btn.appendChild(ic);
+        }
+        const lbl = document.createElement('span');
+        lbl.textContent = item.label;
+        btn.appendChild(lbl);
+        btn.addEventListener('click', () => void activateMenuItem(item));
+        row.appendChild(btn);
         focusEls[idx] = btn;
       } else if (item.kind === 'segmented') {
         const parent = ensureSection(item.section || 'companion');
@@ -4990,6 +5076,7 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
   }
   streamWindowEnabled = Boolean(p.streamWindow);
   autostartEnabled = p.autostart !== false;
+  autoUpdateEnabled = p.autoUpdate !== false;
   if (Array.isArray(p.outfitPresets)) {
     outfitPresets = [p.outfitPresets[0] ?? null, p.outfitPresets[1] ?? null, p.outfitPresets[2] ?? null];
   }
@@ -5052,11 +5139,77 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
   }
 }
 
+function applyUpdateStatus(next: UpdateStatusPayload | null, fromBoot = false) {
+  if (!next || isStreamMode) return;
+  updateStatus = next;
+  if (
+    fromBoot &&
+    !updateWelcomeShown &&
+    next.phase === 'updated' &&
+    typeof next.lastUpdatedAt === 'number' &&
+    Date.now() - next.lastUpdatedAt < 30_000
+  ) {
+    updateWelcomeShown = true;
+    const tag = next.currentShort || next.currentVersion || 'latest';
+    if (!focusMode && showBubble) {
+      reactionKind = 'pet';
+      reactionText = `updated to ${tag} — fresh coat of paint!`;
+      reactionUntil = performance.now() + 4200;
+      burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 76, 10);
+    }
+  }
+  if (!ctxMenu.hidden) {
+    refreshOpenMenu();
+  }
+}
+
+async function triggerLoadUpdate() {
+  if (isStreamMode || !window.mukaOverlay?.loadUpdate) return;
+  updateStatus = {
+    ...(updateStatus || { phase: 'checking', available: false }),
+    phase: 'checking',
+    error: '',
+  };
+  if (!ctxMenu.hidden) refreshOpenMenu();
+
+  const res = await window.mukaOverlay.loadUpdate().catch((err) => ({
+    ok: false,
+    updated: false,
+    error: err instanceof Error ? err.message : 'update failed',
+  }));
+  if (res && 'status' in res && res.status) {
+    applyUpdateStatus(res.status, false);
+  }
+  if (!focusMode && showBubble) {
+    if (res?.ok && !res?.updated) {
+      const tag = updateStatus?.currentShort || updateStatus?.currentVersion || '';
+      reactionKind = 'pet';
+      reactionText = tag ? `already up to date (${tag})!` : 'already on the latest build!';
+      reactionUntil = performance.now() + 3200;
+    } else if (!res?.ok) {
+      const errMsg =
+        (res && 'status' in res && res.status?.error) ||
+        (res && 'error' in res && res.error) ||
+        'update check failed';
+      reactionKind = 'pet';
+      reactionText = errMsg.toLowerCase();
+      reactionUntil = performance.now() + 4000;
+    }
+  }
+  if (!ctxMenu.hidden) refreshOpenMenu();
+}
+
 window.mukaOverlay?.onPrefsChanged((p) => {
   if (p) applyPrefs(p, false);
 });
 window.mukaOverlay?.getPrefs().then((p) => {
   if (p) applyPrefs(p, true);
+}).catch(() => {});
+window.mukaOverlay?.onUpdateStatus?.((st) => {
+  applyUpdateStatus(st, false);
+});
+window.mukaOverlay?.getUpdateStatus?.().then((st) => {
+  applyUpdateStatus(st, true);
 }).catch(() => {});
 window.mukaOverlay?.onExit(() => {
   closeMenu(false);

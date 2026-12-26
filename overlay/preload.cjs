@@ -14,6 +14,9 @@ const overlayBridge = {
   setPreview: (state) => ipcRenderer.invoke('muka:preview', state),
   getPrefs: () => ipcRenderer.invoke('muka:prefs-get'),
   setPrefs: (patch) => ipcRenderer.invoke('muka:prefs-set', patch),
+  getUpdateStatus: () => ipcRenderer.invoke('muka:update-status'),
+  checkUpdate: () => ipcRenderer.invoke('muka:update-check'),
+  loadUpdate: () => ipcRenderer.invoke('muka:update-load'),
   sprintAction: (payload) => ipcRenderer.invoke('muka:sprint-action', payload || {}),
   openPane: () => ipcRenderer.invoke('muka:open-pane'),
   openAgentWindow: (id) => ipcRenderer.invoke('muka:open-agent-window', String(id || '')),
@@ -179,6 +182,11 @@ const overlayBridge = {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('muka:window-transfer', handler);
     return () => ipcRenderer.removeListener('muka:window-transfer', handler);
+  },
+  onUpdateStatus: (cb) => {
+    const handler = (_e, status) => cb(status);
+    ipcRenderer.on('muka:update-status', handler);
+    return () => ipcRenderer.removeListener('muka:update-status', handler);
   },
 };
 

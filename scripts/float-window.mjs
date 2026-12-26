@@ -19,6 +19,7 @@ import {
   sanitizePrefsPatch,
 } from '../server/state.mjs';
 import { readAgentDetail } from '../server/swarm-watcher.mjs';
+import { applyUpdate, checkForUpdates, getInitialUpdateStatus } from '../server/updater.mjs';
 import { readRecentEvents, turnSteps } from '../server/turn.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -325,6 +326,23 @@ export function createFloatServer(opts = {}) {
 
       if (req.method === 'GET' && url.pathname === '/api/prefs') {
         sendJson(res, pickSafePrefs(loadPrefs(dataDir)));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/update-status') {
+        sendJson(res, getInitialUpdateStatus({ appRoot: opts.appRoot || root, dataDir }));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/update-check') {
+        const status = await checkForUpdates({ appRoot: opts.appRoot || root, dataDir });
+        sendJson(res, status);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/update-load') {
+        const result = await applyUpdate({ appRoot: opts.appRoot || root, dataDir });
+        sendJson(res, result);
         return;
       }
 

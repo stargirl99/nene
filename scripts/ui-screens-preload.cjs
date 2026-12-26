@@ -23,6 +23,7 @@ let currentPrefs = {
   layout: null,
   breakNudges: true,
   autostart: true,
+  autoUpdate: true,
 };
 
 function makeSub(channel) {
@@ -52,6 +53,19 @@ const harnessBridge = {
     currentPrefs = { ...currentPrefs, ...(patch || {}) };
     return Promise.resolve(currentPrefs);
   },
+  getUpdateStatus: () =>
+    Promise.resolve({
+      phase: 'idle',
+      available: false,
+      canApply: true,
+      currentVersion: '0.9.0-beta.1',
+      currentShort: '2eb657e',
+      behind: 0,
+      updateCount: 0,
+      error: '',
+    }),
+  checkUpdate: () => Promise.resolve(null),
+  loadUpdate: () => Promise.resolve({ ok: true, updated: false }),
   sprintAction: () => Promise.resolve({ ok: true, prefs: currentPrefs }),
   focusAntigravity: () => Promise.resolve(true),
   openPane: () => Promise.resolve({ ok: true }),
@@ -101,6 +115,7 @@ const harnessBridge = {
   onCursor: makeSub('muka:cursor'),
   onAgentDetail: makeSub('muka:agent-detail'),
   onWindowTransfer: makeSub('muka:window-transfer'),
+  onUpdateStatus: makeSub('muka:update-status'),
 };
 
 contextBridge.exposeInMainWorld('mukaOverlay', harnessBridge);

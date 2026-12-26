@@ -281,8 +281,8 @@ button:focus-visible {
   max-height: min(538px, calc(100vh - 20px));
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px 10px;
+  gap: 6px;
+  padding: 10px 14px 9px;
   border-radius: var(--r-3);
   background: var(--paper-raised);
   border: 1px solid var(--line-strong);
@@ -478,7 +478,7 @@ button:focus-visible {
 .ctx-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
@@ -1014,10 +1014,10 @@ button:focus-visible {
 }
 
 .ctx-section-label {
-  padding: 0 4px 2px;
+  padding: 0 4px 1px;
   font-family: var(--font-display);
   font-style: italic;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.15;
   color: var(--ink-3);
   border-bottom: 1px solid var(--line);
@@ -1091,7 +1091,7 @@ button:focus-visible {
 
 .ctx-toggle-row {
   width: 100%;
-  height: 25px;
+  height: 23px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1150,7 +1150,7 @@ button:focus-visible {
 }
 
 .ctx-seg-row {
-  min-height: 26px;
+  min-height: 24px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1158,6 +1158,61 @@ button:focus-visible {
   gap: 8px;
   padding: 0 6px;
   border-radius: var(--r-1);
+}
+
+.ctx-update-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding-top: 1px;
+}
+
+.ctx-update-btn {
+  height: 24px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-1);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.ctx-update-btn:hover:not(:disabled) {
+  border-color: var(--amber);
+  background: var(--desk);
+  color: var(--amber);
+}
+
+.ctx-update-btn.is-active {
+  border-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 16%, var(--paper));
+  color: var(--amber);
+}
+
+.ctx-update-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.ctx-update-icon {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.ctx-update-icon svg {
+  width: 12px;
+  height: 12px;
 }
 
 .ctx-seg-pair {
@@ -1227,13 +1282,13 @@ button:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-top: 8px;
+  padding-top: 6px;
   border-top: 1px solid var(--line);
   flex-shrink: 0;
 }
 
 .ctx-footer-btn {
-  height: 28px;
+  height: 26px;
   padding: 0 9px;
   border: 1px solid var(--line);
   border-radius: var(--r-1);

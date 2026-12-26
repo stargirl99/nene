@@ -29,7 +29,9 @@ export type MenuItem =
       icon?: string;
       hint?: string;
       active?: boolean;
+      disabled?: boolean;
       danger?: boolean;
+      section?: SettingsSection;
     }
   | {
       kind: 'toggle';
@@ -102,6 +104,12 @@ export interface MenuState {
   streamBg: 'transparent' | 'chroma' | 'dark';
   streamMode?: boolean;
   autostart: boolean;
+  autoUpdate?: boolean;
+  updatePhase?: string;
+  updateAvailable?: boolean;
+  updateCount?: number;
+  updateVersion?: string;
+  updateError?: string;
   sprintActive?: boolean;
   sprintPaused?: boolean;
   sprintRemainingLabel?: string;
@@ -322,6 +330,51 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
         : 'clear';
 
   const isStreamOnly = Boolean(s.streamMode);
+  const updatePhase = typeof s.updatePhase === 'string' ? s.updatePhase : 'idle';
+  const updateBusy =
+    updatePhase === 'checking' ||
+    updatePhase === 'pulling' ||
+    updatePhase === 'deps' ||
+    updatePhase === 'building' ||
+    updatePhase === 'installing' ||
+    updatePhase === 'restarting';
+  const updateCount =
+    typeof s.updateCount === 'number' && Number.isFinite(s.updateCount) && s.updateCount > 0
+      ? Math.floor(s.updateCount)
+      : 0;
+  const updateAvailable = Boolean(s.updateAvailable);
+  const updateBtnLabel =
+    updatePhase === 'checking'
+      ? 'checking…'
+      : updatePhase === 'pulling'
+        ? 'pulling…'
+        : updatePhase === 'deps'
+          ? 'installing deps…'
+          : updatePhase === 'building'
+            ? 'building…'
+            : updatePhase === 'installing'
+              ? 'installing…'
+              : updatePhase === 'restarting'
+                ? 'restarting…'
+                : updateAvailable
+                  ? updateCount > 1
+                    ? `load update (${updateCount})`
+                    : 'load update'
+                  : updatePhase === 'up-to-date'
+                    ? 'up to date'
+                    : updatePhase === 'updated'
+                      ? 'updated'
+                      : updatePhase === 'error'
+                        ? 'retry update'
+                        : 'load update';
+  const updateBtnHint =
+    updatePhase === 'error'
+      ? 'error'
+      : updateAvailable && updateCount > 0
+        ? `${updateCount} new`
+        : typeof s.updateVersion === 'string' && s.updateVersion.trim()
+          ? s.updateVersion.trim().toLowerCase()
+          : undefined;
 
   const settings: MenuItem[] = [
     {
@@ -415,6 +468,23 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
     },
     ...(!isStreamOnly
       ? [
+          {
+            kind: 'toggle' as const,
+            id: 'auto-update',
+            label: 'auto-update',
+            on: s.autoUpdate !== false,
+            section: 'stream' as const,
+          },
+          {
+            kind: 'action' as const,
+            id: 'load-update',
+            label: updateBtnLabel,
+            icon: UI_ICONS.update,
+            hint: updateBtnHint,
+            active: Boolean(updateAvailable || updateBusy),
+            disabled: updateBusy,
+            section: 'stream' as const,
+          },
           { kind: 'action' as const, id: 'calibrate', label: 'calibrate' },
           { kind: 'action' as const, id: 'drop-floor', label: 'back to floor' },
           { kind: 'action' as const, id: 'dismiss', label: 'dismiss', danger: true },
@@ -436,7 +506,9 @@ export function visibleMenuItems(
 
 function isFocusable(item: MenuItem | undefined): boolean {
   if (!item) return false;
-  return !(item.kind === 'swatch' && item.locked);
+  if (item.kind === 'swatch' && item.locked) return false;
+  if (item.kind === 'action' && item.disabled) return false;
+  return true;
 }
 
 export function nextFocusIndex(
