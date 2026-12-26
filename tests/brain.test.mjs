@@ -720,3 +720,58 @@ test('held mode clones muka.points and updates muka.facing during drags', () => 
   assert.equal(lastFrame.muka.facing, 1);
 });
 
+test('window transfer preempts intro/wander and returns cleanly to active brain behaviors after landing', () => {
+  const surfaces = windowSurfaces(1280, 800);
+  const rng = mulberry32(73);
+  const brain = createBrain(rng);
+  let body = makeBody(surfaces, 500);
+  const snap = makeSnap({ state: 'coding', lockedIn: true });
+
+  const step = (now) => {
+    const f = brain.tick(
+      {
+        now,
+        snap,
+        body,
+        surfaces,
+        bounds: { w: 1280, h: 800 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: { x: 900, y: 776 },
+        rng,
+      },
+      1 / 60
+    );
+    body = brain.getBody();
+    return f;
+  };
+
+  brain.startIntro();
+  step(0);
+  assert.equal(brain.isIntroActive(), true);
+
+  brain.startTransferDepart({ direction: 'left', durationMs: 180 });
+  assert.equal(brain.isIntroActive(), false);
+  assert.equal(brain.isTransferActive(), true);
+
+  let t = 16;
+  while (brain.isTransferActive() && t < 600) {
+    step(t);
+    t += 16;
+  }
+  assert.equal(brain.isTransferActive(), false);
+  assert.ok(brain.drainEvents().some((e) => e.kind === 'transfer-depart-done'));
+
+  brain.startTransferArrive({ direction: 'left', durationMs: 360 });
+  while (brain.isTransferActive() && t < 1600) {
+    step(t);
+    t += 16;
+  }
+  assert.equal(brain.isTransferActive(), false);
+  assert.ok(brain.drainEvents().some((e) => e.kind === 'transfer-land'));
+
+  const resumed = step(t + 16);
+  assert.equal(resumed.behavior, 'lock-in');
+});
+

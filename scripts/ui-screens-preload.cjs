@@ -64,6 +64,7 @@ const harnessBridge = {
   sendAvatarIconReady: () => {},
   ackExit: () => {},
   ackDockExit: () => {},
+  ackTransferDepart: () => {},
   setFollowFocus: () => {},
   setCalibrating: () => {},
   setMenuFocus: () => {},
@@ -99,6 +100,7 @@ const harnessBridge = {
   onIgnoreMouseSync: makeSub('muka:ignore-mouse-sync'),
   onCursor: makeSub('muka:cursor'),
   onAgentDetail: makeSub('muka:agent-detail'),
+  onWindowTransfer: makeSub('muka:window-transfer'),
 };
 
 contextBridge.exposeInMainWorld('mukaOverlay', harnessBridge);

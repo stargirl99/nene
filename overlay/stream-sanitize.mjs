@@ -169,6 +169,20 @@ export function sanitizeKnownAgentForStream(agent) {
   return out;
 }
 
+export function sanitizeWorkerEventForStream(ev) {
+  if (!ev || typeof ev !== 'object') return null;
+  const out = {
+    label: 'a copy',
+    status: ev.status === 'error' ? 'error' : 'done',
+    remainingWorkers: Number.isFinite(ev.remainingWorkers) ? Math.max(0, Math.floor(ev.remainingWorkers)) : 0,
+    ts: typeof ev.ts === 'number' ? ev.ts : 0,
+  };
+  if (typeof ev.id === 'string') out.id = ev.id;
+  if (typeof ev.role === 'string') out.role = ev.role;
+  if (typeof ev.kind === 'string') out.kind = ev.kind;
+  return out;
+}
+
 export function sanitizeReactionForStream(r) {
   if (!r || typeof r !== 'object') return null;
   const safeOverride =
@@ -376,6 +390,15 @@ export function sanitizeSnapshotForStream(snap) {
     if (safeUsage) out.usage = safeUsage;
   }
   if (snap.swarm && typeof snap.swarm === 'object') out.swarm = sanitizeSwarmForStream(snap.swarm);
+  if (typeof snap.turnCompletion === 'string') out.turnCompletion = snap.turnCompletion;
+  if (typeof snap.activeWorkersCount === 'number' && Number.isFinite(snap.activeWorkersCount)) {
+    out.activeWorkersCount = Math.max(0, Math.floor(snap.activeWorkersCount));
+  }
+  if (snap.lastWorkerEvent && typeof snap.lastWorkerEvent === 'object') {
+    out.lastWorkerEvent = sanitizeWorkerEventForStream(snap.lastWorkerEvent);
+  } else if (snap.lastWorkerEvent === null) {
+    out.lastWorkerEvent = null;
+  }
   if (Array.isArray(snap.knownAgents)) {
     out.knownAgents = snap.knownAgents.map(sanitizeKnownAgentForStream).filter(Boolean);
   }

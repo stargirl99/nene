@@ -55,7 +55,12 @@ import {
   createAgentWindowController,
   createBabyVisibilityStore,
 } from './agent-window.mjs';
-import { dockBounds, pickDisplay } from './display.mjs';
+import {
+  computeTransferDirection,
+  dockBounds,
+  oppositeEdge,
+  pickDisplay,
+} from './display.mjs';
 import { createDockWindow } from './dock-window.mjs';
 import { focusAntigravity, setFocusTracker } from './focus.mjs';
 import { createGitDirtyPoller, watchGit } from './git-watch.mjs';
@@ -63,9 +68,11 @@ import { createMomentum, longRunningMs } from './momentum.mjs';
 import { DEFAULT_PREFS, loadPrefs, mergePrefs, savePrefs } from './prefs.mjs';
 import {
   createPresenceDebouncer,
+  isToastGraceActive,
   MISSING_AG_GRACE_MS,
   nextPresence,
   shouldQuitForMissingAg,
+  TOAST_SHELL_GRACE_MS,
 } from './presence.mjs';
 import { buildRecap, createRecapTracker } from './recap.mjs';
 import { createSprintController } from './sprint-controller.mjs';
@@ -83,7 +90,9 @@ import {
 import { createStreamWindow, STREAM_HEIGHT, STREAM_WIDTH } from './stream-window.mjs';
 import { APP_USER_MODEL_ID, registerToastIdentity } from './toast-identity.mjs';
 import {
+  allDoneToastFor,
   approvalToastFor,
+  countActiveWorkers,
   LONG_CMD_THRESHOLD_MS,
   longCmdToastFor,
   loopToastFor,
@@ -156,8 +165,15 @@ const GRAB_ZONE_EXIT_EXTRA = 12;
 const CURSOR_HALO_PAD = 60;
 const FAR_FIELD_MOVE_PX = 6;
 let menuGraceUntil = 0;
+let toastShownAt = 0;
+let toastGraceUntil = 0;
 let winIgnoreMouse = true;
 let lastTrack = null;
+let activeStageHwnd = 0;
+let activeStageKind = 'ide';
+let activeStageRect = null;
+let pendingTransfer = null;
+let transferTimer = null;
 const overlayStartedAt = Date.now();
 let agEverSeen = false;
 let agMissingSince = null;
@@ -170,6 +186,9 @@ let lastLoopToastAt = 0;
 let lastLongRunningMs = 0;
 let lastAgentGitCommitAt = 0;
 let activeRootCmd = null;
+let pendingAllDoneAfterWorkers = false;
+let pendingAllDoneRecap = null;
+const handledBabyHomeIds = new Map();
 let toastIcon = null;
 let lastAvatarHash = '';
 const toastIconCache = new Map();
@@ -178,7 +197,7 @@ const MAX_TOAST_ICON_CACHE = 12;
 let uiaApproval = false;
 let approvalNotified = false;
 let latestLayout = null;
-const layoutMemory = createLayoutMemory();
+let layoutMemory = createLayoutMemory();
 
 let currentState = loadSnapshot(dataDir).state;
 let lastKnownLevel = currentState.stats?.level || 1;
@@ -573,12 +592,16 @@ function saveOverlayPrefs(patch, { validateUnlock = false } = {}) {
   return saved;
 }
 
+function isAgFocusedNow() {
+  return Boolean(lastTrack?.focused && !lastTrack?.minimized);
+}
+
 const sprintController = createSprintController({
   getPrefs: () => prefs,
   savePrefsPatch: (patch) => saveOverlayPrefs(patch),
   emitCare: (care) => emitCareAndPush(care),
   notify: ({ title, body, mood }) => {
-    if (prefs.focusMode) return;
+    if (prefs.focusMode || isAgFocusedNow()) return;
     showDesktopNotification(title, body, mood || 'done');
   },
   broadcastEvent: (ev) => {
@@ -654,6 +677,11 @@ function sendMemoryLineIfReady() {
 function showDesktopNotification(title, body, mood = 'idle') {
   if (!Notification.isSupported()) return;
   try {
+    if (currentPresence === 'stage' && lastTrack?.found && !lastTrack?.minimized) {
+      const now = Date.now();
+      toastShownAt = now;
+      toastGraceUntil = now + TOAST_SHELL_GRACE_MS;
+    }
     const icon = resolveToastIconForMood(mood);
     const n = new Notification({
       title,
@@ -676,7 +704,7 @@ function checkApprovalToast(snap) {
     return;
   }
   const info = approvalToastFor(snap, {
-    agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
+    agFocused: isAgFocusedNow(),
     focusMode: Boolean(prefs.focusMode),
     alreadyNotified: approvalNotified,
   });
@@ -693,13 +721,82 @@ function checkLevelUnlocks(snap) {
     lastKnownLevel = lv;
     for (const item of unlockedItems) {
       broadcast('muka:unlock', item);
-      if (!prefs.focusMode && !isSprintFocusActive()) {
+      if (!prefs.focusMode && !isSprintFocusActive() && !isAgFocusedNow()) {
         showDesktopNotification('Nene & Muka', `unlocked: ${item.label.toLowerCase()}`, 'unlock');
       }
     }
   } else if (lv < lastKnownLevel) {
     lastKnownLevel = lv;
   }
+}
+
+function checkDeferredAllDone(snap) {
+  if (!pendingAllDoneAfterWorkers) return;
+  if (snap.lockedIn || snap.turnCompletion === 'active' || snap.turnCompletion === 'waiting_for_team') {
+    return;
+  }
+  const activeWorkers = countActiveWorkers(snap);
+  if (activeWorkers > 0) return;
+
+  pendingAllDoneAfterWorkers = false;
+  const agFocusedNow = isAgFocusedNow();
+  const now = Date.now();
+  if (pendingAllDoneRecap) {
+    recapTracker.onStop(pendingAllDoneRecap, agFocusedNow);
+    pendingAllDoneRecap = null;
+  }
+  const info = allDoneToastFor(snap, {
+    agFocused: agFocusedNow,
+    focusMode: Boolean(prefs.focusMode),
+    sprintActive: isSprintFocusActive(now),
+    lastToastAt,
+    now,
+  });
+  if (info && Notification.isSupported()) {
+    lastToastAt = now;
+    showDesktopNotification(info.title, info.body, 'done');
+  }
+}
+
+function resolveBabyHomeScope() {
+  if (currentState.activeConv) return currentState.activeConv;
+  const tp = typeof currentState.transcriptPath === 'string' ? currentState.transcriptPath.trim() : '';
+  if (!tp) return '';
+  const logsDir = path.dirname(tp);
+  const sysDir = path.dirname(logsDir);
+  if (path.basename(logsDir) === 'logs' && path.basename(sysDir) === '.system_generated') {
+    return path.dirname(sysDir);
+  }
+  return '';
+}
+
+function markBabyHomeOnce(childId) {
+  const cleanId = typeof childId === 'string' ? childId.trim() : '';
+  if (!cleanId) return false;
+  const now = Date.now();
+  for (const [k, ts] of handledBabyHomeIds.entries()) {
+    if (now - ts > 30_000) handledBabyHomeIds.delete(k);
+  }
+  const scope = resolveBabyHomeScope();
+  if (typeof swarmWatcher.markBabyHome === 'function') {
+    try {
+      swarmWatcher.markBabyHome(scope, cleanId);
+    } catch {
+      // ignore cache errors
+    }
+  }
+  const alreadyInState = Boolean(currentState.babies?.[cleanId]);
+  const prevTs = handledBabyHomeIds.get(cleanId) || 0;
+  handledBabyHomeIds.set(cleanId, now);
+  if (!alreadyInState && now - prevTs < 30_000) {
+    return false;
+  }
+  if (alreadyInState) {
+    emitCareAndPush({ action: 'baby_home', childId: cleanId });
+  } else {
+    pushState(true);
+  }
+  return true;
 }
 
 function syncGitWatcher(ws) {
@@ -824,7 +921,7 @@ function pollAwayBabies() {
     if (!b) continue;
     // If overlay is hidden while a baby is returning, complete it in main so dock does not stick for 20m.
     if (b.phase === 'returning' && !stageVisible && now - (b.returningAt || b.spawnedAt || 0) >= 4000) {
-      emitCareAndPush({ action: 'baby_home', childId });
+      markBabyHomeOnce(childId);
       continue;
     }
     // Swarm workers reconcile automatically via swarm-watcher inside hydrateSnapshot().
@@ -851,17 +948,21 @@ function pushState(force = false, prebuiltSnap = null) {
 
   if (!force && !anyVisible) {
     const lv = currentState.stats?.level || 1;
-    const maybeApproval = Boolean(uiaApproval || currentState.pendingRunCmdAt > 0 || approvalNotified);
+    const maybeApproval = Boolean(
+      uiaApproval || currentState.pendingRunCmdAt > 0 || approvalNotified || pendingAllDoneAfterWorkers
+    );
     if (lv === lastKnownLevel && !maybeApproval) return;
     const bgSnap = prebuiltSnap || buildLiveSnapshot();
     checkApprovalToast(bgSnap);
     checkLevelUnlocks(bgSnap);
+    checkDeferredAllDone(bgSnap);
     return;
   }
 
   const snap = prebuiltSnap || buildLiveSnapshot();
   checkApprovalToast(snap);
   checkLevelUnlocks(snap);
+  checkDeferredAllDone(snap);
   uiaTracker?.setBusy?.(Boolean(snap.lockedIn));
 
   const babiesSig = Object.entries(snap.babies || {})
@@ -912,6 +1013,9 @@ function pushState(force = false, prebuiltSnap = null) {
     dismissedBabies: dismissedSig,
     recalledBabies: recalledSig,
     swarm: swarmSig,
+    turnCompletion: snap.turnCompletion || '',
+    activeWorkers: snap.activeWorkersCount ?? 0,
+    lastWorkerTs: snap.lastWorkerEvent?.ts || 0,
     ctx: ctxSig,
     usage: usageSig,
     appearance: snap.appearance?.outfitHash || '',
@@ -1020,13 +1124,15 @@ function maybeNotifyLongCommand(startedAt, command, ok) {
   }
 }
 
-function maybeNotifyToast(ev) {
-  const snap = buildLiveSnapshot();
+function maybeNotifyToast(ev, prebuiltSnap = null, isChild = false) {
+  const snap = prebuiltSnap || buildLiveSnapshot();
   const now = Date.now();
   const info = toastFor(ev, snap, {
-    agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
+    agFocused: isAgFocusedNow(),
     focusMode: Boolean(prefs.focusMode),
     sprintActive: isSprintFocusActive(now),
+    isChild,
+    activeWorkers: countActiveWorkers(snap),
     lastToastAt,
     now,
   });
@@ -1057,13 +1163,14 @@ function handleEvent(ev) {
   scheduleSnapshotSync();
   pushState(false);
 
-  if (ev.kind === 'stop') {
-    maybeNotifyToast(ev);
-  }
-
   const isChild = Boolean(ev.conv && currentState.children?.[ev.conv]);
   if (isChild) return;
   if (ev.conv && currentState.activeConv && ev.conv !== currentState.activeConv) return;
+
+  if (ev.kind === 'invoke' || ev.kind === 'tool_pre') {
+    pendingAllDoneAfterWorkers = false;
+    pendingAllDoneRecap = null;
+  }
 
   emitMomentum(momentum.onEvent(ev));
   syncGitWatcher(ev.ws || currentState.workspacePath);
@@ -1191,19 +1298,37 @@ function handleEvent(ev) {
     gitDirtyPoller?.check(false);
     const reason = String(ev.reason || '');
     if (reason !== 'USER_CANCELED') {
-      const agFocusedNow = Boolean(lastTrack?.focused && !lastTrack?.minimized);
+      const agFocusedNow = isAgFocusedNow();
       const isError = Boolean(
         (typeof ev.error === 'string' ? ev.error.trim() : ev.error) || reason === 'ERROR'
       );
       if (prevCmd?.startedAt) {
         maybeNotifyLongCommand(prevCmd.startedAt, prevCmd.command, !isError);
       }
+      const snap = buildLiveSnapshot();
+      const activeWorkers = countActiveWorkers(snap);
+      const waitingOnTeam =
+        !isError &&
+        (ev.fullyIdle === false ||
+          reason === 'TERMINAL_CUSTOM_HOOK' ||
+          activeWorkers > 0 ||
+          snap.turnCompletion === 'waiting_for_team');
+
       const recap = buildRecap(
         momentum.turnSummary(),
         { error: isError },
         { streamSafe: false, now: Date.now() }
       );
-      recapTracker.onStop(recap, agFocusedNow);
+
+      if (waitingOnTeam) {
+        pendingAllDoneAfterWorkers = true;
+        pendingAllDoneRecap = recap;
+      } else {
+        pendingAllDoneAfterWorkers = false;
+        pendingAllDoneRecap = null;
+        maybeNotifyToast(ev, snap, false);
+        recapTracker.onStop(recap, agFocusedNow);
+      }
     }
   }
 }
@@ -1255,21 +1380,140 @@ function positionDockForCursor(animate = false) {
   dockMoveTimer.unref();
 }
 
-function syncStageBounds(info) {
-  if (!win || win.isDestroyed() || !info || !info.found || info.minimized) return;
-  if (info.width < 260 || info.height < 180) return;
-
+function trackToDipRect(info) {
+  if (!info || !info.found || info.minimized) return null;
+  if (info.width < 260 || info.height < 180) return null;
   const physRect = { x: info.left, y: info.top, width: info.width, height: info.height };
   // Pass null so Electron resolves DPI from the display containing physRect across mixed-DPI monitors.
   const dipRect =
     typeof screen.screenToDipRect === 'function' ? screen.screenToDipRect(null, physRect) : physRect;
-
-  const targetBounds = {
+  return {
     x: Math.round(dipRect.x),
     y: Math.round(dipRect.y),
     width: Math.max(300, Math.round(dipRect.width)),
     height: Math.max(220, Math.round(dipRect.height)),
   };
+}
+
+function clearPendingTransfer() {
+  if (transferTimer) {
+    clearTimeout(transferTimer);
+    transferTimer = null;
+  }
+  pendingTransfer = null;
+}
+
+function finishWindowTransfer(overrideInfo = null) {
+  if (!pendingTransfer && !overrideInfo) return;
+  const tr = pendingTransfer;
+  clearPendingTransfer();
+  const target = overrideInfo || tr?.targetInfo;
+  if (!win || win.isDestroyed() || !target || !target.found || target.minimized) return;
+
+  const toRect = trackToDipRect(target) || tr?.toRect;
+  if (!toRect) return;
+
+  // Reset cross-window UIA memory so stale IDE tabs/panels never leak onto Antigravity App.
+  layoutMemory = createLayoutMemory();
+  latestLayout = null;
+  if (uiaApproval) {
+    uiaApproval = false;
+    pushState(false);
+  }
+
+  const fromRect = tr?.fromRect || activeStageRect || cachedStageBounds || toRect;
+  const fromKind = tr?.fromKind || activeStageKind || 'ide';
+  const toKind = target.kind === 'app' ? 'app' : 'ide';
+  const direction = tr?.direction || computeTransferDirection(fromRect, toRect, fromKind, toKind);
+  const entryEdge = tr?.entryEdge || oppositeEdge(direction);
+
+  activeStageHwnd = target.hwnd || 0;
+  activeStageKind = toKind;
+  activeStageRect = toRect;
+  cachedStageBounds = toRect;
+
+  win.setBounds(toRect, false);
+  win.webContents.send('muka:bounds', { width: toRect.width, height: toRect.height });
+  win.webContents.send('muka:layout', { editorTabs: [], approval: false });
+  uiaTracker?.requestScan?.();
+  win.webContents.send('muka:window-transfer', {
+    phase: 'arrive',
+    direction,
+    entryEdge,
+    fromRect,
+    toRect,
+    fromKind,
+    toKind,
+    fromHwnd: tr?.fromHwnd || 0,
+    toHwnd: target.hwnd || 0,
+    durationMs: 380,
+  });
+}
+
+function startWindowTransfer(info) {
+  if (!win || win.isDestroyed() || !info || !info.found || info.minimized) return false;
+  const toRect = trackToDipRect(info);
+  if (!toRect) return false;
+
+  if (pendingTransfer) {
+    // Duplicate tracker packet for the same destination window during depart: refresh target without aborting depart.
+    if (pendingTransfer.toHwnd && info.hwnd && pendingTransfer.toHwnd === info.hwnd) {
+      pendingTransfer.targetInfo = info;
+      pendingTransfer.toRect = toRect;
+      return true;
+    }
+    // Rapid A -> B -> C switch while already departing: cancel departure timer and arrive directly at C.
+    finishWindowTransfer(info);
+    return true;
+  }
+
+  const fromRect = activeStageRect || cachedStageBounds || win.getBounds();
+  const fromKind = activeStageKind || 'ide';
+  const toKind = info.kind === 'app' ? 'app' : 'ide';
+  const direction = computeTransferDirection(fromRect, toRect, fromKind, toKind);
+  const entryEdge = oppositeEdge(direction);
+
+  pendingTransfer = {
+    fromHwnd: activeStageHwnd,
+    toHwnd: info.hwnd || 0,
+    fromKind,
+    toKind,
+    fromRect,
+    toRect,
+    direction,
+    entryEdge,
+    targetInfo: info,
+  };
+
+  win.webContents.send('muka:window-transfer', {
+    phase: 'depart',
+    direction,
+    entryEdge,
+    fromRect,
+    toRect,
+    fromKind,
+    toKind,
+    fromHwnd: activeStageHwnd,
+    toHwnd: info.hwnd || 0,
+    durationMs: 180,
+  });
+
+  transferTimer = setTimeout(() => {
+    transferTimer = null;
+    finishWindowTransfer();
+  }, 220);
+  transferTimer.unref();
+  return true;
+}
+
+function syncStageBounds(info) {
+  if (!win || win.isDestroyed() || !info || !info.found || info.minimized) return;
+  const targetBounds = trackToDipRect(info);
+  if (!targetBounds) return;
+
+  if (info.hwnd) activeStageHwnd = info.hwnd;
+  if (info.kind === 'app' || info.kind === 'ide') activeStageKind = info.kind;
+  activeStageRect = targetBounds;
 
   const cur = cachedStageBounds || win.getBounds();
   if (
@@ -1447,9 +1691,19 @@ function clearDebounceTimer() {
 }
 
 function evaluatePresence(immediate = false) {
+  const now = Date.now();
   const agFound = Boolean(lastTrack?.found);
   const selfOnStage = Boolean(lastTrack?.selfFocused && currentPresence === 'stage');
-  const inMenuGrace = Date.now() < menuGraceUntil;
+  const inMenuGrace = now < menuGraceUntil;
+  const inToastGrace = isToastGraceActive({
+    now,
+    toastShownAt,
+    toastGraceUntil,
+    presence: currentPresence,
+    minimized: Boolean(lastTrack?.minimized),
+    fgKind: lastTrack?.fgKind || 'other-app',
+  });
+  const isShellToast = lastTrack?.fgKind === 'shell-toast' && currentPresence === 'stage';
   const desired = !agFound
     ? 'hidden'
     : forceDock
@@ -1460,7 +1714,7 @@ function evaluatePresence(immediate = false) {
           agFound,
           agMinimized: Boolean(lastTrack?.minimized),
           agFocused: Boolean(lastTrack?.focused),
-          overlayFocused: isCalibrating || menuOpen || inMenuGrace || selfOnStage,
+          overlayFocused: isCalibrating || menuOpen || inMenuGrace || inToastGrace || isShellToast || selfOnStage,
           userHidden,
           dockEnabled: Boolean(prefs.dockEnabled),
           onlyInAntigravity: prefs.onlyInAntigravity !== false,
@@ -1504,6 +1758,7 @@ function quitOverlay() {
 }
 
 function applyWindowTrack(info) {
+  const prevHwnd = activeStageHwnd;
   lastTrack = info;
   if (info?.found) {
     agEverSeen = true;
@@ -1511,6 +1766,7 @@ function applyWindowTrack(info) {
     clearMissingQuitTimer();
   } else {
     forceDock = false;
+    clearPendingTransfer();
     if (agEverSeen && agMissingSince === null) {
       agMissingSince = Date.now();
       clearMissingQuitTimer();
@@ -1545,19 +1801,41 @@ function applyWindowTrack(info) {
     forceDock = false;
     uiaTracker?.resume();
   } else {
+    if (pendingTransfer) clearPendingTransfer();
     uiaTracker?.pause();
     if (uiaApproval) {
       uiaApproval = false;
       pushState(false);
     }
   }
-  syncStageBounds(info);
+
+  // Seamless window-to-window transfer when switching between Antigravity App & IDE (or two IDE windows).
+  if (
+    agActive &&
+    currentPresence === 'stage' &&
+    win &&
+    !win.isDestroyed() &&
+    win.isVisible() &&
+    prevHwnd &&
+    info?.hwnd &&
+    info.hwnd !== prevHwnd
+  ) {
+    if (startWindowTransfer(info)) {
+      evaluatePresence(true);
+      return;
+    }
+  }
+
+  if (!pendingTransfer) {
+    syncStageBounds(info);
+  }
   evaluatePresence(!info?.found);
 }
 
 function handleUiaScan(scan) {
   if (!scan?.win) return;
   if (!lastTrack?.focused || lastTrack?.minimized) return;
+  if (scan.hwnd && activeStageHwnd && scan.hwnd !== activeStageHwnd) return;
   let scale = 1;
   try {
     const physRect = {
@@ -1575,7 +1853,8 @@ function handleUiaScan(scan) {
   } catch {
     scale = 1;
   }
-  const raw = classifyUia(scan.els, scan.win, DEFAULT_UIA_RULES, scale);
+  const targetKind = scan.kind === 'app' || activeStageKind === 'app' ? 'app' : 'ide';
+  const raw = classifyUia(scan.els, scan.win, DEFAULT_UIA_RULES, scale, { targetKind });
   const named = layoutMemory(raw);
   latestLayout = named;
   const prevApproval = uiaApproval;
@@ -1789,6 +2068,7 @@ function cleanup() {
   removeOwnPidFile();
   resetCalibrationState();
   clearPendingTransition();
+  clearPendingTransfer();
   clearDebounceTimer();
   clearMissingQuitTimer();
   stopStageCursorTimer();
@@ -2103,6 +2383,12 @@ ipcMain.on('muka:dock-exit-done', () => {
   }
 });
 
+ipcMain.on('muka:transfer-depart-done', () => {
+  if (pendingTransfer) {
+    finishWindowTransfer();
+  }
+});
+
 ipcMain.on('muka:icon-data-url', (_e, dataUrl) => {
   if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
     try {
@@ -2216,8 +2502,9 @@ ipcMain.on('muka:set-menu-focus', (e, payload) => {
 ipcMain.on('muka:baby-home', (e, childId) => {
   if (win && !win.isDestroyed() && e.sender !== win.webContents) return;
   if (typeof childId === 'string' && childId) {
-    emitCareAndPush({ action: 'baby_home', childId });
-    emitMomentum(momentum.onBabyHome());
+    if (markBabyHomeOnce(childId)) {
+      emitMomentum(momentum.onBabyHome());
+    }
   }
 });
 
@@ -2283,6 +2570,11 @@ ipcMain.handle('muka:respawn-baby', (e, id = '') => {
   }
   const snap = buildLiveSnapshot();
   const restored = babyVisibility.respawn(id, snap.knownAgents);
+  if (typeof id === 'string' && id.trim()) {
+    handledBabyHomeIds.delete(id.trim());
+  } else {
+    handledBabyHomeIds.clear();
+  }
   pushState(true);
   agentController.refresh(true);
   return {
@@ -2334,7 +2626,11 @@ ipcMain.handle('muka:open-file', (e, target) => {
   if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
     return { ok: false, error: 'disabled in stream mode' };
   }
-  return openFileInEditorAsync(target, {
+  const req =
+    target && typeof target === 'object'
+      ? { ...target, targetKind: activeStageKind || 'ide' }
+      : target;
+  return openFileInEditorAsync(req, {
     onError: (err) => logOverlay(`open-file error: ${err?.message || err}`),
   });
 });

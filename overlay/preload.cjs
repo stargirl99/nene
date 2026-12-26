@@ -26,6 +26,7 @@ const overlayBridge = {
   sendAvatarIconReady: (payload) => ipcRenderer.send('muka:avatar-icon-ready', payload || {}),
   ackExit: () => ipcRenderer.send('muka:exit-done'),
   ackDockExit: () => ipcRenderer.send('muka:dock-exit-done'),
+  ackTransferDepart: () => ipcRenderer.send('muka:transfer-depart-done'),
   setFollowFocus: (onlyWhenFocused) => ipcRenderer.send('muka:follow-focus', Boolean(onlyWhenFocused)),
   setCalibrating: (active) => ipcRenderer.send('muka:set-calibrating', Boolean(active)),
   setMenuFocus: (open, restoreFocus = true) =>
@@ -173,6 +174,11 @@ const overlayBridge = {
     const handler = (_e, detail) => cb(detail);
     ipcRenderer.on('muka:agent-detail', handler);
     return () => ipcRenderer.removeListener('muka:agent-detail', handler);
+  },
+  onWindowTransfer: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('muka:window-transfer', handler);
+    return () => ipcRenderer.removeListener('muka:window-transfer', handler);
   },
 };
 

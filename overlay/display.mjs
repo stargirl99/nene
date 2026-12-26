@@ -56,3 +56,38 @@ export function dockBounds(workArea, size = { w: 320, h: 196 }, margin = 16) {
   return { x, y, width: Math.round(w), height: Math.round(h) };
 }
 
+export function oppositeEdge(direction) {
+  if (direction === 'left') return 'right';
+  if (direction === 'right') return 'left';
+  if (direction === 'up') return 'bottom';
+  if (direction === 'down') return 'top';
+  return 'left';
+}
+
+export function computeTransferDirection(fromRect, toRect, fromKind = 'ide', toKind = 'ide') {
+  if (
+    fromRect &&
+    toRect &&
+    typeof fromRect.x === 'number' &&
+    typeof toRect.x === 'number' &&
+    typeof fromRect.width === 'number' &&
+    typeof toRect.width === 'number'
+  ) {
+    const cxA = fromRect.x + fromRect.width / 2;
+    const cyA = (fromRect.y || 0) + (fromRect.height || 0) / 2;
+    const cxB = toRect.x + toRect.width / 2;
+    const cyB = (toRect.y || 0) + (toRect.height || 0) / 2;
+    const dx = cxB - cxA;
+    const dy = cyB - cyA;
+    if (Math.abs(dx) >= 60 || Math.abs(dy) >= 60) {
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        return dx >= 0 ? 'right' : 'left';
+      }
+      return dy >= 0 ? 'down' : 'up';
+    }
+  }
+  if (fromKind === 'ide' && toKind === 'app') return 'right';
+  if (fromKind === 'app' && toKind === 'ide') return 'left';
+  return 'right';
+}
+

@@ -19,10 +19,23 @@ public class AgyTracker {
     public uint dwTimeout;
   }
 
+  private struct WinInfo {
+    public IntPtr Hwnd;
+    public string Kind;
+    public string Title;
+    public bool Minimized;
+    public bool Focused;
+    public int Left;
+    public int Top;
+    public int Width;
+    public int Height;
+  }
+
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
@@ -89,7 +102,60 @@ public class AgyTracker {
     return sb.ToString();
   }
 
-  private static bool IsAntigravityWindow(IntPtr hWnd, out string title) {
+  private static string GetClass(IntPtr hWnd) {
+    var sb = new StringBuilder(128);
+    int len = GetClassName(hWnd, sb, sb.Capacity);
+    return len > 0 ? sb.ToString() : "";
+  }
+
+  private static string Esc(string s) {
+    if (string.IsNullOrEmpty(s)) return "";
+    var sb = new StringBuilder(s.Length + 8);
+    foreach (char c in s) {
+      if (c == '\\') sb.Append("\\\\");
+      else if (c == '"') sb.Append("\\\"");
+      else if (c == '\n') sb.Append("\\n");
+      else if (c == '\r') sb.Append("\\r");
+      else if (c == '\t') sb.Append("\\t");
+      else if (c >= 32) sb.Append(c);
+    }
+    return sb.ToString();
+  }
+
+  // Strict classifier: distinguishes Antigravity IDE vs Antigravity App while rejecting tools/updaters.
+  private static string ClassifyAntigravityProc(string procName) {
+    if (string.IsNullOrEmpty(procName)) return "";
+    string low = procName.Trim().ToLowerInvariant();
+    if (!low.Contains("antigravity")) return "";
+    if (low.Contains("tool") || low.Contains("updater") || low.Contains("update") ||
+        low.Contains("crash") || low.Contains("helper") || low.Contains("broker") ||
+        low.Contains("setup") || low.Contains("install") || low.Contains("daemon") ||
+        low.Contains("server") || low.Contains("plugin")) {
+      return "";
+    }
+    if (low == "antigravity ide" || low == "antigravity-ide" || low == "antigravity_ide" ||
+        (low.StartsWith("antigravity") && low.Contains("ide"))) {
+      return "ide";
+    }
+    if (low == "antigravity" || low == "antigravity app" || low == "antigravity-app" || low == "antigravity_app") {
+      return "app";
+    }
+    return "";
+  }
+
+  private static bool IsOwnNeneTitle(string title) {
+    if (string.IsNullOrEmpty(title)) return false;
+    if (title.Equals("Nene & Muka Overlay", StringComparison.OrdinalIgnoreCase)) return true;
+    if (title.Equals("Nene & Muka Dock", StringComparison.OrdinalIgnoreCase)) return true;
+    if (title.Equals("Nene & Muka Stream", StringComparison.OrdinalIgnoreCase)) return true;
+    if (title.StartsWith("Nene & Muka \u2014", StringComparison.OrdinalIgnoreCase)) return true;
+    if (title.StartsWith("Nene & Muka -", StringComparison.OrdinalIgnoreCase)) return true;
+    if (title.StartsWith("Nene & Muka Agent", StringComparison.OrdinalIgnoreCase)) return true;
+    return false;
+  }
+
+  private static bool IsAntigravityWindow(IntPtr hWnd, out string kind, out string title) {
+    kind = "";
     title = "";
     if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd)) return false;
     // Ignore owned popups/dialogs and tool windows so IDE modals do not steal overlay bounds.
@@ -98,30 +164,113 @@ public class AgyTracker {
 
     uint pid = 0;
     GetWindowThreadProcessId(hWnd, out pid);
-    string procName = GetProcName(pid);
-    if (procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) < 0) return false;
+    kind = ClassifyAntigravityProc(GetProcName(pid));
+    if (kind.Length == 0) return false;
 
     title = GetTitle(hWnd);
-    if (title.Equals("Nene & Muka Overlay", StringComparison.OrdinalIgnoreCase)) return false;
-    if (title.Equals("Nene & Muka Dock", StringComparison.OrdinalIgnoreCase)) return false;
-    if (title.Equals("Nene & Muka Stream", StringComparison.OrdinalIgnoreCase)) return false;
-    if (title.StartsWith("Nene & Muka \u2014", StringComparison.OrdinalIgnoreCase)) return false;
-    if (title.StartsWith("Nene & Muka -", StringComparison.OrdinalIgnoreCase)) return false;
-    if (title.StartsWith("Nene & Muka Agent", StringComparison.OrdinalIgnoreCase)) return false;
+    if (IsOwnNeneTitle(title)) return false;
     return true;
   }
 
-  private static bool IsSizedOrTitled(IntPtr hwnd, string title) {
-    if (IsIconic(hwnd)) return title.Length > 0;
-    RECT r;
-    return GetWindowRect(hwnd, out r) && (r.Right - r.Left) > 300 && (r.Bottom - r.Top) > 200;
+  private static bool IsNotificationShellWindow(IntPtr fg, uint fgPid) {
+    if (fg == IntPtr.Zero) return false;
+    string cls = GetClass(fg);
+    if (cls.Equals("NotifyIconOverflowWindow", StringComparison.OrdinalIgnoreCase)) return true;
+
+    string proc = GetProcName(fgPid);
+    bool isShellHost =
+      proc.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase) ||
+      proc.Equals("ShellHost", StringComparison.OrdinalIgnoreCase);
+
+    if (cls.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase)) {
+      string title = GetTitle(fg);
+      if (title.Equals("New notification", StringComparison.OrdinalIgnoreCase) ||
+          title.Equals("Notification", StringComparison.OrdinalIgnoreCase)) {
+        return true;
+      }
+      // Reject Start Menu / Search / Quick Settings; allow small untitled toast host CoreWindow.
+      if (isShellHost && title.Length == 0) {
+        RECT r;
+        if (GetWindowRect(fg, out r)) {
+          int w = r.Right - r.Left;
+          int h = r.Bottom - r.Top;
+          if (w > 0 && h > 0 && w <= 560 && h <= 380) return true;
+        }
+      }
+    }
+    return false;
   }
 
-  private static IntPtr SelectTarget(IntPtr fg) {
-    string fgTitle;
-    if (fg != IntPtr.Zero && IsAntigravityWindow(fg, out fgTitle) && IsSizedOrTitled(fg, fgTitle)) {
-      lock (_stateLock) { _lastActiveHwnd = fg; }
-      return fg;
+  private static bool IsOtherShellPopupWindow(IntPtr fg, uint fgPid) {
+    if (fg == IntPtr.Zero) return false;
+    string cls = GetClass(fg);
+    if (cls.Equals("CabinetWClass", StringComparison.OrdinalIgnoreCase)) return false;
+    if (cls.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("TopLevelWindowForOverflowXamlIsland", StringComparison.OrdinalIgnoreCase) ||
+        cls.Equals("Xaml_WindowedPopupClass", StringComparison.OrdinalIgnoreCase)) {
+      return true;
+    }
+    string proc = GetProcName(fgPid);
+    if (proc.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase) ||
+        proc.Equals("ShellHost", StringComparison.OrdinalIgnoreCase) ||
+        proc.Equals("ScreenClippingHost", StringComparison.OrdinalIgnoreCase)) {
+      return true;
+    }
+    if ((proc.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase) ||
+         proc.Equals("explorer", StringComparison.OrdinalIgnoreCase)) &&
+        cls.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase) &&
+        GetTitle(fg).Length == 0) {
+      return true;
+    }
+    return false;
+  }
+
+  private static bool GetWindowMetrics(IntPtr hwnd, string title, out bool minimized, out RECT rect) {
+    minimized = IsIconic(hwnd);
+    if (minimized) {
+      rect = new RECT();
+      return title.Length > 0;
+    }
+    int hr = DwmGetWindowAttribute(hwnd, 9, out rect, Marshal.SizeOf(typeof(RECT)));
+    if (hr != 0 && !GetWindowRect(hwnd, out rect)) return false;
+    return (rect.Right - rect.Left) > 300 && (rect.Bottom - rect.Top) > 200;
+  }
+
+  private static List<WinInfo> CollectWindows(IntPtr fg) {
+    var list = new List<WinInfo>();
+    EnumWindows((hwnd, lp) => {
+      string kind, title;
+      if (IsAntigravityWindow(hwnd, out kind, out title)) {
+        bool minimized;
+        RECT r;
+        if (GetWindowMetrics(hwnd, title, out minimized, out r)) {
+          list.Add(new WinInfo {
+            Hwnd = hwnd,
+            Kind = kind,
+            Title = title,
+            Minimized = minimized,
+            Focused = (hwnd == fg),
+            Left = r.Left,
+            Top = r.Top,
+            Width = Math.Max(0, r.Right - r.Left),
+            Height = Math.Max(0, r.Bottom - r.Top)
+          });
+        }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return list;
+  }
+
+  private static int SelectTargetIndex(List<WinInfo> wins, IntPtr fg) {
+    if (wins.Count == 0) return -1;
+
+    for (int i = 0; i < wins.Count; i++) {
+      if (wins[i].Hwnd == fg) {
+        lock (_stateLock) { _lastActiveHwnd = fg; }
+        return i;
+      }
     }
 
     string prefWs;
@@ -131,38 +280,31 @@ public class AgyTracker {
       prevActive = _lastActiveHwnd;
     }
 
-    IntPtr wsMatch = IntPtr.Zero;
-    IntPtr activeMatch = IntPtr.Zero;
-    IntPtr fallback = IntPtr.Zero;
-
-    EnumWindows((hwnd, lp) => {
-      string title;
-      if (IsAntigravityWindow(hwnd, out title) && IsSizedOrTitled(hwnd, title)) {
-        if (!string.IsNullOrEmpty(prefWs) && title.IndexOf(prefWs, StringComparison.OrdinalIgnoreCase) >= 0) {
-          if (wsMatch == IntPtr.Zero) wsMatch = hwnd;
-        }
-        if (hwnd == prevActive) {
-          activeMatch = hwnd;
-        }
-        if (fallback == IntPtr.Zero) {
-          fallback = hwnd;
-        }
+    // Preserve the last Antigravity window the user was actively using when unfocused (App + IDE coexist cleanly).
+    if (prevActive != IntPtr.Zero) {
+      for (int i = 0; i < wins.Count; i++) {
+        if (wins[i].Hwnd == prevActive) return i;
       }
-      return true;
-    }, IntPtr.Zero);
+    }
 
-    if (wsMatch != IntPtr.Zero) return wsMatch;
-    if (activeMatch != IntPtr.Zero) return activeMatch;
-    return fallback;
+    if (!string.IsNullOrEmpty(prefWs)) {
+      for (int i = 0; i < wins.Count; i++) {
+        if (wins[i].Title.IndexOf(prefWs, StringComparison.OrdinalIgnoreCase) >= 0) return i;
+      }
+    }
+
+    return 0;
   }
 
   public static bool FocusWindow(long requestedHwnd) {
     IntPtr target = requestedHwnd > 0 ? new IntPtr(requestedHwnd) : IntPtr.Zero;
-    string title;
-    if (target == IntPtr.Zero || !IsWindow(target) || !IsAntigravityWindow(target, out title)) {
+    string kind, title;
+    if (target == IntPtr.Zero || !IsWindow(target) || !IsAntigravityWindow(target, out kind, out title)) {
       lock (_stateLock) { target = _lastTargetHwnd; }
-      if (target == IntPtr.Zero || !IsWindow(target) || !IsAntigravityWindow(target, out title)) {
-        target = SelectTarget(GetForegroundWindow());
+      if (target == IntPtr.Zero || !IsWindow(target) || !IsAntigravityWindow(target, out kind, out title)) {
+        var wins = CollectWindows(GetForegroundWindow());
+        int idx = SelectTargetIndex(wins, GetForegroundWindow());
+        target = idx >= 0 ? wins[idx].Hwnd : IntPtr.Zero;
       }
     }
     if (target == IntPtr.Zero) return false;
@@ -214,31 +356,65 @@ public class AgyTracker {
     uint fgPid = 0;
     if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out fgPid);
 
-    IntPtr target = SelectTarget(fg);
-    lock (_stateLock) { _lastTargetHwnd = target; }
+    var wins = CollectWindows(fg);
+    int idx = SelectTargetIndex(wins, fg);
 
-    if (target == IntPtr.Zero) {
-      return "{\"found\":false}";
+    if (idx < 0) {
+      lock (_stateLock) { _lastTargetHwnd = IntPtr.Zero; }
+      return "{\"found\":false,\"windows\":[]}";
     }
 
-    bool minimized = IsIconic(target);
-    RECT rect;
-    int hr = DwmGetWindowAttribute(target, 9, out rect, Marshal.SizeOf(typeof(RECT)));
-    if (hr != 0) GetWindowRect(target, out rect);
+    var target = wins[idx];
+    lock (_stateLock) { _lastTargetHwnd = target.Hwnd; }
 
-    bool focused = (fg == target);
     bool selfFocused = ((int)fgPid == selfPid);
-    int winW = Math.Max(0, rect.Right - rect.Left);
-    int winH = Math.Max(0, rect.Bottom - rect.Top);
+    bool isShellToast = !target.Focused && !selfFocused && IsNotificationShellWindow(fg, fgPid);
+    bool isShellOther = !target.Focused && !selfFocused && !isShellToast && IsOtherShellPopupWindow(fg, fgPid);
 
-    return string.Format(
-      "{{\"found\":true,\"hwnd\":{0},\"minimized\":{1},\"focused\":{2},\"selfFocused\":{3},\"left\":{4},\"top\":{5},\"width\":{6},\"height\":{7}}}",
-      target.ToInt64(),
-      minimized ? "true" : "false",
-      focused ? "true" : "false",
-      selfFocused ? "true" : "false",
-      rect.Left, rect.Top, winW, winH
-    );
+    string fgKind = target.Focused
+      ? "target"
+      : selfFocused
+        ? "self"
+        : isShellToast
+          ? "shell-toast"
+          : isShellOther
+            ? "shell-other"
+            : "other-app";
+
+    // Preserve focused state when a transient Windows notification shell intercepts foreground.
+    bool effectiveFocused = target.Focused || (isShellToast && !target.Minimized);
+
+    var sb = new StringBuilder(512);
+    sb.Append("{\"found\":true,\"hwnd\":").Append(target.Hwnd.ToInt64())
+      .Append(",\"kind\":\"").Append(target.Kind)
+      .Append("\",\"title\":\"").Append(Esc(target.Title))
+      .Append("\",\"minimized\":").Append(target.Minimized ? "true" : "false")
+      .Append(",\"focused\":").Append(effectiveFocused ? "true" : "false")
+      .Append(",\"selfFocused\":").Append(selfFocused ? "true" : "false")
+      .Append(",\"fgKind\":\"").Append(fgKind)
+      .Append("\",\"left\":").Append(target.Left)
+      .Append(",\"top\":").Append(target.Top)
+      .Append(",\"width\":").Append(target.Width)
+      .Append(",\"height\":").Append(target.Height)
+      .Append(",\"windows\":[");
+
+    for (int i = 0; i < wins.Count; i++) {
+      if (i > 0) sb.Append(',');
+      var w = wins[i];
+      sb.Append("{\"hwnd\":").Append(w.Hwnd.ToInt64())
+        .Append(",\"kind\":\"").Append(w.Kind)
+        .Append("\",\"title\":\"").Append(Esc(w.Title))
+        .Append("\",\"left\":").Append(w.Left)
+        .Append(",\"top\":").Append(w.Top)
+        .Append(",\"width\":").Append(w.Width)
+        .Append(",\"height\":").Append(w.Height)
+        .Append(",\"minimized\":").Append(w.Minimized ? "true" : "false")
+        .Append(",\"focused\":").Append((w.Focused || (i == idx && effectiveFocused)) ? "true" : "false")
+        .Append('}');
+    }
+
+    sb.Append("]}");
+    return sb.ToString();
   }
 
   public static void RunLoop(int selfPid) {

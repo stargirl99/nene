@@ -45,10 +45,11 @@ function compileRules(rules) {
 
 const COMPILED_DEFAULT_RULES = compileRules(DEFAULT_UIA_RULES);
 
-export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1) {
+export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1, opts = {}) {
   const s = typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : 1;
   const winW = Math.max(1, (Number(win?.width) || 1280) / s);
   const winH = Math.max(1, (Number(win?.height) || 800) / s);
+  const targetKind = opts?.targetKind === 'app' ? 'app' : 'ide';
   const compiled = rules === DEFAULT_UIA_RULES ? COMPILED_DEFAULT_RULES : compileRules(rules);
 
   const out = {
@@ -134,14 +135,19 @@ export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1) {
     }
   }
 
-  // Scope approval buttons to sidePane when detected (or right half otherwise) so editor CodeLens
-  // "Run" buttons never falsely trip WAITING OK.
+  // Scope approval buttons to sidePane in IDE (avoiding CodeLens Run buttons); in Antigravity App
+  // the conversation fills the main canvas without a VS Code sidePane, so accept approvals across it.
   for (const r of approvalCandidates) {
     const cx = r.x + r.width / 2;
     const cy = r.y + r.height / 2;
     if (out.sidePane) {
       const sp = out.sidePane;
       if (cx >= sp.x && cx <= sp.x + sp.width && cy >= sp.y && cy <= sp.y + sp.height) {
+        out.approval = true;
+        break;
+      }
+    } else if (targetKind === 'app') {
+      if (cx >= winW * 0.15 && cx <= winW * 0.95 && cy >= winH * 0.15 && cy <= winH * 0.95) {
         out.approval = true;
         break;
       }

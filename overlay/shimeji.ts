@@ -5,6 +5,7 @@ import {
   isBabyFinished,
   rehatchBaby,
   stepBaby,
+  transferBabiesToWindow,
   visibleBabies,
   type BabyActor,
 } from './actor/babies.ts';
@@ -49,7 +50,18 @@ import {
   type Surface,
   type Vec,
 } from './actor/types.ts';
-import { bubbleHead, contextBubbleHint, STATE_LABELS } from './bubble-copy.ts';
+import {
+  bubbleHead,
+  contextBubbleHint,
+  countWorkingBabies,
+  formatWaitingOnCopies,
+  formatWorkerDoneLine,
+  isTrulyAllDone,
+  isWaitingOnTeam,
+  STATE_LABELS,
+  type TurnCompletionKind,
+  type WorkerEventInfo,
+} from './bubble-copy.ts';
 import {
   createCalibrationUi,
   type CalibratedLayout,
@@ -175,6 +187,25 @@ interface TestSummary {
   skipped: number;
 }
 
+interface WindowTransferPayload {
+  phase: 'depart' | 'arrive';
+  direction: 'left' | 'right' | 'up' | 'down';
+  entryEdge?: 'left' | 'right' | 'top' | 'bottom';
+  fromRect?: { x: number; y: number; width: number; height: number };
+  toRect?: { x: number; y: number; width: number; height: number };
+  fromKind?: 'app' | 'ide';
+  toKind?: 'app' | 'ide';
+  fromHwnd?: number;
+  toHwnd?: number;
+  durationMs?: number;
+}
+
+type OverlaySnapshot = PetSnapshot & {
+  turnCompletion?: TurnCompletionKind;
+  activeWorkersCount?: number;
+  lastWorkerEvent?: WorkerEventInfo | null;
+};
+
 interface OverlayApi {
   isDebug?: boolean;
   setIgnoreMouse: (ignore: boolean) => void;
@@ -201,6 +232,7 @@ interface OverlayApi {
   sendIconDataUrl: (url: string) => void;
   sendAvatarIconReady?: (payload: { hash: string; mood: string; dataUrl: string }) => void;
   ackExit: () => void;
+  ackTransferDepart?: () => void;
   setFollowFocus: (onlyWhenFocused: boolean) => void;
   setCalibrating?: (active: boolean) => void;
   setMenuFocus?: (open: boolean, restoreFocus?: boolean) => void;
@@ -226,6 +258,7 @@ interface OverlayApi {
   onPrefsChanged: (cb: (prefs: OverlayPrefs) => void) => () => void;
   onExit: (cb: () => void) => () => void;
   onEnter: (cb: () => void) => () => void;
+  onWindowTransfer?: (cb: (ev: WindowTransferPayload) => void) => () => void;
   onSummon: (cb: (pt: { x: number; y: number }) => void) => () => void;
   onRasterizeLogo: (cb: (svgText: string) => void) => () => void;
   onRasterizeAvatar?: (cb: (payload: { hash: string; mood: string; svgText: string }) => void) => () => void;
@@ -484,8 +517,17 @@ let canvasDirty = false;
 let lastContextSig = '';
 let cachedContextLine = '';
 let lastContextRemarkAt = -Infinity;
+let lastHandledWorkerEventTs = 0;
+let wasWaitingOnTeam = false;
+let prevTrueAllDone = false;
+let transferPhase: 'idle' | 'depart' | 'arrive' = 'idle';
+let transferSafetyTimer: number | null = null;
+let transferTrailLastAt = 0;
+let transferPendingArrivalLine = '';
+let transferDepartAcked = false;
 
 const babyActors = new Map<string, BabyActor>();
+const sentBabyHomeIds = new Set<string>();
 
 function isFocusSprintActive(): boolean {
   return sprintActive && sprintPhase === 'focus';
@@ -968,15 +1010,19 @@ function stateToReplayPose(state: string): { pose: PoseId; expr: ExprId } {
 function syncBabiesFromSnapshot(next: PetSnapshot) {
   const incoming = next.babies || {};
   const liveIds = new Set<string>();
-  const origin = lastFrameData ? lastFrameData.pos : { x: boundsW / 2, y: floorY() };
-  let changed = false;
+  const deskY = floorY();
+  const originX = lastFrameData
+    ? Math.max(40, Math.min(boundsW - 40, lastFrameData.pos.x))
+    : boundsW / 2;
+  const origin = { x: originX, y: deskY };
+  const newlySpawned: BabyActor[] = [];
 
   for (const [childId, rec] of Object.entries(incoming)) {
     if (!rec || rec.phase === 'home' || rec.phase === 'done') continue;
     liveIds.add(childId);
     const existing = babyActors.get(childId);
     if (!existing) {
-      changed = true;
+      sentBabyHomeIds.delete(childId);
       const created = createBabyActor(
         childId,
         rec.label || rec.role || 'agent',
@@ -997,17 +1043,17 @@ function syncBabiesFromSnapshot(next: PetSnapshot) {
         created.phase = 'working';
       }
       babyActors.set(childId, created);
+      newlySpawned.push(created);
     } else if (rec.recalled && (existing.phase === 'returning' || existing.phase === 'handoff' || isBabyFinished(existing))) {
-      changed = true;
-      babyActors.set(
-        childId,
-        rehatchBaby(existing, origin, {
-          state: rec.state || existing.state,
-          workerStatus: rec.workerStatus ?? existing.workerStatus,
-          detail: rec.detail ?? existing.detail,
-          recalled: true,
-        })
-      );
+      sentBabyHomeIds.delete(childId);
+      const rehatched = rehatchBaby(existing, origin, {
+        state: rec.state || existing.state,
+        workerStatus: rec.workerStatus ?? existing.workerStatus,
+        detail: rec.detail ?? existing.detail,
+        recalled: true,
+      });
+      babyActors.set(childId, rehatched);
+      newlySpawned.push(rehatched);
     } else {
       existing.label = rec.label || existing.label;
       existing.state = rec.state || existing.state;
@@ -1034,18 +1080,20 @@ function syncBabiesFromSnapshot(next: PetSnapshot) {
         burst('spark', oldBaby.pos.x, oldBaby.pos.y - 12, 6);
       }
       babyActors.delete(id);
-      changed = true;
     }
   }
 
-  if (changed && babyActors.size > 0) {
+  // Only assign stations when a new/rehatched baby joins or lacks a valid station; never clobber settled stations.
+  const needStation = newlySpawned.length > 0 || Array.from(babyActors.values()).some((b) => typeof b.stationX !== 'number');
+  if (needStation && babyActors.size > 0) {
     const eff = getEffectiveLayout(Date.now());
     const avoid = eff?.chatInput ? [eff.chatInput] : undefined;
     assignBabyStations(
       Array.from(babyActors.values()),
       origin,
       { w: boundsW, h: boundsH },
-      avoid
+      avoid,
+      deskY
     );
   }
 }
@@ -1109,7 +1157,7 @@ function cancelExitTimer() {
   }
 }
 
-let snap: PetSnapshot = {
+let snap: OverlaySnapshot = {
   now: Date.now(),
   state: 'idle',
   lockedIn: false,
@@ -1188,6 +1236,7 @@ function resizeCanvas() {
 }
 
 function syncBrainForce() {
+  if (transferPhase !== 'idle' || brain.isTransferActive()) return;
   const activeBehavior = lastFrameData ? lastFrameData.behavior : '';
   const shouldAllowFlee = !focusMode && (hoverMs > FLEE_HOVER_MS || activeBehavior === 'flee-cursor');
   const holdBreak = sprintActive && sprintPhase === 'break' && !snap.lockedIn;
@@ -1608,6 +1657,9 @@ function updateBubble(now: number, frame: ActorFrame) {
     return;
   }
 
+  const waitingOnTeam = isWaitingOnTeam(snap);
+  const workingCount = countWorkingBabies(snap);
+  const trulyAllDone = isTrulyAllDone(snap);
   const focusSprint = isFocusSprintActive();
   const showSprintStart =
     focusSprint && now < sprintBannerUntil && reactionText === sprintStartLine(sprintPreset) && showBubble && !isStreamMode;
@@ -1617,7 +1669,7 @@ function updateBubble(now: number, frame: ActorFrame) {
   const showForTask = focusSprint
     ? awaitingApproval || (showBubble && snap.state === 'error')
     : awaitingApproval ||
-      (showBubble && (snap.lockedIn || snap.state === 'celebrating' || snap.state === 'error'));
+      (showBubble && (snap.lockedIn || waitingOnTeam || trulyAllDone || snap.state === 'error'));
 
   if (!hasReaction && !showForTask && !showNudge) {
     setBubbleHidden(true);
@@ -1658,6 +1710,12 @@ function updateBubble(now: number, frame: ActorFrame) {
     nextTag = 'nene & muka';
     nextBody = reactionText;
     setBubbleSub(true);
+  } else if (waitingOnTeam) {
+    nextState = 'delegating';
+    nextTag = STATE_LABELS.delegating;
+    nextBody = formatWaitingOnCopies(workingCount);
+    const ctxHint = contextBubbleHint(snap.context, isStreamMode);
+    setBubbleSub(!ctxHint, ctxHint, false, '');
   } else {
     nextState = snap.state;
     nextTag = bubbleHead(snap, stepCount);
@@ -2415,12 +2473,17 @@ function tick(now: number) {
     toyAt: activeToy && !snap.lockedIn ? { x: activeToy.x, y: activeToy.y } : null,
   };
 
+  const brainSnap: PetSnapshot =
+    isWaitingOnTeam(snap) && snap.state === 'celebrating'
+      ? { ...snap, state: 'delegating' }
+      : snap;
+
   while (accumulator >= FIXED_DT) {
     simNowMs += FIXED_DT * 1000;
     lastFrameData = brain.tick(
       {
         now: simNowMs,
-        snap,
+        snap: brainSnap,
         body: brain.getBody(),
         surfaces,
         bounds: { w: boundsW, h: boundsH },
@@ -2445,6 +2508,14 @@ function tick(now: number) {
   }
 
   for (const ev of brain.drainEvents()) {
+    if (ev.kind === 'transfer-depart-done') {
+      finishTransferDepart();
+      continue;
+    }
+    if (ev.kind === 'transfer-land') {
+      finishTransferArrive(ev.x, ev.y, now);
+      continue;
+    }
     if (ev.kind === 'muka-munched') {
       leafAt = null;
     } else if (ev.kind === 'muka-toy-bat') {
@@ -2506,14 +2577,27 @@ function tick(now: number) {
   }
   prevDrawPose = drawFrame.pose;
 
-  // Step baby Mukas and notify main when a returning baby reaches Nene
+  // Subtle directional sparkle trail while leaping across Antigravity windows
+  if (
+    (transferPhase === 'depart' || transferPhase === 'arrive') &&
+    !reducedMotion &&
+    !focusMode &&
+    now - transferTrailLastAt >= 38
+  ) {
+    transferTrailLastAt = now;
+    burst('spark', drawFrame.pos.x, drawFrame.pos.y - 44, 2);
+  }
+
+  // Step baby Mukas on the independent desk floor and notify main once when a returning baby reaches Nene
   const babyBounds = { w: boundsW, h: boundsH };
+  const deskFloorY = floorY();
   for (const [id, baby] of Array.from(babyActors.entries())) {
     const prevFinished = isBabyFinished(baby);
-    const nextBaby = stepBaby(baby, drawFrame, babyBounds, dt);
+    const nextBaby = stepBaby(baby, drawFrame, babyBounds, dt, deskFloorY);
     if (isBabyFinished(nextBaby)) {
       babyActors.delete(id);
-      if (!prevFinished) {
+      if (!prevFinished && !sentBabyHomeIds.has(id)) {
+        sentBabyHomeIds.add(id);
         burst('spark', drawFrame.pos.x, drawFrame.pos.y - 68, 8);
         window.mukaOverlay?.markBabyHome?.(id);
       }
@@ -4295,7 +4379,7 @@ async function triggerFeed(snack: string) {
   maybeSpeak(reactionText || 'yum!', 'nene', false);
 }
 
-function applySnapshot(next: PetSnapshot) {
+function applySnapshot(next: OverlaySnapshot) {
   const prevState = snap.state;
   const prevLocked = snap.lockedIn;
   const prevDetail = snap.detail;
@@ -4381,15 +4465,44 @@ function applySnapshot(next: PetSnapshot) {
     lowContextNudgedKey = '';
   }
 
+  const waitingNow = isWaitingOnTeam(next);
+  const trueAllDoneNow = isTrulyAllDone(next);
+
+  // Per-worker completion feedback (subtle sparkle + accurate progress line, never false all-done confetti)
+  const workerEv = next.lastWorkerEvent;
+  if (workerEv && typeof workerEv.ts === 'number' && workerEv.ts > lastHandledWorkerEventTs) {
+    lastHandledWorkerEventTs = workerEv.ts;
+    if (!focusMode) {
+      burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 78, 8);
+    }
+    if (!focusMode && !isFocusSprintActive() && showBubble && !next.awaitingApproval) {
+      const line = formatWorkerDoneLine(workerEv, isStreamMode);
+      reactionKind = 'pet';
+      reactionText = line;
+      reactionUntil = performance.now() + 3600;
+      if (!isStreamMode) maybeSpeak(line, 'nene', true);
+    }
+  }
+
   if (!focusMode) {
-    if (next.state === 'celebrating' && prevState !== 'celebrating') {
+    if (trueAllDoneNow && !prevTrueAllDone) {
       burst('confetti', lastFrameData.pos.x, lastFrameData.pos.y - 90, 14);
+      if (wasWaitingOnTeam) {
+        setOneShot('cheer', 'happy', 2600);
+        if (!isStreamMode && !isFocusSprintActive() && showBubble && performance.now() >= reactionUntil) {
+          reactionKind = 'pet';
+          reactionText = 'all copies wrapped up!';
+          reactionUntil = performance.now() + 3200;
+        }
+      }
     } else if (next.state === 'error' && prevState !== 'error') {
       brain.startle();
       setOneShot(null, 'surprised', 600);
       burst('sweat', lastFrameData.pos.x + 20, lastFrameData.pos.y - 90, 3);
     }
   }
+  wasWaitingOnTeam = waitingNow;
+  prevTrueAllDone = trueAllDoneNow;
 
   if (next.reaction && next.reaction.ts > lastReactionTs) {
     lastReactionTs = next.reaction.ts;
@@ -4455,6 +4568,68 @@ function updateViewport(w: number, h: number) {
   rebuildSurfaces();
   renderer.resize(boundsW, boundsH);
   resizeCanvas();
+
+  const fy = floorY();
+  if (customAnchor) {
+    customAnchor = clampPosToWindow(customAnchor);
+  }
+  if (!brain.isTransferActive() && !isDragging && !pendingDrag) {
+    const cur = brain.getBody().pos;
+    const clamped = clampPosToWindow(cur);
+    if (Math.hypot(clamped.x - cur.x, clamped.y - cur.y) > 4) {
+      brain.summon(clamped);
+    }
+  }
+  if (babyActors.size > 0) {
+    const deskY = Math.max(40, fy - 6);
+    for (const b of babyActors.values()) {
+      b.pos.x = Math.max(28, Math.min(boundsW - 28, b.pos.x));
+      b.pos.y = deskY;
+      if (typeof b.stationX === 'number') {
+        b.stationX = Math.max(42, Math.min(boundsW - 42, b.stationX));
+      }
+    }
+  }
+}
+
+function clearTransferSafetyTimer() {
+  if (transferSafetyTimer !== null) {
+    window.clearTimeout(transferSafetyTimer);
+    transferSafetyTimer = null;
+  }
+}
+
+function finishTransferDepart() {
+  clearTransferSafetyTimer();
+  if (transferDepartAcked) return;
+  transferDepartAcked = true;
+  window.mukaOverlay?.ackTransferDepart?.();
+}
+
+function finishTransferArrive(landX: number, landY: number, now = performance.now()) {
+  clearTransferSafetyTimer();
+  transferPhase = 'idle';
+  document.body.classList.remove('is-transferring');
+  renderer.triggerSquish?.(0.18);
+  if (!focusMode) {
+    burst('spark', landX, landY - 10, 8);
+    playFoley('thump', 0.35, now);
+  }
+  if (
+    transferPendingArrivalLine &&
+    !focusMode &&
+    !isStreamMode &&
+    !isFocusSprintActive() &&
+    !snap.lockedIn &&
+    showBubble &&
+    now >= reactionUntil
+  ) {
+    reactionKind = 'pet';
+    reactionText = transferPendingArrivalLine;
+    reactionUntil = now + 1900;
+  }
+  transferPendingArrivalLine = '';
+  syncBrainForce();
 }
 
 async function openFileTarget(target: OpenFileRequest) {
@@ -4525,6 +4700,9 @@ window.mukaOverlay?.onRecap?.((recap) => {
     return;
   }
   if (focusMode || sprintActive) return;
+  if (recap.kind === 'done' && (isWaitingOnTeam(snap) || countWorkingBabies(snap) > 0)) {
+    return;
+  }
   recapPill.show(recap);
   if (recap.kind === 'welcome') {
     setOneShot('cheer', 'happy', 2200);
@@ -4756,10 +4934,118 @@ window.mukaOverlay?.onExit(() => {
 });
 window.mukaOverlay?.onEnter(() => {
   cancelExitTimer();
+  clearTransferSafetyTimer();
+  transferPhase = 'idle';
+  document.body.classList.remove('is-transferring');
   exiting = false;
   renderer.setOpacity?.(1);
   if (!snap.lockedIn) {
     clearWorkCards(true);
+  }
+});
+window.mukaOverlay?.onWindowTransfer?.((ev) => {
+  if (!ev || isStreamMode) return;
+  if (ev.phase === 'depart') {
+    cancelExitTimer();
+    clearTransferSafetyTimer();
+    closeMenu(false);
+    closeBabyMenu(false);
+    timeline.close(false);
+    calibration.cancel();
+    cancelActivePointer();
+    customAnchor = null;
+    uiaLayout = null;
+    lastLayoutSig = '';
+    transferDepartAcked = false;
+    transferPhase = 'depart';
+    if (appliedForceId !== null) {
+      appliedForceId = null;
+      brain.forceBehavior(null);
+    }
+    document.body.classList.add('is-transferring');
+
+    if (reducedMotion) {
+      brain.startTransferDepart({
+        direction: ev.direction || 'right',
+        reducedMotion: true,
+        fromKind: ev.fromKind,
+        toKind: ev.toKind,
+      });
+      finishTransferDepart();
+      return;
+    }
+    if (!focusMode) {
+      burst('spark', lastFrameData.pos.x, lastFrameData.pos.y - 48, 6);
+    }
+    brain.startTransferDepart({
+      direction: ev.direction || 'right',
+      reducedMotion: false,
+      fromKind: ev.fromKind,
+      toKind: ev.toKind,
+    });
+    const capMs = Math.max(120, Math.min(240, (ev.durationMs ?? 180) + 30));
+    transferSafetyTimer = window.setTimeout(() => {
+      finishTransferDepart();
+    }, capMs);
+    return;
+  }
+
+  if (ev.phase === 'arrive') {
+    cancelExitTimer();
+    clearTransferSafetyTimer();
+    exiting = false;
+    renderer.setOpacity?.(1);
+    uiaLayout = null;
+    lastLayoutSig = '';
+    if (ev.toRect && ev.toRect.width > 0 && ev.toRect.height > 0) {
+      updateViewport(ev.toRect.width, ev.toRect.height);
+    } else {
+      rebuildSurfaces();
+    }
+
+    const deskY = floorY();
+    const entrySide: -1 | 1 =
+      ev.entryEdge === 'right' || ev.direction === 'left' ? 1 : -1;
+    if (babyActors.size > 0) {
+      const eff = getEffectiveLayout(Date.now());
+      const avoid = eff?.chatInput ? [eff.chatInput] : undefined;
+      const transferred = transferBabiesToWindow(
+        Array.from(babyActors.values()),
+        { w: boundsW, h: boundsH },
+        entrySide,
+        avoid,
+        deskY
+      );
+      babyActors.clear();
+      for (const tb of transferred) {
+        babyActors.set(tb.id, tb);
+      }
+    }
+
+    transferPendingArrivalLine =
+      ev.fromKind && ev.toKind && ev.fromKind !== ev.toKind
+        ? ev.toKind === 'app'
+          ? 'over in app'
+          : 'over in ide'
+        : 'hopped over';
+
+    transferPhase = 'arrive';
+    brain.startTransferArrive({
+      direction: ev.direction || 'right',
+      reducedMotion,
+      fromKind: ev.fromKind,
+      toKind: ev.toKind,
+    });
+    if (reducedMotion) {
+      finishTransferArrive(brain.getBody().pos.x, brain.getBody().pos.y, performance.now());
+      return;
+    }
+    const capMs = Math.max(300, Math.min(540, (ev.durationMs ?? 380) + 90));
+    transferSafetyTimer = window.setTimeout(() => {
+      if (transferPhase === 'arrive') {
+        finishTransferArrive(lastFrameData.pos.x, lastFrameData.pos.y, performance.now());
+      }
+    }, capMs);
   }
 });
 window.mukaOverlay?.onSummon((pt) => {
@@ -4878,6 +5164,9 @@ window.mukaOverlay?.onVisibility((visible) => {
     calibration.cancel();
     cancelActivePointer();
     cancelExitTimer();
+    clearTransferSafetyTimer();
+    transferPhase = 'idle';
+    document.body.classList.remove('is-transferring');
     voice?.cancel();
     foley?.cancel();
     if (!dockEnabled || focusMode) {

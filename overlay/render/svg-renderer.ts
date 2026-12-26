@@ -1109,7 +1109,8 @@ export class SvgRenderer implements Renderer {
 
     for (let i = 0; i < this.ovDeskPropList.length; i++) {
       const [dk, el] = this.ovDeskPropList[i];
-      el.setAttribute('visibility', o?.desk === dk ? 'visible' : 'hidden');
+      // Use 'inherit' (not 'visible') so hiding parent #ov-desk-props always hides active children in SVG.
+      el.setAttribute('visibility', o?.desk === dk ? 'inherit' : 'hidden');
     }
 
     const mPal = resolveMukaSkinPalette(o);
@@ -1553,12 +1554,12 @@ export class SvgRenderer implements Renderer {
     }
     this.ovPupils.setAttribute('transform', `translate(${px.toFixed(2)} ${py.toFixed(2)})`);
 
-    // Smooth wall rotation, wall climb shift, and edge-peek slide-in
-    if (pose === 'peek' && this.lastPose !== 'peek') {
+    const isTransfer = frame.behavior === 'transfer';
+    if (pose === 'peek' && this.lastPose !== 'peek' && !isTransfer) {
       this.smoothPeekOffset = frame.pos.x < this.viewW * 0.5 ? -56 : 56;
     }
     this.lastPose = pose;
-    this.smoothPeekOffset = pose === 'peek' ? lerpExp(this.smoothPeekOffset, 0, 12, safeDt) : 0;
+    this.smoothPeekOffset = pose === 'peek' && !isTransfer ? lerpExp(this.smoothPeekOffset, 0, 12, safeDt) : 0;
 
     this.neneEl.classList.toggle('dragging', pose === 'held');
     const FOOT_INSET = 9.6;
@@ -1569,10 +1570,12 @@ export class SvgRenderer implements Renderer {
           ? -(ACTOR_BOX.halfW + FOOT_INSET)
           : ACTOR_BOX.halfW + FOOT_INSET
         : 0;
-    this.smoothClimbShiftX = this.hasDrawn
-      ? lerpExp(this.smoothClimbShiftX, targetClimbShift, 18, safeDt)
-      : targetClimbShift;
-    this.smoothRot = this.hasDrawn ? lerpExp(this.smoothRot, frame.rotation, 16, safeDt) : frame.rotation;
+    this.smoothClimbShiftX =
+      this.hasDrawn && !isTransfer
+        ? lerpExp(this.smoothClimbShiftX, targetClimbShift, 18, safeDt)
+        : targetClimbShift;
+    this.smoothRot =
+      this.hasDrawn && !isTransfer ? lerpExp(this.smoothRot, frame.rotation, 16, safeDt) : frame.rotation;
     if (Math.abs(this.smoothRot - frame.rotation) < 0.2) this.smoothRot = frame.rotation;
 
     const leanShiftX = pose === 'lean' ? frame.facing * 2 : 0;
@@ -1591,10 +1594,11 @@ export class SvgRenderer implements Renderer {
         ? `translate3d(${nx}px, ${ny}px, 0) rotate(${this.smoothRot.toFixed(1)}deg)${knockScale}`
         : `translate3d(${nx}px, ${ny}px, 0)${knockScale}`;
 
-    // Desk props only appear while grounded and stationary (never skate along while walking)
-    const deskVis = grounded && !MOVING_POSES.has(pose);
+    // Desk props only appear while grounded and stationary (never skate along during walk/drag/transfer).
+    const deskVis = grounded && !MOVING_POSES.has(pose) && !isTransfer;
     if (this.lastDeskVis !== deskVis) {
       this.ovDeskGroup.setAttribute('visibility', deskVis ? 'visible' : 'hidden');
+      this.ovDeskGroup.style.display = deskVis ? '' : 'none';
       this.lastDeskVis = deskVis;
     }
 

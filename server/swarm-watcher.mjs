@@ -11,13 +11,19 @@ import {
 import { estimateCallCostUsd, resolveModelSpec } from './usage-metrics.mjs';
 
 export const DEPART_GRACE_MS = 9000;
+export const WORKER_EVENT_HOLD_MS = 8000;
 
 const MEMBERS_CACHE = new Map();
 const BOARD_CACHE = new Map();
 const SUBAGENTS_CACHE = new Map();
+const SUBAGENTS_FILE_CACHE = new Map();
 const LIFECYCLE_CACHE = new Map();
 const AGENT_STEPS_CACHE = new Map();
+const HOMED_BABIES = new Map();
+const LAST_WORKER_EVENT_CACHE = new Map();
 const MAX_LIFECYCLE_ENTRIES = 256;
+const MAX_HOMED_ENTRIES = 128;
+const MAX_WORKER_EVENT_SCOPES = 32;
 const MAX_KNOWN_AGENTS = 16;
 const MAX_DETAIL_STEPS = 30;
 const DETAIL_TAIL_BYTES = 64 * 1024;
@@ -41,8 +47,80 @@ export function clearSwarmWatcherCache() {
   MEMBERS_CACHE.clear();
   BOARD_CACHE.clear();
   SUBAGENTS_CACHE.clear();
+  SUBAGENTS_FILE_CACHE.clear();
   LIFECYCLE_CACHE.clear();
   AGENT_STEPS_CACHE.clear();
+  HOMED_BABIES.clear();
+  LAST_WORKER_EVENT_CACHE.clear();
+}
+
+export function countActiveWorkers(babies) {
+  if (!babies || typeof babies !== 'object') return 0;
+  const list = Array.isArray(babies) ? babies : Object.values(babies);
+  let count = 0;
+  for (const b of list) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.recalled) continue;
+    if (b.phase === 'returning' || b.phase === 'home' || b.phase === 'done') continue;
+    if (b.workerStatus === 'done' || b.workerStatus === 'killed') continue;
+    if ((b.role === 'monitor' || b.role === 'narrator') && b.workerStatus === 'waiting') continue;
+    count += 1;
+  }
+  return count;
+}
+
+export function markBabyHome(convDirOrScope, childId, ts = Date.now()) {
+  let scope = '';
+  let targetId = '';
+  if (typeof childId === 'string' && childId.trim()) {
+    scope = typeof convDirOrScope === 'string' ? convDirOrScope.trim() : '';
+    targetId = childId.trim();
+  } else if (typeof convDirOrScope === 'string' && convDirOrScope.trim()) {
+    targetId = convDirOrScope.trim();
+  }
+  if (!targetId) return false;
+
+  const at = typeof ts === 'number' && Number.isFinite(ts) ? ts : Date.now();
+  const prev = HOMED_BABIES.get(targetId);
+  if (!prev || at >= prev.ts) {
+    HOMED_BABIES.delete(targetId);
+    HOMED_BABIES.set(targetId, { scope, ts: at });
+    if (HOMED_BABIES.size > MAX_HOMED_ENTRIES) {
+      const oldest = HOMED_BABIES.keys().next().value;
+      if (oldest !== undefined) HOMED_BABIES.delete(oldest);
+    }
+  }
+
+  for (const [key, rec] of LIFECYCLE_CACHE.entries()) {
+    if (!key.endsWith(`:${targetId}`)) continue;
+    if (scope && !key.startsWith(`${scope}:`) && !key.includes(`${path.sep}${scope}:`) && !key.includes(`/${scope}:`)) {
+      continue;
+    }
+    if (at >= (rec.returningAt || rec.firstSeenAt || 0)) {
+      rec.wasDeparted = true;
+      rec.homedAt = Math.max(rec.homedAt || 0, at);
+    }
+  }
+  return true;
+}
+
+function isMarkedHome(resolvedConvDir, convId, life, homedMap, returningAt) {
+  const minTs = returningAt || life?.firstSeenAt || 0;
+  if (life?.homedAt && life.homedAt >= minTs) return true;
+  if (homedMap && homedMap.has(convId)) {
+    const hts = homedMap.get(convId);
+    if (hts >= minTs) return true;
+  }
+  const rec = HOMED_BABIES.get(convId);
+  if (!rec || rec.ts < minTs) return false;
+  if (!rec.scope) return true;
+  return (
+    rec.scope === resolvedConvDir ||
+    path.basename(resolvedConvDir) === rec.scope ||
+    resolvedConvDir.endsWith(rec.scope) ||
+    rec.scope.startsWith(`${resolvedConvDir}${path.sep}`) ||
+    rec.scope.startsWith(`${resolvedConvDir}/`)
+  );
 }
 
 function getLifecycle(scopeKey, { existing, createdAtCandidate = 0, now }) {
@@ -58,6 +136,8 @@ function getLifecycle(scopeKey, { existing, createdAtCandidate = 0, now }) {
       firstSeenAt: existing?.spawnedAt || now,
       lastActiveAt: now,
       returningAt: existing?.returningAt || 0,
+      homedAt: 0,
+      completionAnnouncedAt: 0,
       wasDeparted: false,
     };
     LIFECYCLE_CACHE.set(scopeKey, rec);
@@ -297,33 +377,35 @@ function readSubagentsDir(subagentsDir) {
     SUBAGENTS_CACHE.delete(subagentsDir);
     return [];
   }
-  const hit = SUBAGENTS_CACHE.get(subagentsDir);
+
+  // Directory mtime changes on file add/remove, NOT on in-place edits of existing JSON files.
+  // Cache directory entry names by dir mtime, then stat-cache each file individually.
+  let hit = SUBAGENTS_CACHE.get(subagentsDir);
+  let names;
   if (hit && hit.mtimeMs === st.mtimeMs) {
-    return hit.items;
+    names = hit.names;
+  } else {
+    names = [];
+    try {
+      for (const name of fs.readdirSync(subagentsDir)) {
+        if (name.endsWith('.json')) names.push(name);
+      }
+    } catch {
+      // ignore readdir failure
+    }
+    SUBAGENTS_CACHE.set(subagentsDir, { mtimeMs: st.mtimeMs, names });
+    if (SUBAGENTS_CACHE.size > 16) {
+      const oldest = SUBAGENTS_CACHE.keys().next().value;
+      if (oldest !== undefined) SUBAGENTS_CACHE.delete(oldest);
+    }
   }
 
   const items = [];
-  try {
-    for (const name of fs.readdirSync(subagentsDir)) {
-      if (!name.endsWith('.json')) continue;
-      const full = path.join(subagentsDir, name);
-      try {
-        const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
-        if (parsed && typeof parsed.conversationId === 'string' && parsed.conversationId) {
-          items.push(parsed);
-        }
-      } catch {
-        // skip unreadable subagent json
-      }
+  for (const name of names) {
+    const parsed = readJsonCached(SUBAGENTS_FILE_CACHE, path.join(subagentsDir, name));
+    if (parsed && typeof parsed.conversationId === 'string' && parsed.conversationId) {
+      items.push(parsed);
     }
-  } catch {
-    // ignore readdir failure
-  }
-
-  SUBAGENTS_CACHE.set(subagentsDir, { mtimeMs: st.mtimeMs, items });
-  if (SUBAGENTS_CACHE.size > 16) {
-    const oldest = SUBAGENTS_CACHE.keys().next().value;
-    if (oldest !== undefined) SUBAGENTS_CACHE.delete(oldest);
   }
   return items;
 }
@@ -340,6 +422,7 @@ export function readSwarmSnapshot({
   transcriptPath = '',
   activeConv = '',
   existingBabies = null,
+  homedIds = null,
   now = Date.now(),
   brainRoots = null,
 } = {}) {
@@ -355,10 +438,27 @@ export function readSwarmSnapshot({
 
   const babies = {};
   const knownById = new Map();
+  const homedMap = new Map();
+  if (homedIds) {
+    if (homedIds instanceof Map) {
+      for (const [id, hts] of homedIds.entries()) {
+        if (id) homedMap.set(id, typeof hts === 'number' ? hts : now);
+      }
+    } else if (Array.isArray(homedIds) || homedIds instanceof Set) {
+      for (const id of homedIds) {
+        if (id) homedMap.set(id, now);
+      }
+    } else if (typeof homedIds === 'object') {
+      for (const [id, hts] of Object.entries(homedIds)) {
+        if (id) homedMap.set(id, typeof hts === 'number' ? hts : now);
+      }
+    }
+  }
 
   if (existingBabies && typeof existingBabies === 'object') {
     for (const [id, b] of Object.entries(existingBabies)) {
-      if (!b || typeof b !== 'object') continue;
+      if (!b || typeof b !== 'object' || b.phase === 'home') continue;
+      if (b.phase === 'returning' && homedMap.has(id) && homedMap.get(id) >= (b.returningAt || 0)) continue;
       const entry = {
         id,
         kind: b.kind || 'subagent',
@@ -390,6 +490,8 @@ export function readSwarmSnapshot({
       babies,
       swarm: emptySwarm,
       knownAgents: Array.from(knownById.values()).slice(0, MAX_KNOWN_AGENTS),
+      activeWorkersCount: countActiveWorkers(babies),
+      lastWorkerEvent: null,
       childIds: [],
       workerTranscripts: [],
     };
@@ -407,6 +509,7 @@ export function readSwarmSnapshot({
   const childIds = new Set();
   const workerTranscripts = [];
   const swarmMemberIds = new Set();
+  const newlyCompleted = [];
 
   let working = 0;
   let waiting = 0;
@@ -472,12 +575,18 @@ export function readSwarmSnapshot({
 
       if (!isTaskFinished) {
         // Re-hatch cleanly when a previously departed worker wakes for a new assignment.
-        if (wakeMode === 'working' && (life.wasDeparted || life.returningAt)) {
+        if (wakeMode === 'working' && (life.wasDeparted || life.returningAt || life.homedAt)) {
           life.returningAt = 0;
           life.firstSeenAt = now;
           life.wasDeparted = false;
+          life.homedAt = 0;
+          life.completionAnnouncedAt = 0;
+          HOMED_BABIES.delete(convId);
         } else if (life.returningAt) {
           life.returningAt = 0;
+          life.homedAt = 0;
+          life.completionAnnouncedAt = 0;
+          HOMED_BABIES.delete(convId);
         }
         returningAt = 0;
       } else {
@@ -513,7 +622,21 @@ export function readSwarmSnapshot({
       const cleanLabel = redact(name).text.slice(0, 32) || 'worker';
       const model = String(member.applied_model || member.model || '');
 
-      const departed = isTaskFinished && now - returningAt > DEPART_GRACE_MS;
+      const homed = isTaskFinished && isMarkedHome(resolvedConvDir, convId, life, homedMap, returningAt);
+      const departed = isTaskFinished && (homed || now - returningAt > DEPART_GRACE_MS);
+
+      if (isTaskFinished && !life.completionAnnouncedAt && !life.wasDeparted) {
+        life.completionAnnouncedAt = now;
+        newlyCompleted.push({
+          id: convId,
+          label: cleanLabel,
+          role,
+          kind: 'swarm',
+          status: resultStatus === 'error' ? 'error' : 'done',
+          ts: now,
+        });
+      }
+
       if (departed) {
         life.wasDeparted = true;
         delete babies[convId];
@@ -600,7 +723,20 @@ export function readSwarmSnapshot({
       const returningAt = life.returningAt;
       const resultStatus =
         existing?.resultStatus || (existing?.state === 'error' || peek?.state === 'error' ? 'error' : 'ok');
-      const departed = now - returningAt > DEPART_GRACE_MS;
+      const homed = isMarkedHome(resolvedConvDir, convId, life, homedMap, returningAt);
+      const departed = homed || now - returningAt > DEPART_GRACE_MS;
+
+      if (!life.completionAnnouncedAt && !life.wasDeparted) {
+        life.completionAnnouncedAt = now;
+        newlyCompleted.push({
+          id: convId,
+          label: cleanLabel,
+          role: subRole,
+          kind: 'subagent',
+          status: resultStatus === 'error' ? 'error' : 'done',
+          ts: now,
+        });
+      }
 
       if (departed) {
         life.wasDeparted = true;
@@ -680,6 +816,31 @@ export function readSwarmSnapshot({
     });
   }
 
+  const activeWorkersCount = countActiveWorkers(babies);
+
+  if (newlyCompleted.length > 0) {
+    const latest = newlyCompleted[newlyCompleted.length - 1];
+    LAST_WORKER_EVENT_CACHE.delete(resolvedConvDir);
+    LAST_WORKER_EVENT_CACHE.set(resolvedConvDir, {
+      ...latest,
+      remainingWorkers: activeWorkersCount,
+    });
+    if (LAST_WORKER_EVENT_CACHE.size > MAX_WORKER_EVENT_SCOPES) {
+      const oldest = LAST_WORKER_EVENT_CACHE.keys().next().value;
+      if (oldest !== undefined) LAST_WORKER_EVENT_CACHE.delete(oldest);
+    }
+  }
+
+  let lastWorkerEvent = null;
+  const cachedWorkerEv = LAST_WORKER_EVENT_CACHE.get(resolvedConvDir);
+  if (cachedWorkerEv) {
+    if (now - cachedWorkerEv.ts <= WORKER_EVENT_HOLD_MS) {
+      lastWorkerEvent = cachedWorkerEv;
+    } else {
+      LAST_WORKER_EVENT_CACHE.delete(resolvedConvDir);
+    }
+  }
+
   const hasActiveSwarmBabies = Object.values(babies).some((b) => b?.kind === 'swarm');
   const swarm = {
     active: working > 0 || waiting > 0 || hasActiveSwarmBabies,
@@ -699,6 +860,8 @@ export function readSwarmSnapshot({
     babies,
     swarm,
     knownAgents,
+    activeWorkersCount,
+    lastWorkerEvent,
     childIds: Array.from(childIds),
     workerTranscripts,
   };

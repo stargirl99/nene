@@ -13,6 +13,14 @@ import {
   paperThemeForItem,
 } from '../overlay/wardrobe.mjs';
 import { narrateDetail } from '../overlay/actor/lines.ts';
+import {
+  countWorkingBabies,
+  formatWaitingOnCopies,
+  formatWorkerDoneLine,
+  isWaitingOnTeam,
+  type TurnCompletionKind,
+  type WorkerEventInfo,
+} from '../overlay/bubble-copy.ts';
 import type {
   AgentDetailSnapshot,
   BabySnapshotRecord,
@@ -214,6 +222,9 @@ interface PetSnapshot {
   babies?: Record<string, BabySnapshotRecord>;
   knownAgents?: KnownAgentRecord[];
   dismissedBabies?: string[];
+  turnCompletion?: TurnCompletionKind;
+  activeWorkersCount?: number;
+  lastWorkerEvent?: WorkerEventInfo | null;
   swarm?: SwarmSummary;
   context?: ProjectContextSnapshot;
   usage?: UsageMetricsSnapshot;
@@ -1283,8 +1294,14 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
     syncEffectiveStageOutfit();
   }
 
+  const workingCount = countWorkingBabies(snap);
+  const waitingOnTeam = !snap.isPreview && isWaitingOnTeam(snap);
   const effectiveStageState: MascotState =
-    currentPrefs.focusMode && !snap.isPreview ? 'idle' : snap.state;
+    currentPrefs.focusMode && !snap.isPreview
+      ? 'idle'
+      : waitingOnTeam
+        ? 'delegating'
+        : snap.state;
   stage.setContextProp(currentPrefs.focusMode ? null : (snap.context?.project?.propHint ?? null));
   stage.setState(effectiveStageState);
 
@@ -1330,13 +1347,23 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   renderSwarmRoster(snap.babies, snap.swarm, snap.now);
   renderNotesStrip(Array.isArray(snap.notes) ? snap.notes : []);
 
-  const rawCaption = snap.reaction?.text || snap.reasoning || snap.detail;
+  const freshWorkerEv =
+    snap.lastWorkerEvent && Date.now() - snap.lastWorkerEvent.ts <= 8000 ? snap.lastWorkerEvent : null;
+  const rawCaption =
+    snap.reaction?.text ||
+    (waitingOnTeam
+      ? freshWorkerEv
+        ? formatWorkerDoneLine(freshWorkerEv, false)
+        : formatWaitingOnCopies(workingCount)
+      : snap.reasoning || snap.detail);
   const caption =
     currentPrefs.focusMode && !snap.isPreview && !snap.reaction?.text
       ? COPY.focusBanner
-      : currentPrefs.narration === 'cozy' && !snap.reaction?.text && !snap.isPreview
-        ? narrateDetail('cozy', snap.state, rawCaption, snap.tool)
-        : rawCaption;
+      : waitingOnTeam && !snap.reaction?.text
+        ? rawCaption
+        : currentPrefs.narration === 'cozy' && !snap.reaction?.text && !snap.isPreview
+          ? narrateDetail('cozy', effectiveStageState, rawCaption, snap.tool)
+          : rawCaption;
   if (caption !== lastCaptionText) {
     lastCaptionText = caption;
     el.captionText.textContent = caption;

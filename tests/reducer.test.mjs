@@ -927,8 +927,125 @@ test('baby_return sets returning/done/resultStatus and expires in deriveSnapshot
 
   const mid = deriveSnapshot(s, 10_000);
   assert.ok(mid.babies['sub-9']);
+  assert.equal(mid.lastWorkerEvent?.id, 'sub-9');
+  assert.equal(mid.lastWorkerEvent?.status, 'done');
   const after = deriveSnapshot(s, 15_000);
   assert.equal(after.babies['sub-9'], undefined, 'returning baby must expire after 9s depart grace');
+});
+
+test('stop with fullyIdle=false or TERMINAL_CUSTOM_HOOK enters waiting_for_team without false celebration or task rewards', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 2000, kind: 'invoke', conv: 'coord', inv: 0, prompt: '/swarm run audit' });
+  const starsBefore = s.stats.stars;
+  const xpBefore = s.stats.xp;
+
+  s = reduce(s, {
+    v: 1,
+    ts: 3000,
+    kind: 'stop',
+    conv: 'coord',
+    reason: 'NO_TOOL_CALL',
+    fullyIdle: false,
+  });
+  assert.equal(s.liveState, 'thinking');
+  assert.equal(s.parentTurnWaitingTeam, true);
+  assert.equal(s.lastStopFullyIdle, false);
+  assert.equal(s.stats.tasksCompleted, 0, 'must not increment tasksCompleted on fullyIdle:false stop');
+  assert.equal(s.stats.stars, starsBefore, 'must not grant task stars on fullyIdle:false stop');
+  assert.equal(s.stats.xp, xpBefore);
+
+  let s2 = createDefaultState(1000);
+  s2 = reduce(s2, {
+    v: 1,
+    ts: 2500,
+    kind: 'stop',
+    conv: 'coord',
+    reason: 'TERMINAL_CUSTOM_HOOK',
+  });
+  assert.equal(s2.liveState, 'thinking');
+  assert.equal(s2.parentTurnWaitingTeam, true);
+  assert.equal(s2.stats.tasksCompleted, 0);
+
+  // Subsequent invoke clears parentTurnWaitingTeam, and true fullyIdle:true stop celebrates cleanly.
+  s = reduce(s, { v: 1, ts: 4000, kind: 'invoke', conv: 'coord', inv: 1 });
+  assert.equal(s.parentTurnWaitingTeam, false);
+  s = reduce(s, { v: 1, ts: 5000, kind: 'stop', conv: 'coord', reason: 'NO_TOOL_CALL', fullyIdle: true });
+  assert.equal(s.liveState, 'celebrating');
+  assert.equal(s.stats.tasksCompleted, 1);
+  assert.equal(deriveSnapshot(s, 5500).turnCompletion, 'all_done');
+});
+
+test('child stop never triggers root celebration and records lastWorkerEvent with remaining count', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 1500, kind: 'invoke', conv: 'root', inv: 0, ws: 'f:\\repo', prompt: 'run team' });
+  s = reduce(s, {
+    v: 1,
+    ts: 2000,
+    kind: 'care',
+    care: { action: 'baby_link', childId: 'w1', label: 'core-arch', role: 'worker', kind: 'swarm', parent: 'root' },
+  });
+  s = reduce(s, {
+    v: 1,
+    ts: 2100,
+    kind: 'care',
+    care: { action: 'baby_link', childId: 'w2', label: 'ui-ux', role: 'worker', kind: 'swarm', parent: 'root' },
+  });
+  s = reduce(s, { v: 1, ts: 3000, kind: 'stop', conv: 'w1', reason: 'NO_TOOL_CALL' });
+
+  assert.equal(s.liveState, 'thinking', 'child stop must never flip root to celebrating');
+  assert.equal(s.stats.tasksCompleted, 0);
+  assert.equal(s.babies.w1.phase, 'returning');
+  assert.equal(s.babies.w1.workerStatus, 'done');
+  assert.equal(s.lastWorkerEvent?.id, 'w1');
+  assert.equal(s.lastWorkerEvent?.label, 'core-arch');
+  assert.equal(s.lastWorkerEvent?.status, 'done');
+  assert.equal(s.lastWorkerEvent?.remainingWorkers, 1);
+});
+
+test('simultaneous App and IDE conversations in different workspaces are never misclassified as child subagents', () => {
+  let s = createDefaultState(1000);
+  s = reduce(s, {
+    v: 1,
+    ts: 10_000,
+    kind: 'invoke',
+    conv: 'app-conv',
+    inv: 0,
+    ws: 'f:\\Projects\\app-a',
+    prompt: 'work on app a',
+  });
+  s = reduce(s, {
+    v: 1,
+    ts: 11_000,
+    kind: 'tool_pre',
+    conv: 'app-conv',
+    ws: 'f:\\Projects\\app-a',
+    tool: 'invoke_subagent',
+    args: { Role: 'Helper' },
+  });
+
+  // 2s later (well within 60s SUBAGENT_WINDOW_MS), IDE opens a different workspace.
+  s = reduce(s, {
+    v: 1,
+    ts: 13_000,
+    kind: 'tool_pre',
+    conv: 'ide-conv',
+    ws: 'f:\\Projects\\ide-b',
+    tool: 'read_file',
+    args: { Path: 'f:\\Projects\\ide-b\\index.ts' },
+  });
+  assert.equal(s.children['ide-conv'], undefined, 'different workspace must never be classified as a child subagent');
+  assert.ok(s.sessions['ide-conv'], 'ide-conv must be tracked as an independent root session');
+
+  // Same workspace fresh SessionStart in another window also stays a root conversation, not a child.
+  s = reduce(s, {
+    v: 1,
+    ts: 14_000,
+    kind: 'session',
+    conv: 'ide-same-ws',
+    ws: 'f:\\Projects\\app-a',
+  });
+  assert.equal(s.children['ide-same-ws'], undefined);
+  assert.equal(s.activeConv, 'ide-same-ws');
 });
 
 

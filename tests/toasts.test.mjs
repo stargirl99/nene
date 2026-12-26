@@ -15,7 +15,9 @@ import {
 import {
   LONG_CMD_THRESHOLD_MS,
   LOOP_TOAST_COOLDOWN_MS,
+  allDoneToastFor,
   approvalToastFor,
+  countActiveWorkers,
   formatLongDuration,
   longCmdToastFor,
   loopToastFor,
@@ -248,5 +250,60 @@ test('longCmdToastFor enforces >120s threshold, approval exclusion, streamSafe, 
   assert.equal(longCmdToastFor(145_000, true, { sprintActive: true, now: 100_000 }), null);
   assert.equal(longCmdToastFor(145_000, true, { isChild: true, now: 100_000 }), null);
   assert.equal(longCmdToastFor(145_000, true, { lastToastAt: 98_000, now: 100_000 }), null);
+});
+
+test('toastFor suppresses child stops, intermediate fullyIdle:false/TERMINAL_CUSTOM_HOOK stops, and active workers', () => {
+  const snapWithWorkers = {
+    activeConv: 'c1',
+    reasoning: 'dispatched workers',
+    detail: 'waiting on copies',
+    babies: {
+      w1: { id: 'w1', label: 'core-arch', phase: 'working', workerStatus: 'working' },
+      w2: { id: 'w2', label: 'monitor', phase: 'working', workerStatus: 'waiting' },
+      w3: { id: 'w3', label: 'ui-ux', phase: 'working', workerStatus: 'working', recalled: true },
+      w4: { id: 'w4', label: 'verifier', phase: 'returning', workerStatus: 'done' },
+    },
+  };
+  // Only w1 counts as an active non-recalled working copy (monitor waiting, recalled, returning excluded)
+  assert.equal(countActiveWorkers(snapWithWorkers), 1);
+
+  const stopEv = { v: 1, ts: 20_000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' };
+  const cleanSnap = { activeConv: 'c1', reasoning: 'all done', detail: 'done', babies: {} };
+
+  // Child stop never fires Nene finished
+  assert.equal(toastFor(stopEv, cleanSnap, { isChild: true, now: 20_000 }), null);
+  // fullyIdle === false or TERMINAL_CUSTOM_HOOK never fires Nene finished
+  assert.equal(
+    toastFor({ ...stopEv, fullyIdle: false }, cleanSnap, { now: 20_000 }),
+    null
+  );
+  assert.equal(
+    toastFor({ ...stopEv, reason: 'TERMINAL_CUSTOM_HOOK' }, cleanSnap, { now: 20_000 }),
+    null
+  );
+  // Active working copies suppress premature Nene finished
+  assert.equal(toastFor(stopEv, snapWithWorkers, { now: 20_000 }), null);
+  assert.equal(
+    toastFor(stopEv, { ...cleanSnap, turnCompletion: 'waiting_for_team' }, { now: 20_000 }),
+    null
+  );
+  // Error stops still fire immediately even while workers exist
+  const errRes = toastFor(
+    { ...stopEv, reason: 'ERROR', error: 'boom' },
+    snapWithWorkers,
+    { now: 20_000 }
+  );
+  assert.equal(errRes?.kind, 'error');
+
+  // Deferred allDoneToastFor fires once active workers drop to 0 and respects focus/sprint guards
+  assert.equal(allDoneToastFor(snapWithWorkers, { agFocused: false, now: 20_000 }), null);
+  assert.equal(allDoneToastFor(cleanSnap, { agFocused: true, now: 20_000 }), null);
+  assert.equal(allDoneToastFor(cleanSnap, { focusMode: true, now: 20_000 }), null);
+  assert.equal(allDoneToastFor(cleanSnap, { sprintActive: true, now: 20_000 }), null);
+  assert.deepEqual(allDoneToastFor(cleanSnap, { agFocused: false, now: 20_000 }), {
+    title: 'Nene finished',
+    body: 'all done',
+    kind: 'done',
+  });
 });
 

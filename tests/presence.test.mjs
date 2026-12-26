@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createPresenceDebouncer,
+  isToastGraceActive,
   nextPresence,
   shouldQuitForMissingAg,
+  TOAST_HARD_GRACE_MS,
+  TOAST_SHELL_GRACE_MS,
 } from '../overlay/presence.mjs';
 
 test('nextPresence follows rule priority', () => {
@@ -152,5 +155,40 @@ test('shouldQuitForMissingAg enforces 2.5s missing grace and 20s cold-boot grace
   assert.equal(
     shouldQuitForMissingAg({ startedAt: 10_000, agFound: false, missingSince: null, now: 30_000 }),
     true
+  );
+});
+
+test('isToastGraceActive protects stage against shell-other and brief unrecognized toast hosts without blocking real Alt-Tab', () => {
+  const t0 = 50_000;
+  const graceUntil = t0 + TOAST_SHELL_GRACE_MS;
+
+  // Within first 1200ms after showing a toast: protects even unrecognized host (other-app) if not minimized
+  assert.equal(
+    isToastGraceActive({ now: t0 + 800, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: false, fgKind: 'other-app' }),
+    true
+  );
+  // After 1200ms, real Alt-Tab to other-app is allowed to drop to Dock cleanly
+  assert.equal(
+    isToastGraceActive({ now: t0 + TOAST_HARD_GRACE_MS, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: false, fgKind: 'other-app' }),
+    false
+  );
+  // shell-other (Windows shell popup/toast host) stays protected for full 2500ms shell grace
+  assert.equal(
+    isToastGraceActive({ now: t0 + 2000, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: false, fgKind: 'shell-other' }),
+    true
+  );
+  // After full 2500ms, shell-other is no longer held
+  assert.equal(
+    isToastGraceActive({ now: graceUntil, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: false, fgKind: 'shell-other' }),
+    false
+  );
+  // Minimized target or off-stage never holds grace
+  assert.equal(
+    isToastGraceActive({ now: t0 + 200, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: true, fgKind: 'shell-other' }),
+    false
+  );
+  assert.equal(
+    isToastGraceActive({ now: t0 + 200, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'dock', minimized: false, fgKind: 'shell-other' }),
+    false
   );
 });

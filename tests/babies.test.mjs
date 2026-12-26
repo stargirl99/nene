@@ -8,6 +8,7 @@ import {
   rehatchBaby,
   roleBadgeFor,
   stepBaby,
+  transferBabiesToWindow,
   truncateBabyLabel,
   visibleBabies,
 } from '../overlay/actor/babies.ts';
@@ -156,5 +157,100 @@ test('recalled subagent re-hatches beside Nene, stays on-screen working, and dep
   assert.equal(back.phase, 'hatch');
   assert.equal(back.carryingScroll, false);
   assert.equal(back.recalled, true);
+});
+
+test('dragging Nene vertically or horizontally does NOT levitate or pull working/hatching Baby Mukas', () => {
+  let bDragged = createBabyActor('auto-1', 'core-arch', { x: 400, y: 776 }, 'coding', { kind: 'swarm' });
+  let bControl = createBabyActor('auto-1', 'core-arch', { x: 400, y: 776 }, 'coding', { kind: 'swarm' });
+  assignBabyStations([bDragged], { x: 640, y: 776 }, bounds);
+  assignBabyStations([bControl], { x: 640, y: 776 }, bounds);
+  const initialStation = bDragged.stationX;
+
+  // Step through hatch -> working while Nene is dragged wildly across the ceiling vs standing far away
+  const controlNene = { ...nene, pos: { x: 1000, y: 776 }, pose: 'stand', speedX: 0 };
+  const heldTopLeft = { ...nene, pos: { x: 120, y: 95 }, pose: 'held', speedX: 0 };
+  for (let i = 0; i < 40; i++) {
+    bDragged = stepBaby(bDragged, heldTopLeft, bounds, 1 / 60);
+    bControl = stepBaby(bControl, controlNene, bounds, 1 / 60);
+  }
+  assert.equal(bDragged.phase, 'working');
+  assert.equal(bDragged.stationX, initialStation);
+  assert.equal(bDragged.pos.x, bControl.pos.x, 'hatch X must not track dragged Nene');
+  assert.equal(bDragged.pos.y, bControl.pos.y, 'hatch Y must not track dragged Nene');
+
+  // Drag Nene wildly across the top-right -> baby stays bit-for-bit identical to autonomous control on desk floor
+  const heldTopRight = { ...nene, pos: { x: 1180, y: 70 }, pose: 'held', speedX: 0 };
+  for (let i = 0; i < 120; i++) {
+    bDragged = stepBaby(bDragged, heldTopRight, bounds, 1 / 60);
+    bControl = stepBaby(bControl, controlNene, bounds, 1 / 60);
+    assert.ok(bDragged.pos.y >= bounds.h - 40, `baby levitated during drag at step ${i}: y=${bDragged.pos.y}`);
+    assert.equal(bDragged.pos.x, bControl.pos.x, `working X diverged during Nene drag at step ${i}`);
+    assert.equal(bDragged.pos.y, bControl.pos.y, `working Y diverged during Nene drag at step ${i}`);
+  }
+});
+
+test('assignBabyStations is sticky for settled babies and spreads newcomers across the desk', () => {
+  const b1 = createBabyActor('s-1', 'core-arch', { x: 300, y: 776 }, 'coding', { kind: 'swarm' });
+  assignBabyStations([b1], { x: 640, y: 776 }, bounds);
+  const fixedX = b1.stationX;
+  assert.ok(Number.isFinite(fixedX));
+
+  // New sibling joins while Nene is at a totally different X -> b1 keeps its exact stationX
+  const b2 = createBabyActor('s-2', 'visual-rig', { x: 900, y: 776 }, 'reading', { kind: 'swarm' });
+  const b3 = createBabyActor('s-3', 'verifier', { x: 900, y: 776 }, 'running', { kind: 'swarm' });
+  assignBabyStations([b1, b2, b3], { x: 180, y: 776 }, bounds);
+
+  assert.equal(b1.stationX, fixedX, 'settled baby stationX must remain sticky');
+  assert.ok(Math.abs(b2.stationX - b1.stationX) >= 60);
+  assert.ok(Math.abs(b3.stationX - b2.stationX) >= 60);
+});
+
+test('working babies cycle autonomous micro-behaviors and step aside only when static Nene overlaps them', () => {
+  let b = {
+    ...createBabyActor('micro-1', 'ui-ux', { x: 400, y: 776 }, 'reading', { kind: 'swarm' }),
+    phase: 'working',
+    pos: { x: 400, y: 776 },
+    stationX: 400,
+    wanderTargetX: 400,
+  };
+  const modes = new Set();
+  const farNene = { ...nene, pos: { x: 1000, y: 776 }, pose: 'stand', speedX: 0 };
+  for (let i = 0; i < 600; i++) {
+    b = stepBaby(b, farNene, bounds, 1 / 30);
+    if (b.microMode) modes.add(b.microMode);
+  }
+  assert.ok(modes.size >= 2, `expected autonomous micro-behavior variety, got ${[...modes].join(',')}`);
+
+  // When Nene stands statically right on top of the baby, it politely steers aside
+  const overlapNene = { ...nene, pos: { x: b.pos.x + 5, y: 776 }, pose: 'stand', speedX: 0 };
+  b = stepBaby(b, overlapNene, bounds, 1 / 30);
+  assert.ok(
+    Math.abs((b.wanderTargetX ?? b.pos.x) - overlapNene.pos.x) >= 50,
+    'baby should politely pick a nearby step-aside target when stationary Nene overlaps it'
+  );
+});
+
+test('transferBabiesToWindow moves active babies onto new window floor with staggered hops', () => {
+  const b1 = {
+    ...createBabyActor('t1', 'core-arch', { x: 300, y: 776 }, 'coding', { kind: 'swarm', accentColor: '#7EA88C' }),
+    phase: 'working',
+    stationX: 300,
+  };
+  const b2 = {
+    ...createBabyActor('t2', 'verifier', { x: 800, y: 776 }, 'running', { kind: 'swarm', accentColor: '#89A3C7' }),
+    phase: 'working',
+    stationX: 800,
+  };
+  const nextBounds = { w: 960, h: 640 };
+  const transferred = transferBabiesToWindow([b1, b2], nextBounds, -1);
+
+  assert.equal(transferred.length, 2);
+  assert.equal(transferred[0].id, 't1');
+  assert.equal(transferred[0].accentColor, '#7EA88C');
+  assert.equal(transferred[0].phase, 'hatch');
+  assert.equal(transferred[0].staggerDelay, 0);
+  assert.ok(transferred[1].staggerDelay > 0, 'second baby should hop in with a slight stagger');
+  assert.ok(transferred[0].stationX >= 42 && transferred[0].stationX <= nextBounds.w - 42);
+  assert.ok(transferred[1].stationX >= 42 && transferred[1].stationX <= nextBounds.w - 42);
 });
 

@@ -37,6 +37,21 @@ public class AgyFocus {
 
   [DllImport("user32.dll")] public static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
 
+  private static bool IsAntigravityProc(string procName) {
+    if (string.IsNullOrEmpty(procName)) return false;
+    string low = procName.Trim().ToLowerInvariant();
+    if (!low.Contains("antigravity")) return false;
+    if (low.Contains("tool") || low.Contains("updater") || low.Contains("update") ||
+        low.Contains("crash") || low.Contains("helper") || low.Contains("broker") ||
+        low.Contains("setup") || low.Contains("install") || low.Contains("daemon") ||
+        low.Contains("server") || low.Contains("plugin")) {
+      return false;
+    }
+    return low == "antigravity" || low == "antigravity ide" || low == "antigravity-ide" ||
+           low == "antigravity_ide" || low == "antigravity app" || low == "antigravity-app" ||
+           low == "antigravity_app" || (low.StartsWith("antigravity") && low.Contains("ide"));
+  }
+
   private static bool IsAntigravityWindow(IntPtr hWnd) {
     if (!IsWindowVisible(hWnd)) return false;
     if (GetWindow(hWnd, 4) != IntPtr.Zero) return false;
@@ -49,7 +64,7 @@ public class AgyFocus {
         procName = p.ProcessName ?? "";
       }
     } catch { }
-    if (procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) < 0) return false;
+    if (!IsAntigravityProc(procName)) return false;
     int len = GetWindowTextLength(hWnd);
     if (len > 0) {
       var sb = new StringBuilder(len + 1);

@@ -78,6 +78,7 @@ export class ThreeRenderer implements Renderer {
   private lastMukaPts: Vec[] = [];
   private prevScissor: ScissorRect | null = null;
   private forceFullClear = true;
+  private lastBehavior = '';
 
   private onFallback?: (reason: string) => void;
   private createSceneFn: typeof createScene;
@@ -438,10 +439,12 @@ export class ThreeRenderer implements Renderer {
     const mukaMovedDist = this.prevMukaHead
       ? Math.hypot(headPtNow.x - this.prevMukaHead.x, headPtNow.y - this.prevMukaHead.y)
       : 0;
+    const isTransfer = frame.behavior === 'transfer';
     const moving =
+      isTransfer ||
       movedDist > 0.15 ||
       mukaMovedDist > 0.4 ||
-      this.babies.some((b) => b.phase !== 'away' && b.phase !== 'home') ||
+      this.babies.some((b) => b.phase !== 'away' && b.phase !== 'home' && b.phase !== 'done') ||
       frame.pose === 'walk' ||
       frame.pose === 'run' ||
       frame.pose === 'climb' ||
@@ -476,7 +479,12 @@ export class ThreeRenderer implements Renderer {
       frame.pose === 'climb' ? (frame.rotation > 0 ? -ACTOR_BOX.halfW : ACTOR_BOX.halfW) : 0;
     const targetOffsetY = frame.pose === 'hang' ? -122 : 0;
 
-    if (!this.hasDrawn || (movedDist > 90 && frame.pose !== 'peek')) {
+    if (isTransfer && this.lastBehavior !== 'transfer') {
+      this.forceFullClear = true;
+    }
+    this.lastBehavior = frame.behavior;
+
+    if (!this.hasDrawn || isTransfer || (movedDist > 90 && frame.pose !== 'peek')) {
       this.smoothOffsetX = targetOffsetX;
       this.smoothOffsetY = targetOffsetY;
       this.smoothVisualX = frame.pos.x;

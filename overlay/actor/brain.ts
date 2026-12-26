@@ -6,6 +6,11 @@ import { createMukaDirector } from './muka-director.ts';
 import { physicsStep } from './physics.ts';
 import { createReflexes, resolveDrop } from './reflexes.ts';
 import {
+  createTransferArrive,
+  createTransferDepart,
+  type TransferHandle,
+} from './transfer.ts';
+import {
   ACTOR_BOX,
   IDLE_PHYS_INPUT,
   type ActorEvent,
@@ -17,6 +22,7 @@ import {
   type Impact,
   type PoseId,
   type Surface,
+  type TransferSpec,
   type Vec,
 } from './types.ts';
 
@@ -33,6 +39,9 @@ export interface BrainHandle {
   getBehaviorIds(): string[];
   startIntro(opts?: IntroOptions): void;
   isIntroActive(): boolean;
+  startTransferDepart(spec: TransferSpec): void;
+  startTransferArrive(spec: TransferSpec): void;
+  isTransferActive(): boolean;
   drainEvents(): ActorEvent[];
   startle(): void;
   requestMukaSpin(): void;
@@ -55,6 +64,7 @@ export function createBrain(rng: () => number): BrainHandle {
   let mukaPoints: Vec[] = [];
   let mukaFacing: 1 | -1 = -1;
   let intro: IntroHandle | null = null;
+  let transfer: TransferHandle | null = null;
   const reflexes = createReflexes(rng);
   const mukaDirector = createMukaDirector(rng);
   const events: ActorEvent[] = [];
@@ -160,6 +170,7 @@ export function createBrain(rng: () => number): BrainHandle {
     // Handle held (dragging) directly without switching behaviors mid-drag.
     if (body.mode === 'held') {
       intro = null;
+      transfer = null;
       const nextBody = physicsStep(body, c.surfaces, IDLE_PHYS_INPUT, dt);
       recordImpact(nextBody.impact, c.now);
       body = stripImpact(nextBody);
@@ -194,6 +205,65 @@ export function createBrain(rng: () => number): BrainHandle {
         behavior: 'held',
         speedX: 0,
         velY: 0,
+      };
+    }
+
+    // Scripted window-to-window transfer (depart leap -> arrive parabolic arc), always running even when forcedId is set.
+    if (transfer) {
+      const res = transfer.step(ctx, dt);
+      body = res.body;
+      prevMode = body.mode;
+      if (res.resetMukaAt) {
+        mukaPoints = createInitialMuka(res.resetMukaAt);
+      }
+      if (res.event) {
+        events.push(res.event);
+      }
+      if (res.pose !== lastPose) {
+        lastPose = res.pose;
+        poseT = 0;
+      } else {
+        poseT += dt;
+      }
+      const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
+      // Omit viewport clamping during depart so Muka ribbon-trails smoothly off the exit edge.
+      const mukaBounds = res.phase === 'depart' ? undefined : c.bounds;
+      mukaPoints = mukaStep(
+        mukaPoints,
+        { pos: res.framePos, facing: body.facing, pose: res.pose, rotation: res.rotation },
+        res.mukaMode,
+        elapsedSec,
+        dt,
+        mukaBounds
+      );
+      if (Math.abs(mukaPoints[0].x - prevHeadX) > 0.25) {
+        mukaFacing = mukaPoints[0].x > prevHeadX ? 1 : -1;
+      }
+      if (res.done) {
+        transfer = null;
+        active = null;
+        lastEvalAt = -Infinity;
+      }
+      const anchorX = Math.max(66, Math.min(c.bounds.w - 66, res.framePos.x));
+      return {
+        pos: { ...res.framePos },
+        facing: body.facing,
+        pose: res.pose,
+        poseT,
+        expr: res.expr,
+        prop: null,
+        rotation: res.rotation,
+        bubbleAnchor: { x: anchorX, y: Math.max(40, res.framePos.y - ACTOR_BOX.height) },
+        muka: {
+          points: clonePoints(mukaPoints),
+          mode: res.mukaMode,
+          facing: mukaFacing,
+        },
+        behavior: 'transfer',
+        speedX: body.vel.x,
+        velY: body.vel.y,
+        propHint: c.propHint ?? c.snap.context?.project?.propHint ?? null,
+        projectArchetype: c.projectArchetype ?? c.snap.context?.project?.archetype ?? null,
       };
     }
 
@@ -548,6 +618,7 @@ export function createBrain(rng: () => number): BrainHandle {
     },
     setHeld(p: Vec) {
       intro = null;
+      transfer = null;
       reflexes.cancel();
       if (!body) {
         body = { pos: { ...p }, vel: { x: 0, y: 0 }, mode: 'held', surfaceId: null, facing: -1 };
@@ -573,11 +644,29 @@ export function createBrain(rng: () => number): BrainHandle {
     },
     startIntro(opts?: IntroOptions) {
       intro = createIntroSequence(opts);
+      transfer = null;
       active = null;
       lastEvalAt = -Infinity;
     },
     isIntroActive() {
       return intro !== null;
+    },
+    startTransferDepart(spec: TransferSpec) {
+      transfer = createTransferDepart(spec);
+      intro = null;
+      reflexes.cancel();
+      active = null;
+      lastEvalAt = -Infinity;
+    },
+    startTransferArrive(spec: TransferSpec) {
+      transfer = createTransferArrive(spec);
+      intro = null;
+      reflexes.cancel();
+      active = null;
+      lastEvalAt = -Infinity;
+    },
+    isTransferActive() {
+      return transfer !== null;
     },
     drainEvents() {
       return events.splice(0, events.length);

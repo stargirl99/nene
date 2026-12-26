@@ -407,3 +407,49 @@ test('reduce uses ev.editLine purely without reading files from disk', () => {
   assert.equal(snap.recentFiles[0].line, 42);
   assert.equal(snap.activeFile?.line, 42);
 });
+
+test('findEditorLaunchSpec respects targetKind (app vs ide) on Windows and macOS with fallback', () => {
+  const localAppData = 'C:\\Users\\sky\\AppData\\Local';
+  const ideExe = 'C:\\Users\\sky\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe';
+  const ideCli = 'C:\\Users\\sky\\AppData\\Local\\Programs\\Antigravity IDE\\resources\\app\\out\\cli.js';
+  const appExe = 'C:\\Users\\sky\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe';
+  const bothPresent = new Set([ideExe, ideCli, appExe]);
+
+  const ideSpec = findEditorLaunchSpec({
+    platform: 'win32',
+    targetKind: 'ide',
+    env: { LOCALAPPDATA: localAppData },
+    existsSync: (p) => bothPresent.has(p),
+  });
+  assert.equal(ideSpec.command, ideExe);
+  assert.deepEqual(ideSpec.prefixArgs, [ideCli]);
+
+  const appSpec = findEditorLaunchSpec({
+    platform: 'win32',
+    targetKind: 'app',
+    env: { LOCALAPPDATA: localAppData },
+    existsSync: (p) => bothPresent.has(p),
+  });
+  assert.equal(appSpec.command, appExe);
+  assert.deepEqual(appSpec.prefixArgs, []);
+
+  // When targetKind is 'app' but only IDE is installed, falls back cleanly to IDE.
+  const fallbackSpec = findEditorLaunchSpec({
+    platform: 'win32',
+    targetKind: 'app',
+    env: { LOCALAPPDATA: localAppData },
+    existsSync: (p) => p === ideExe || p === ideCli,
+  });
+  assert.equal(fallbackSpec.command, ideExe);
+
+  // macOS prefers Antigravity.app when targetKind is 'app'.
+  const macAppBin = '/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity';
+  const macIdeBin = '/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide';
+  const macSpec = findEditorLaunchSpec({
+    platform: 'darwin',
+    targetKind: 'app',
+    env: {},
+    existsSync: (p) => p === macAppBin || p === macIdeBin,
+  });
+  assert.equal(macSpec.command, macAppBin);
+});

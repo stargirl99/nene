@@ -106,3 +106,22 @@ test('classifyUia detects Antigravity IDE active-frame Agent pane when docked ri
   assert.equal(left.approval, true);
 });
 
+test('classifyUia supports Antigravity App single-column chatInput and left-of-center approvals', () => {
+  const win = { x: 0, y: 0, width: 1200, height: 840 };
+  const appEls = [
+    { role: 'Document', name: 'Antigravity', aid: 'RootWebArea', cls: '', rect: [0, 0, 1200, 840] },
+    { role: 'Edit', name: 'Ask Antigravity anything', aid: '', cls: '', rect: [220, 740, 760, 48] },
+    { role: 'Button', name: 'Allow', aid: '', cls: '', rect: [300, 560, 84, 30] },
+  ];
+
+  // In App mode, left-of-center approval button (cx=342, 28.5% width) is detected cleanly
+  const appRes = classifyUia(appEls, win, DEFAULT_UIA_RULES, 1, { targetKind: 'app' });
+  assert.equal(appRes.sidePane, undefined);
+  assert.equal(appRes.chatInput?.x, 220);
+  assert.equal(appRes.approval, true);
+
+  // In IDE mode without sidePane, same left-half button stays ignored to prevent CodeLens false positives
+  const ideRes = classifyUia(appEls, win, DEFAULT_UIA_RULES, 1, { targetKind: 'ide' });
+  assert.equal(ideRes.approval, false);
+});
+

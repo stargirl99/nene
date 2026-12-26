@@ -16,11 +16,13 @@ public class AgyUiaScanner {
   [StructLayout(LayoutKind.Sequential)]
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
+  public delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
@@ -54,12 +56,55 @@ public class AgyUiaScanner {
     return name;
   }
 
-  private static bool IsAntigravityWindow(IntPtr hWnd) {
-    if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd)) return false;
+  private static string ClassifyAntigravityProc(string procName) {
+    if (string.IsNullOrEmpty(procName)) return "";
+    string low = procName.Trim().ToLowerInvariant();
+    if (!low.Contains("antigravity")) return "";
+    if (low.Contains("tool") || low.Contains("updater") || low.Contains("update") ||
+        low.Contains("crash") || low.Contains("helper") || low.Contains("broker") ||
+        low.Contains("setup") || low.Contains("install") || low.Contains("daemon") ||
+        low.Contains("server") || low.Contains("plugin")) {
+      return "";
+    }
+    if (low == "antigravity ide" || low == "antigravity-ide" || low == "antigravity_ide" ||
+        (low.StartsWith("antigravity") && low.Contains("ide"))) {
+      return "ide";
+    }
+    if (low == "antigravity" || low == "antigravity app" || low == "antigravity-app" || low == "antigravity_app") {
+      return "app";
+    }
+    return "";
+  }
+
+  private static string ClassifyAntigravityWindow(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd)) return "";
     uint pid = 0;
     GetWindowThreadProcessId(hWnd, out pid);
-    string procName = GetProcName(pid);
-    return procName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0;
+    return ClassifyAntigravityProc(GetProcName(pid));
+  }
+
+  private static IntPtr FindLargestRenderHost(IntPtr parent) {
+    IntPtr best = IntPtr.Zero;
+    long bestArea = 0;
+    var clsBuf = new StringBuilder(128);
+    EnumChildWindows(parent, (child, lp) => {
+      if (!IsWindowVisible(child)) return true;
+      clsBuf.Clear();
+      int n = GetClassName(child, clsBuf, clsBuf.Capacity);
+      if (n <= 0) return true;
+      if (clsBuf.ToString().Equals("Chrome_RenderWidgetHostHWND", StringComparison.Ordinal)) {
+        RECT r;
+        if (GetWindowRect(child, out r)) {
+          long area = (long)Math.Max(0, r.Right - r.Left) * Math.Max(0, r.Bottom - r.Top);
+          if (area > bestArea) {
+            bestArea = area;
+            best = child;
+          }
+        }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return best;
   }
 
   private static string Esc(string s) {
@@ -87,23 +132,7 @@ public class AgyUiaScanner {
     return false;
   }
 
-  private static string ScanForeground(int maxDepth, int maxNodes) {
-    IntPtr fg = GetForegroundWindow();
-    if (!IsAntigravityWindow(fg)) return null;
-
-    RECT wr;
-    int hr = DwmGetWindowAttribute(fg, 9, out wr, Marshal.SizeOf(typeof(RECT)));
-    if (hr != 0) GetWindowRect(fg, out wr);
-    int winL = wr.Left;
-    int winT = wr.Top;
-    int winW = Math.Max(0, wr.Right - wr.Left);
-    int winH = Math.Max(0, wr.Bottom - wr.Top);
-    if (winW <= 300 || winH <= 200) return null;
-
-    // Root directly at Chrome_RenderWidgetHostHWND in Electron/IDE windows to save 8 Win32 chrome depth levels.
-    IntPtr renderHwnd = FindWindowEx(fg, IntPtr.Zero, "Chrome_RenderWidgetHostHWND", null);
-    IntPtr scanHwnd = renderHwnd != IntPtr.Zero ? renderHwnd : fg;
-
+  private static int WalkFromHwnd(IntPtr scanHwnd, int winL, int winT, int winW, int winH, int maxDepth, int maxNodes, StringBuilder els) {
     // Batch-fetch element + direct children properties in one COM round-trip per expanded parent.
     var cacheReq = new CacheRequest();
     cacheReq.Add(AutomationElement.ControlTypeProperty);
@@ -119,16 +148,17 @@ public class AgyUiaScanner {
       using (cacheReq.Activate()) {
         root = AutomationElement.FromHandle(scanHwnd);
       }
-    } catch { return null; }
-    if (root == null) return null;
+    } catch { return 0; }
+    if (root == null) return 0;
 
     var stack = new Stack<Tuple<AutomationElement, int, bool>>();
     stack.Push(Tuple.Create(root, 0, true));
 
-    var els = new StringBuilder(4096);
+    els.Clear();
     els.Append('[');
     bool first = true;
     int visited = 0;
+    int emitted = 0;
 
     while (stack.Count > 0 && visited < maxNodes) {
       var cur = stack.Pop();
@@ -167,6 +197,7 @@ public class AgyUiaScanner {
       if (AllowedRoles.Contains(role) && area > 400 && inWin) {
         if (!first) els.Append(',');
         first = false;
+        emitted++;
         els.Append("{\"role\":\"").Append(Esc(role))
            .Append("\",\"name\":\"").Append(Esc(name))
            .Append("\",\"aid\":\"").Append(Esc(aid))
@@ -196,9 +227,38 @@ public class AgyUiaScanner {
     }
 
     els.Append(']');
+    return emitted;
+  }
+
+  private static string ScanForeground(int maxDepth, int maxNodes) {
+    IntPtr fg = GetForegroundWindow();
+    string kind = ClassifyAntigravityWindow(fg);
+    if (kind.Length == 0) return null;
+
+    RECT wr;
+    int hr = DwmGetWindowAttribute(fg, 9, out wr, Marshal.SizeOf(typeof(RECT)));
+    if (hr != 0) GetWindowRect(fg, out wr);
+    int winL = wr.Left;
+    int winT = wr.Top;
+    int winW = Math.Max(0, wr.Right - wr.Left);
+    int winH = Math.Max(0, wr.Bottom - wr.Top);
+    if (winW <= 300 || winH <= 200) return null;
+
+    // Search all descendant HWNDs (works for both Electron IDE direct children and nested WebView2 App hosts).
+    IntPtr renderHwnd = FindLargestRenderHost(fg);
+    var els = new StringBuilder(4096);
+    int emitted = 0;
+    if (renderHwnd != IntPtr.Zero) {
+      emitted = WalkFromHwnd(renderHwnd, winL, winT, winW, winH, maxDepth, maxNodes, els);
+    }
+    if (emitted < 5) {
+      emitted = WalkFromHwnd(fg, winL, winT, winW, winH, maxDepth, maxNodes, els);
+    }
+    if (els.Length < 2) return null;
+
     return string.Format(
-      "{{\"win\":{{\"x\":{0},\"y\":{1},\"width\":{2},\"height\":{3}}},\"els\":{4}}}",
-      winL, winT, winW, winH, els.ToString()
+      "{{\"hwnd\":{0},\"kind\":\"{1}\",\"win\":{{\"x\":{2},\"y\":{3},\"width\":{4},\"height\":{5}}},\"els\":{6}}}",
+      fg.ToInt64(), kind, winL, winT, winW, winH, els.ToString()
     );
   }
 
@@ -237,7 +297,7 @@ public class AgyUiaScanner {
 
       sw.Restart();
       string body = null;
-      // Depth 24 from Chrome_RenderWidgetHostHWND reaches depth 32 from window root (catches IDE Agent chatInput & approvals).
+      // Depth 24 from Chrome_RenderWidgetHostHWND reaches depth 32 from window root (catches IDE Agent & App chatInput/approvals).
       try { body = ScanForeground(24, 1400); } catch { body = null; }
       if (body != null) {
         string hash = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(body)));

@@ -12,6 +12,7 @@ const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 const MAX_LINE_SCAN_BYTES = 512 * 1024;
 const WIN_CMD_EXT_RE = /\.(?:cmd|bat)$/i;
 const WIN_EDITOR_CANDIDATES = ['antigravity-ide', 'antigravity', 'code'];
+const WIN_APP_EDITOR_CANDIDATES = ['antigravity', 'antigravity-ide', 'code'];
 
 function normalizeNewlines(str) {
   return String(str || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -208,23 +209,22 @@ function buildSpawnInvocation(spec, rawArgs, env) {
   };
 }
 
-let cachedDefaultEditorSpec = undefined;
-let cachedDefaultEditorEnvKey = '';
+const cachedDefaultEditorSpecs = new Map();
 
 export function clearEditorSpecCache() {
-  cachedDefaultEditorSpec = undefined;
-  cachedDefaultEditorEnvKey = '';
+  cachedDefaultEditorSpecs.clear();
 }
 
 export function findEditorLaunchSpec(opts = {}) {
+  const targetKind = opts.targetKind === 'app' ? 'app' : opts.targetKind === 'ide' ? 'ide' : '';
   const isDefaultCall =
     !opts.platform && !opts.env && !opts.existsSync && !opts.whereSync;
   const env = opts.env || process.env;
-  const envKey = isDefaultCall
-    ? `${env.MUKA_EDITOR_BIN || ''}\0${env.PATH || env.Path || ''}`
+  const cacheKey = isDefaultCall
+    ? `${targetKind || 'auto'}\0${env.MUKA_EDITOR_BIN || ''}\0${env.PATH || env.Path || ''}`
     : '';
-  if (isDefaultCall && cachedDefaultEditorSpec !== undefined && cachedDefaultEditorEnvKey === envKey) {
-    return cachedDefaultEditorSpec;
+  if (isDefaultCall && cachedDefaultEditorSpecs.has(cacheKey)) {
+    return cachedDefaultEditorSpecs.get(cacheKey);
   }
 
   const platform = opts.platform || process.platform;
@@ -233,8 +233,7 @@ export function findEditorLaunchSpec(opts = {}) {
 
   const finish = (spec) => {
     if (isDefaultCall) {
-      cachedDefaultEditorSpec = spec;
-      cachedDefaultEditorEnvKey = envKey;
+      cachedDefaultEditorSpecs.set(cacheKey, spec);
     }
     return spec;
   };
@@ -267,11 +266,19 @@ export function findEditorLaunchSpec(opts = {}) {
       env['ProgramFiles(x86)'] || '',
     ].filter(Boolean);
 
-    const installs = [
-      ['Antigravity IDE', 'Antigravity IDE.exe'],
-      ['Antigravity', 'Antigravity.exe'],
-      ['Microsoft VS Code', 'Code.exe'],
-    ];
+    const installs =
+      targetKind === 'app'
+        ? [
+            ['Antigravity', 'Antigravity.exe'],
+            ['Antigravity IDE', 'Antigravity IDE.exe'],
+            ['Microsoft VS Code', 'Code.exe'],
+          ]
+        : [
+            ['Antigravity IDE', 'Antigravity IDE.exe'],
+            ['Antigravity', 'Antigravity.exe'],
+            ['Microsoft VS Code', 'Code.exe'],
+          ];
+    const pathCandidates = targetKind === 'app' ? WIN_APP_EDITOR_CANDIDATES : WIN_EDITOR_CANDIDATES;
 
     for (const base of roots) {
       for (const [dirName, exeName] of installs) {
@@ -292,7 +299,7 @@ export function findEditorLaunchSpec(opts = {}) {
       }
     }
 
-    const fromPath = resolveOnWinPath(WIN_EDITOR_CANDIDATES, env, existsSync);
+    const fromPath = resolveOnWinPath(pathCandidates, env, existsSync);
     if (fromPath) {
       return finish({
         command: fromPath,
@@ -303,7 +310,7 @@ export function findEditorLaunchSpec(opts = {}) {
     }
 
     if (typeof whereSync === 'function') {
-      for (const name of WIN_EDITOR_CANDIDATES) {
+      for (const name of pathCandidates) {
         const found = whereSync(name);
         if (found) {
           return finish({
@@ -320,17 +327,29 @@ export function findEditorLaunchSpec(opts = {}) {
   }
 
   if (platform === 'darwin') {
-    const macBins = [
-      '/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide',
-      '/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity',
-      '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
-    ];
+    const macBins =
+      targetKind === 'app'
+        ? [
+            '/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity',
+            '/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide',
+            '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
+          ]
+        : [
+            '/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide',
+            '/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity',
+            '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
+          ];
     for (const bin of macBins) {
       if (existsSync(bin)) return finish({ command: bin, prefixArgs: [], extraEnv: null, isCmd: false });
     }
   }
 
-  return finish({ command: 'antigravity-ide', prefixArgs: [], extraEnv: null, isCmd: false });
+  return finish({
+    command: targetKind === 'app' ? 'antigravity' : 'antigravity-ide',
+    prefixArgs: [],
+    extraEnv: null,
+    isCmd: false,
+  });
 }
 
 function prepareOpenFile(target, deps = {}) {
@@ -377,7 +396,8 @@ function prepareOpenFile(target, deps = {}) {
     }
   }
 
-  const spec = findEditorLaunchSpec({ platform, env, existsSync, whereSync: deps.whereSync });
+  const targetKind = target.targetKind || deps.targetKind || '';
+  const spec = findEditorLaunchSpec({ platform, env, existsSync, whereSync: deps.whereSync, targetKind });
   if (!spec || !spec.command) {
     return { ok: false, error: 'editor binary not found' };
   }

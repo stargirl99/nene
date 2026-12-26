@@ -389,7 +389,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
 
       const targetRotZ = -frame.rotation * DEG2RAD;
       lastTargetRotZ = targetRotZ;
-      if (!hasApplied || movedDist > 80) {
+      if (!hasApplied || movedDist > 80 || frame.behavior === 'transfer') {
         rig.root.rotation.z = targetRotZ;
       } else {
         const rotLerp = 1 - Math.exp(-safeDt / 0.045);
@@ -399,7 +399,11 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
 
       // Desk props stay anchored on stationary grounded poses and never skate along during walk/run.
       const grounded = !['climb', 'hang', 'fall', 'held'].includes(frame.pose);
-      const locomoting = frame.pose === 'walk' || frame.pose === 'run' || frame.pose === 'peek';
+      const locomoting =
+        frame.pose === 'walk' ||
+        frame.pose === 'run' ||
+        frame.pose === 'peek' ||
+        frame.behavior === 'transfer';
       rig.setGrounded(grounded);
       rig.props.setDeskMoving(locomoting);
       rig.props.deskHolder.rotation.y = -rig.root.rotation.y;

@@ -470,4 +470,27 @@ test('stream sanitization strips private project context, usage costs, swarm tit
   assert.equal(withKnown.knownAgents[0].active, true);
   assert.deepEqual(withKnown.dismissedBabies, ['w2']);
   assert.deepEqual(withKnown.recalledBabies, ['w1']);
+
+  // lastWorkerEvent replaces label with 'a copy' and preserves turnCompletion / activeWorkersCount
+  const withWorkerEvent = sanitizeSnapshotForStream({
+    state: 'thinking',
+    turnCompletion: 'waiting_for_team',
+    activeWorkersCount: 2,
+    lastWorkerEvent: {
+      id: 'w9',
+      label: 'secret-billing-agent',
+      role: 'arch',
+      kind: 'swarm',
+      status: 'done',
+      remainingWorkers: 2,
+      ts: 12345,
+    },
+  });
+  const evJson = JSON.stringify(withWorkerEvent);
+  assert.ok(!evJson.includes('secret-billing-agent'));
+  assert.equal(withWorkerEvent.turnCompletion, 'waiting_for_team');
+  assert.equal(withWorkerEvent.activeWorkersCount, 2);
+  assert.equal(withWorkerEvent.lastWorkerEvent.label, 'a copy');
+  assert.equal(withWorkerEvent.lastWorkerEvent.status, 'done');
+  assert.equal(withWorkerEvent.lastWorkerEvent.remainingWorkers, 2);
 });

@@ -7,7 +7,13 @@ import { digestError, extractErrorLocation } from './error-digest.mjs';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
 import { normalizeNoteDailyStars, normalizeNotes } from './notes.mjs';
 import { resolveProjectContext } from './project-context.mjs';
-import { DEPART_GRACE_MS, readSwarmSnapshot } from './swarm-watcher.mjs';
+import {
+  DEPART_GRACE_MS,
+  WORKER_EVENT_HOLD_MS,
+  countActiveWorkers,
+  markBabyHome,
+  readSwarmSnapshot,
+} from './swarm-watcher.mjs';
 import { updateUsageMetrics } from './usage-metrics.mjs';
 import { extractFileTarget, toWorkItem } from './work-items.mjs';
 import {
@@ -46,10 +52,12 @@ import {
 const cmdErrorCache = new Map();
 const MAX_CMD_ERROR_CACHE = 128;
 const snapshotMemCache = new Map();
+const waitingTeamSawWorkers = new Map();
 
 export function clearStateCaches() {
   cmdErrorCache.clear();
   snapshotMemCache.clear();
+  waitingTeamSawWorkers.clear();
 }
 
 export function enrichCommandErrors(commands, workspacePath = '') {
@@ -109,10 +117,22 @@ export function hydrateSnapshot(snap, opts = {}) {
   }
 
   const now = typeof hydrated.now === 'number' ? hydrated.now : Date.now();
+  const homedMap = opts.rawState?.homedBabies;
+  const recentHomed = new Map();
+  if (homedMap && typeof homedMap === 'object') {
+    for (const [cid, hts] of Object.entries(homedMap)) {
+      if (typeof hts === 'number' && now - hts <= 10 * 60 * 1000) {
+        recentHomed.set(cid, hts);
+        markBabyHome(hydrated.activeConv || '', cid, hts);
+      }
+    }
+  }
+
   const swarmRes = readSwarmSnapshot({
     transcriptPath: hydrated.transcriptPath || '',
     activeConv: hydrated.activeConv || '',
     existingBabies: hydrated.babies,
+    homedIds: recentHomed,
     now,
     brainRoots: opts.brainRoots,
   });
@@ -177,6 +197,107 @@ export function hydrateSnapshot(snap, opts = {}) {
   hydrated.knownAgents = Array.from(knownMap.values()).slice(0, 16);
   hydrated.dismissedBabies = Array.from(dismissedSet);
   hydrated.recalledBabies = Array.from(recalledSet);
+
+  const activeWorkersCount = countActiveWorkers(mergedBabies);
+  const reducerWorkerEv =
+    hydrated.lastWorkerEvent && now - (hydrated.lastWorkerEvent.ts || 0) <= WORKER_EVENT_HOLD_MS
+      ? hydrated.lastWorkerEvent
+      : null;
+  const swarmWorkerEv =
+    swarmRes.lastWorkerEvent && now - (swarmRes.lastWorkerEvent.ts || 0) <= WORKER_EVENT_HOLD_MS
+      ? swarmRes.lastWorkerEvent
+      : null;
+  let lastWorkerEvent = null;
+  if (swarmWorkerEv && reducerWorkerEv) {
+    lastWorkerEvent =
+      (swarmWorkerEv.ts || 0) >= (reducerWorkerEv.ts || 0)
+        ? swarmWorkerEv
+        : { ...reducerWorkerEv, remainingWorkers: activeWorkersCount };
+  } else if (swarmWorkerEv) {
+    lastWorkerEvent = swarmWorkerEv;
+  } else if (reducerWorkerEv) {
+    lastWorkerEvent = { ...reducerWorkerEv, remainingWorkers: activeWorkersCount };
+  }
+
+  const rawWaitingTeam = Boolean(opts.rawState?.parentTurnWaitingTeam || hydrated.parentTurnWaitingTeam);
+  const rawStopReason = opts.rawState?.lastStopReason || hydrated.lastStopReason || '';
+  const waitSinceTs = opts.rawState?.liveUpdatedAt || hydrated.liveUpdatedAt || 0;
+  const waitingNoWorkersExpired = waitSinceTs > 0 && now - waitSinceTs > WAITING_TEAM_NO_WORKERS_MS;
+  const convScope = hydrated.activeConv || '__default__';
+  if (!rawWaitingTeam && rawStopReason !== 'done') {
+    waitingTeamSawWorkers.delete(convScope);
+  }
+  if (activeWorkersCount > 0 && (rawWaitingTeam || hydrated.state === 'celebrating' || rawStopReason === 'done')) {
+    waitingTeamSawWorkers.set(convScope, { sawAt: now, completedAt: 0 });
+    if (waitingTeamSawWorkers.size > 32) {
+      const oldest = waitingTeamSawWorkers.keys().next().value;
+      if (oldest !== undefined) waitingTeamSawWorkers.delete(oldest);
+    }
+  }
+
+  let turnCompletion = 'idle';
+  if (hydrated.isPreview) {
+    turnCompletion = 'idle';
+  } else if (hydrated.state === 'error') {
+    turnCompletion = 'error';
+  } else if (rawStopReason === 'canceled' && hydrated.state === 'idle') {
+    turnCompletion = 'canceled';
+  } else if (
+    activeWorkersCount > 0 &&
+    (hydrated.state === 'celebrating' || rawWaitingTeam || rawStopReason === 'done')
+  ) {
+    hydrated.state = 'delegating';
+    hydrated.lockedIn = true;
+    hydrated.detail = `waiting on ${activeWorkersCount} ${activeWorkersCount === 1 ? 'copy' : 'copies'}`;
+    hydrated.reasoning = 'parent turn paused while copies keep working.';
+    turnCompletion = 'waiting_for_team';
+  } else if (
+    (rawWaitingTeam || (rawStopReason === 'done' && waitingTeamSawWorkers.has(convScope))) &&
+    activeWorkersCount === 0
+  ) {
+    const tracker = waitingTeamSawWorkers.get(convScope);
+    if (tracker) {
+      if (!tracker.completedAt) tracker.completedAt = now;
+      if (now - tracker.completedAt <= CELEBRATE_HOLD_MS) {
+        turnCompletion = 'all_done';
+        hydrated.state = 'celebrating';
+        hydrated.lockedIn = false;
+        hydrated.detail = 'all copies wrapped up!';
+        hydrated.reasoning = 'all active copies finished cleanly.';
+      } else {
+        turnCompletion = 'idle';
+        hydrated.state = 'idle';
+        hydrated.lockedIn = false;
+        hydrated.detail = 'resting after all copies finished';
+        hydrated.reasoning = '';
+      }
+    } else if (waitingNoWorkersExpired) {
+      turnCompletion = 'idle';
+      hydrated.lockedIn = false;
+      if (hydrated.state !== 'sleeping') {
+        hydrated.state = 'idle';
+        hydrated.detail = 'standing by at the desk';
+        hydrated.reasoning = '';
+      }
+    } else {
+      turnCompletion = 'waiting_for_team';
+      if (hydrated.state === 'celebrating' || hydrated.state === 'idle') {
+        hydrated.state = 'delegating';
+        hydrated.lockedIn = true;
+        hydrated.detail = 'waiting on copies...';
+      }
+    }
+  } else if (hydrated.state === 'celebrating') {
+    turnCompletion = 'all_done';
+  } else if (ACTIVE_TASK_STATES.has(hydrated.state)) {
+    turnCompletion = 'active';
+  } else {
+    turnCompletion = 'idle';
+  }
+
+  hydrated.turnCompletion = turnCompletion;
+  hydrated.activeWorkersCount = activeWorkersCount;
+  hydrated.lastWorkerEvent = lastWorkerEvent;
 
   if (opts.stateRef && hydrated.activeConv && swarmRes.childIds.length) {
     opts.stateRef.children = opts.stateRef.children || {};
@@ -405,6 +526,7 @@ export const SLEEP_IDLE_MS = 3 * 60 * 1000;
 export const CELEBRATE_HOLD_MS = 14 * 1000;
 export const ERROR_HOLD_MS = 22 * 1000;
 export const REACTION_HOLD_MS = 4500;
+export const WAITING_TEAM_NO_WORKERS_MS = 45 * 1000;
 
 function dirActivityMtime(dir) {
   let latest = 0;
@@ -459,6 +581,12 @@ export function createDefaultState(now = Date.now()) {
     children: {},
     babies: {},
     lastSpawnAt: {},
+    sessions: {},
+    homedBabies: {},
+    parentTurnWaitingTeam: false,
+    lastStopFullyIdle: null,
+    lastStopReason: '',
+    lastWorkerEvent: null,
     work: {},
     commands: {},
     notes: [],
@@ -596,6 +724,13 @@ function hydrateState(parsed) {
     children: { ...(parsed.children || {}) },
     babies: parsed.babies && typeof parsed.babies === 'object' ? structuredClone(parsed.babies) : {},
     lastSpawnAt: { ...(parsed.lastSpawnAt || {}) },
+    sessions: parsed.sessions && typeof parsed.sessions === 'object' ? structuredClone(parsed.sessions) : {},
+    homedBabies: parsed.homedBabies && typeof parsed.homedBabies === 'object' ? { ...parsed.homedBabies } : {},
+    parentTurnWaitingTeam: Boolean(parsed.parentTurnWaitingTeam),
+    lastStopFullyIdle: typeof parsed.lastStopFullyIdle === 'boolean' ? parsed.lastStopFullyIdle : null,
+    lastStopReason: typeof parsed.lastStopReason === 'string' ? parsed.lastStopReason : '',
+    lastWorkerEvent:
+      parsed.lastWorkerEvent && typeof parsed.lastWorkerEvent === 'object' ? { ...parsed.lastWorkerEvent } : null,
     work,
     commands,
     notes: normalizeNotes(parsed.notes),
@@ -1050,6 +1185,21 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
   const sinceUpdate = now - (state.liveUpdatedAt || now);
   const sinceActivity = now - (state.lastActivityAt || now);
 
+  const activeBabies = {};
+  for (const [id, b] of Object.entries(state.babies || {})) {
+    if (!b || typeof b !== 'object') continue;
+    const expired = now - (b.spawnedAt || 0) > BABY_TIMEOUT_MS;
+    const departed = b.phase === 'returning' && b.returningAt > 0 && now - b.returningAt > DEPART_GRACE_MS;
+    const phase = expired || departed ? 'home' : b.phase || 'hatch';
+    if (phase === 'home') continue;
+    activeBabies[id] = { ...b, phase };
+  }
+  const derivedActiveWorkers = countActiveWorkers(activeBabies);
+  const waitingNoWorkersTimedOut =
+    Boolean(state.parentTurnWaitingTeam) &&
+    derivedActiveWorkers === 0 &&
+    sinceUpdate > WAITING_TEAM_NO_WORKERS_MS;
+
   if (state.previewState && PET_STATES.includes(state.previewState)) {
     effectiveState = state.previewState;
     effectiveDetail = `previewing ${state.previewState} pose`;
@@ -1064,9 +1214,14 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
       effectiveState = 'idle';
       effectiveDetail = 'taking a breath after that error';
       effectiveReasoning = '';
+    } else if (waitingNoWorkersTimedOut) {
+      effectiveState = 'idle';
+      effectiveDetail = 'standing by at the desk';
+      effectiveReasoning = '';
     } else if (
       effectiveState !== 'idle' &&
       effectiveState !== 'sleeping' &&
+      !state.parentTurnWaitingTeam &&
       sinceUpdate > 95 * 1000
     ) {
       // Recover if a Stop hook was skipped (e.g. abrupt cancel).
@@ -1109,16 +1264,6 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
     now,
   });
 
-  const activeBabies = {};
-  for (const [id, b] of Object.entries(state.babies || {})) {
-    if (!b || typeof b !== 'object') continue;
-    const expired = now - (b.spawnedAt || 0) > BABY_TIMEOUT_MS;
-    const departed = b.phase === 'returning' && b.returningAt > 0 && now - b.returningAt > DEPART_GRACE_MS;
-    const phase = expired || departed ? 'home' : b.phase || 'hatch';
-    if (phase === 'home') continue;
-    activeBabies[id] = { ...b, phase };
-  }
-
   return {
     now,
     names: state.names,
@@ -1156,6 +1301,27 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
     recentFiles: Array.isArray(state.recentFiles) ? state.recentFiles : [],
     turnDots: Array.isArray(state.turnDots) ? state.turnDots : [],
     turnStartedAt: state.turnStartedAt || 0,
+    liveUpdatedAt: state.liveUpdatedAt || 0,
+    parentTurnWaitingTeam: Boolean(state.parentTurnWaitingTeam),
+    lastStopReason: state.lastStopReason || '',
+    activeWorkersCount: derivedActiveWorkers,
+    lastWorkerEvent:
+      state.lastWorkerEvent && now - (state.lastWorkerEvent.ts || 0) <= WORKER_EVENT_HOLD_MS
+        ? state.lastWorkerEvent
+        : null,
+    turnCompletion: isPreview
+      ? 'idle'
+      : effectiveState === 'error'
+        ? 'error'
+        : state.lastStopReason === 'canceled' && effectiveState === 'idle'
+          ? 'canceled'
+          : state.parentTurnWaitingTeam && !waitingNoWorkersTimedOut
+            ? 'waiting_for_team'
+            : effectiveState === 'celebrating'
+              ? 'all_done'
+              : ACTIVE_TASK_STATES.has(effectiveState)
+                ? 'active'
+                : 'idle',
     babies: activeBabies,
     log: (state.log || []).slice(0, MAX_LOG_ENTRIES),
   };

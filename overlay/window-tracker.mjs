@@ -19,6 +19,8 @@ export class AntigravityWindowTracker extends EventEmitter {
     this.retryTimer = null;
     this.retryMs = 500;
     this.lastHwnd = 0;
+    this.lastKind = 'ide';
+    this.windows = [];
     this.preferredWs = '';
     this._focusWaiters = [];
   }
@@ -110,6 +112,12 @@ export class AntigravityWindowTracker extends EventEmitter {
           }
           if (typeof parsed?.hwnd === 'number' && parsed.hwnd > 0) {
             this.lastHwnd = parsed.hwnd;
+          }
+          if (parsed?.kind === 'app' || parsed?.kind === 'ide') {
+            this.lastKind = parsed.kind;
+          }
+          if (Array.isArray(parsed?.windows)) {
+            this.windows = parsed.windows;
           }
           this.emit('update', parsed);
         } catch {

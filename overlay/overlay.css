@@ -2063,6 +2063,17 @@ body.stream-mode .interactive {
   opacity: 1;
 }
 
+/* Smooth fade of floating overlay UI during window-to-window transfer */
+body.is-transferring .thought-bubble,
+body.is-transferring .work-stack,
+body.is-transferring .recap-pill,
+body.is-transferring .ctx-warn-pill,
+body.is-transferring .sprint-chip {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms var(--ease);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .recap-pill {
     transition: opacity 160ms var(--ease), border-color 140ms var(--ease);

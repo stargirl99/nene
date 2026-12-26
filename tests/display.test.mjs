@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dockBounds, pickDisplay } from '../overlay/display.mjs';
+import {
+  computeTransferDirection,
+  dockBounds,
+  oppositeEdge,
+  pickDisplay,
+} from '../overlay/display.mjs';
 
 test('picks correct monitor for side-by-side and negative-x left monitor', () => {
   const displays = [
@@ -53,5 +58,25 @@ test('nearest display picks closest edge when point is in gap or outside all dis
   assert.equal(pickDisplay(displays, { x: 1940, y: 500 }).id, 1);
   assert.equal(pickDisplay(displays, { x: 2005, y: 500 }).id, 2);
   assert.equal(pickDisplay(displays, { x: 5000, y: -200 }).id, 2);
+});
+
+test('computeTransferDirection and oppositeEdge handle side-by-side, stacked, and overlapping App/IDE windows', () => {
+  const leftWin = { x: 0, y: 0, width: 960, height: 1000 };
+  const rightWin = { x: 960, y: 0, width: 960, height: 1000 };
+  const lowerWin = { x: 0, y: 540, width: 960, height: 500 };
+
+  assert.equal(computeTransferDirection(leftWin, rightWin), 'right');
+  assert.equal(computeTransferDirection(rightWin, leftWin), 'left');
+  assert.equal(computeTransferDirection(leftWin, lowerWin), 'down');
+  assert.equal(computeTransferDirection(lowerWin, leftWin), 'up');
+
+  // Overlapping maximized windows pick intuitive IDE <-> App directional hop
+  assert.equal(computeTransferDirection(leftWin, leftWin, 'ide', 'app'), 'right');
+  assert.equal(computeTransferDirection(leftWin, leftWin, 'app', 'ide'), 'left');
+
+  assert.equal(oppositeEdge('right'), 'left');
+  assert.equal(oppositeEdge('left'), 'right');
+  assert.equal(oppositeEdge('down'), 'top');
+  assert.equal(oppositeEdge('up'), 'bottom');
 });
 

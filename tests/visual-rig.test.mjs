@@ -470,10 +470,19 @@ test('SvgRenderer wires all new items, hides moving desk props, and hitTests wit
     assert.equal(nodesById.get('ov-glasses')?.getAttribute('visibility'), 'visible');
     assert.equal(nodesById.get('ov-hp-neck')?.getAttribute('visibility'), 'hidden');
     assert.equal(nodesById.get('ov-desk-props')?.getAttribute('visibility'), 'visible');
+    assert.equal(nodesById.get('ov-desk-props')?.style.display, '');
+    // Active child uses 'inherit' so hiding parent #ov-desk-props never leaks a floating desk prop in SVG
+    assert.equal(nodesById.get('ov-desk-cat')?.getAttribute('visibility'), 'inherit');
 
-    // Walking hides desk props so they never skate
+    // Walking hides desk props via both visibility and display:none so they never skate
     renderer.draw({ ...frame, pose: 'walk', prop: null, expr: 'default' }, { state: 'idle', mood: 80 }, 0.016);
     assert.equal(nodesById.get('ov-desk-props')?.getAttribute('visibility'), 'hidden');
+    assert.equal(nodesById.get('ov-desk-props')?.style.display, 'none');
+
+    // Transfer squat/land also hides desk props so they never float mid-transfer
+    renderer.draw({ ...frame, pose: 'land', behavior: 'transfer', prop: null }, { state: 'idle', mood: 80 }, 0.016);
+    assert.equal(nodesById.get('ov-desk-props')?.getAttribute('visibility'), 'hidden');
+    assert.equal(nodesById.get('ov-desk-props')?.style.display, 'none');
 
     // Analytical hitTest works cleanly with zero getBoundingClientRect calls
     assert.equal(renderer.hitTest({ x: 640, y: 660 }), 'nene');

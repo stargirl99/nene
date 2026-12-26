@@ -11,8 +11,62 @@ export const MAX_RECENT_FILES = 20;
 export const MAX_WORK_CONVS = 12;
 export const MAX_COMMAND_CONVS = 12;
 export const MAX_TRACKED_CONVS = 32;
+export const MAX_SESSIONS = 8;
+export const MAX_HOMED_BABIES = 24;
 export const CONV_IDLE_SWITCH_MS = 20 * 1000;
 export const SUBAGENT_WINDOW_MS = 60 * 1000;
+
+function normalizeWsPath(p) {
+  if (typeof p !== 'string' || !p.trim()) return '';
+  let s = p.trim();
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/\//i, '');
+    if (/^\/[A-Za-z]:/.test(s)) s = s.slice(1);
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      // keep raw
+    }
+  }
+  s = s.replace(/\\/g, '/').replace(/\/+$/, '');
+  return /^[A-Za-z]:/.test(s) ? s.toLowerCase() : s;
+}
+
+function countRemainingActiveBabies(babies, excludeId = '') {
+  if (!babies || typeof babies !== 'object') return 0;
+  let count = 0;
+  for (const [id, b] of Object.entries(babies)) {
+    if (!b || typeof b !== 'object' || id === excludeId) continue;
+    if (b.recalled) continue;
+    if (b.phase === 'returning' || b.phase === 'home' || b.phase === 'done') continue;
+    if (b.workerStatus === 'done' || b.workerStatus === 'killed') continue;
+    if ((b.role === 'monitor' || b.role === 'narrator') && b.workerStatus === 'waiting') continue;
+    count += 1;
+  }
+  return count;
+}
+
+function recordSessionMeta(next, conv, ev, ts) {
+  if (!conv) return;
+  next.sessions = next.sessions || {};
+  const prev = next.sessions[conv] || {};
+  const updated = {
+    ws: ev.ws || prev.ws || '',
+    transcript: ev.transcript || prev.transcript || '',
+    lastModel: (typeof ev.model === 'string' && ev.model) || prev.lastModel || '',
+    lastPrompt: ev.prompt || prev.lastPrompt || '',
+    lastActivityAt: ts,
+  };
+  delete next.sessions[conv];
+  next.sessions[conv] = updated;
+  const keys = Object.keys(next.sessions);
+  while (keys.length > MAX_SESSIONS) {
+    const victim = keys.find((k) => k !== next.activeConv);
+    if (!victim) break;
+    delete next.sessions[victim];
+    keys.splice(keys.indexOf(victim), 1);
+  }
+}
 
 export const SNACKS = {
   pocky: {
@@ -466,20 +520,39 @@ function reduceCare(next, ev) {
   if (action === 'baby_returning' || action === 'baby_return') {
     const childId = typeof care.childId === 'string' ? care.childId.trim() : '';
     if (childId && next.babies?.[childId] && next.babies[childId].phase !== 'home') {
-      const isErr = care.resultStatus === 'error' || care.error;
-      next.babies[childId].phase = 'returning';
-      next.babies[childId].workerStatus = 'done';
-      next.babies[childId].state = isErr ? 'error' : 'celebrating';
-      next.babies[childId].resultStatus = isErr ? 'error' : 'ok';
-      next.babies[childId].returningAt = ts;
+      const isErr = care.resultStatus === 'error' || Boolean(care.error);
+      const baby = next.babies[childId];
+      baby.phase = 'returning';
+      baby.workerStatus = 'done';
+      baby.state = isErr ? 'error' : 'celebrating';
+      baby.resultStatus = isErr ? 'error' : 'ok';
+      baby.returningAt = ts;
+      next.lastWorkerEvent = {
+        id: childId,
+        label: baby.label || 'Helper',
+        role: baby.role || 'helper',
+        kind: baby.kind || 'subagent',
+        status: isErr ? 'error' : 'done',
+        remainingWorkers: countRemainingActiveBabies(next.babies, childId),
+        ts,
+      };
     }
     return next;
   }
 
   if (action === 'baby_home') {
     const childId = typeof care.childId === 'string' ? care.childId.trim() : '';
-    if (childId && next.babies?.[childId]) {
-      delete next.babies[childId];
+    if (childId) {
+      if (next.babies?.[childId]) {
+        delete next.babies[childId];
+      }
+      next.homedBabies = next.homedBabies || {};
+      delete next.homedBabies[childId];
+      next.homedBabies[childId] = ts;
+      const homedKeys = Object.keys(next.homedBabies);
+      while (homedKeys.length > MAX_HOMED_BABIES) {
+        delete next.homedBabies[homedKeys.shift()];
+      }
     }
     return next;
   }
@@ -797,6 +870,8 @@ function reduceInPlace(next, ev) {
   next.children = next.children || {};
   next.babies = next.babies || {};
   next.lastSpawnAt = next.lastSpawnAt || {};
+  next.sessions = next.sessions || {};
+  next.homedBabies = next.homedBabies || {};
   next.work = next.work || {};
   next.commands = next.commands || {};
   next.notes = Array.isArray(next.notes) ? next.notes : [];
@@ -825,10 +900,22 @@ function reduceInPlace(next, ev) {
   if (conv) {
     if (!next.activeConv) {
       next.activeConv = conv;
+      recordSessionMeta(next, conv, ev, ts);
     } else if (conv !== next.activeConv) {
       const activeSpawnAt = next.lastSpawnAt[next.activeConv] || 0;
-      const isKnownChild = Boolean(next.children[conv]);
-      const looksLikeSubagent = activeSpawnAt > 0 && ts - activeSpawnAt <= SUBAGENT_WINDOW_MS;
+      const evWs = normalizeWsPath(ev.ws);
+      const curWs = normalizeWsPath(next.workspacePath);
+      const hasDifferentWs = Boolean(evWs && curWs && evWs !== curWs);
+      const isKnownChild = Boolean(next.children[conv]) && !hasDifferentWs;
+      const isKnownRoot = Boolean(next.sessions[conv]) && !next.children[conv];
+      const isFreshRootTurn = ev.kind === 'session';
+      const looksLikeSubagent =
+        !hasDifferentWs &&
+        !isKnownRoot &&
+        !isFreshRootTurn &&
+        activeSpawnAt > 0 &&
+        ts - activeSpawnAt <= SUBAGENT_WINDOW_MS;
+
       if (isKnownChild || looksLikeSubagent) {
         if (!next.children[conv]) {
           next.children[conv] = next.activeConv;
@@ -840,6 +927,7 @@ function reduceInPlace(next, ev) {
         ownsLive = false;
         isChildConv = true;
       } else {
+        recordSessionMeta(next, conv, ev, ts);
         const isExplicitNewTurn =
           ev.kind === 'session' || (ev.kind === 'invoke' && Number(ev.inv || 0) === 0);
         const activeIdle = !ACTIVE_TASK_STATES.has(next.liveState);
@@ -850,6 +938,8 @@ function reduceInPlace(next, ev) {
           ownsLive = false;
         }
       }
+    } else {
+      recordSessionMeta(next, conv, ev, ts);
     }
   }
 
@@ -866,10 +956,25 @@ function reduceInPlace(next, ev) {
         next.babies[conv].state = 'error';
       }
     } else if (ev.kind === 'stop') {
-      if (conv && next.babies[conv]) {
-        next.babies[conv].phase = 'returning';
-        next.babies[conv].state = ev.error || ev.reason === 'ERROR' ? 'error' : 'celebrating';
-        next.babies[conv].returningAt = ts;
+      const isErr = Boolean(ev.error || ev.reason === 'ERROR' || ev.status === 'error');
+      const baby = conv ? next.babies[conv] : null;
+      if (baby) {
+        baby.phase = 'returning';
+        baby.workerStatus = 'done';
+        baby.state = isErr ? 'error' : 'celebrating';
+        baby.resultStatus = isErr ? 'error' : 'ok';
+        baby.returningAt = ts;
+      }
+      if (conv) {
+        next.lastWorkerEvent = {
+          id: conv,
+          label: baby?.label || 'Helper',
+          role: baby?.role || 'helper',
+          kind: baby?.kind || 'subagent',
+          status: isErr ? 'error' : 'done',
+          remainingWorkers: countRemainingActiveBabies(next.babies, conv),
+          ts,
+        };
       }
     }
     next.lastActivityAt = ts;
@@ -881,6 +986,9 @@ function reduceInPlace(next, ev) {
       next.turnDots = [];
       next.pendingRunCmdAt = 0;
       next.turnStartedAt = 0;
+      next.parentTurnWaitingTeam = false;
+      next.lastStopFullyIdle = null;
+      next.lastStopReason = '';
     }
     next.activeConvUpdatedAt = ts;
     if (ev.transcript) next.transcriptPath = ev.transcript;
@@ -907,6 +1015,9 @@ function reduceInPlace(next, ev) {
       next.turnDots = [];
       next.turnStartedAt = 0;
       next.pendingRunCmdAt = 0;
+      next.parentTurnWaitingTeam = false;
+      next.lastStopFullyIdle = null;
+      next.lastStopReason = '';
     }
     logEvent = 'SessionStart';
     shouldLog = true;
@@ -915,6 +1026,9 @@ function reduceInPlace(next, ev) {
     nextState = 'thinking';
     if (ownsLive) {
       next.pendingRunCmdAt = 0;
+      next.parentTurnWaitingTeam = false;
+      next.lastStopFullyIdle = null;
+      next.lastStopReason = '';
       if (inv === 0) {
         next.turnDots = [];
         next.turnStartedAt = ts;
@@ -965,6 +1079,8 @@ function reduceInPlace(next, ev) {
       next.stats.toolStarsToday = (next.stats.toolStarsToday || 0) + toolStars;
     }
     if (ownsLive) {
+      next.parentTurnWaitingTeam = false;
+      next.lastStopReason = '';
       next.turnDots = [...next.turnDots, { error: false }].slice(-48);
       if (String(toolName).toLowerCase().includes('run_command')) {
         next.pendingRunCmdAt = ts;
@@ -1113,6 +1229,11 @@ function reduceInPlace(next, ev) {
         }
       }
     }
+    const isWaitingTeamStop =
+      !isErrStop &&
+      reason !== 'USER_CANCELED' &&
+      (ev.fullyIdle === false || reason === 'TERMINAL_CUSTOM_HOOK');
+
     if (reason === 'ERROR' || errText) {
       const safeErr = errText ? redact(errText).text : '';
       nextState = 'error';
@@ -1123,14 +1244,45 @@ function reduceInPlace(next, ev) {
       next.stats.errorsSurvived = (next.stats.errorsSurvived || 0) + 1;
       next.stats.errorsRecovered = Math.max(next.stats.errorsRecovered || 0, next.stats.errorsSurvived);
       next.stats.streak = 0;
+      if (ownsLive) {
+        next.parentTurnWaitingTeam = false;
+        next.lastStopFullyIdle = true;
+        next.lastStopReason = 'error';
+      }
+      logEvent = 'Stop';
+      shouldLog = true;
     } else if (reason === 'USER_CANCELED') {
       nextState = 'idle';
       nextDetail = 'paused — back to wandering';
       nextReasoning = '';
+      if (ownsLive) {
+        next.parentTurnWaitingTeam = false;
+        next.lastStopFullyIdle = true;
+        next.lastStopReason = 'canceled';
+      }
+      logEvent = 'Stop';
+      shouldLog = true;
+    } else if (isWaitingTeamStop) {
+      // Intermediate coordinator pause (e.g. swarm_wait or fullyIdle: false) while copies still run.
+      nextState = 'thinking';
+      nextDetail = 'waiting on copies...';
+      nextReasoning = 'parent turn paused while copies keep working.';
+      if (ownsLive) {
+        next.parentTurnWaitingTeam = true;
+        next.lastStopFullyIdle = false;
+        next.lastStopReason = 'waiting_team';
+      }
+      logEvent = 'Stop';
+      shouldLog = false;
     } else {
       nextState = 'celebrating';
       nextDetail = 'task wrapped up cleanly!';
       nextReasoning = 'all steps finished cleanly — going back to stroll in a moment.';
+      if (ownsLive) {
+        next.parentTurnWaitingTeam = false;
+        next.lastStopFullyIdle = true;
+        next.lastStopReason = 'done';
+      }
       next.stats.tasksCompleted = (next.stats.tasksCompleted || 0) + 1;
       next.stats.streak = (next.stats.streak || 0) + 1;
       next.stats.affection = clamp((next.stats.affection || 70) + 2, 0, 100);
@@ -1150,9 +1302,9 @@ function reduceInPlace(next, ev) {
         cleanTurnTools,
         cleanTurnErrors,
       });
+      logEvent = 'Stop';
+      shouldLog = true;
     }
-    logEvent = 'Stop';
-    shouldLog = true;
   }
 
   next.lastActivityAt = ts;

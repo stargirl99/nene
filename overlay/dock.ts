@@ -11,7 +11,15 @@ import type {
   SwarmSummary,
   UsageMetricsSnapshot,
 } from './actor/types.ts';
-import { STATE_LABELS } from './bubble-copy.ts';
+import {
+  STATE_LABELS,
+  countWorkingBabies,
+  formatWaitingOnCopies,
+  formatWorkerDoneLine,
+  isWaitingOnTeam,
+  type TurnCompletionKind,
+  type WorkerEventInfo,
+} from './bubble-copy.ts';
 import { mountDockPortrait, type DockPortraitOutfit } from './dock-portrait.ts';
 import { formatLongRunningBadge } from './momentum.mjs';
 import { pickBabyAccentColor } from './render/types.ts';
@@ -58,6 +66,9 @@ interface DockSnapshot {
   knownAgents?: KnownAgentRecord[];
   dismissedBabies?: string[];
   recalledBabies?: string[];
+  turnCompletion?: TurnCompletionKind;
+  activeWorkersCount?: number;
+  lastWorkerEvent?: WorkerEventInfo | null;
   swarm?: SwarmSummary;
   context?: ProjectContextSnapshot;
   usage?: UsageMetricsSnapshot;
@@ -449,7 +460,10 @@ function render() {
   const snap = latestSnap;
   if (!snap) return;
 
-  const stateKey = (snap.state || 'idle') as MascotStateId;
+  const rawStateKey = (snap.state || 'idle') as MascotStateId;
+  const workingCount = countWorkingBabies(snap);
+  const waitingOnTeam = isWaitingOnTeam(snap);
+  const stateKey: MascotStateId = waitingOnTeam ? 'delegating' : rawStateKey;
   const longBadge = !focusMode ? formatLongRunningBadge(snap.longRunningMs ?? 0) : '';
   cardEl.dataset.state = stateKey;
   cardEl.dataset.approval = snap.awaitingApproval ? 'true' : 'false';
@@ -499,11 +513,21 @@ function render() {
     return;
   }
 
-  const rawReason = snap.reasoning || snap.detail || COPY.dockIdle;
+  const freshWorkerEv =
+    snap.lastWorkerEvent && Date.now() - snap.lastWorkerEvent.ts <= 8000 ? snap.lastWorkerEvent : null;
+  const rawReason = waitingOnTeam
+    ? freshWorkerEv
+      ? formatWorkerDoneLine(freshWorkerEv, false)
+      : formatWaitingOnCopies(workingCount)
+    : freshWorkerEv && workingCount > 0 && !snap.reasoning
+      ? formatWorkerDoneLine(freshWorkerEv, false)
+      : snap.reasoning || snap.detail || COPY.dockIdle;
   reasonEl.textContent =
-    narrationMode === 'cozy'
-      ? narrateDetail('cozy', stateKey, rawReason, snap.tool || '')
-      : rawReason;
+    waitingOnTeam || (freshWorkerEv && workingCount > 0 && !snap.reasoning)
+      ? rawReason
+      : narrationMode === 'cozy'
+        ? narrateDetail('cozy', stateKey, rawReason, snap.tool || '')
+        : rawReason;
 
   const merged = [...(snap.work || []), ...(snap.commands || [])].sort(
     (a, b) => (b.ts || 0) - (a.ts || 0)

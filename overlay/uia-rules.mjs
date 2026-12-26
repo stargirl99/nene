@@ -3,7 +3,7 @@ export const DEFAULT_UIA_RULES = [
   {
     region: 'chatInput',
     role: 'ComboBox|Edit',
-    nameRe: '^(message input|ask anything|chat input)',
+    nameRe: '^(message input|ask anything|chat input|ask antigravity|type a message|send a message|message antigravity|prompt)',
     zone: 'bottom',
   },
   {

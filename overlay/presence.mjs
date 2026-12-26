@@ -59,6 +59,27 @@ export function createPresenceDebouncer(ms = 250) {
 export const MISSING_AG_GRACE_MS = 2_500;
 export const COLD_BOOT_GRACE_MS = 20_000;
 
+export const TOAST_HARD_GRACE_MS = 1_200;
+export const TOAST_SHELL_GRACE_MS = 2_500;
+
+export function isToastGraceActive({
+  now = Date.now(),
+  toastShownAt = 0,
+  toastGraceUntil = 0,
+  presence = 'hidden',
+  minimized = false,
+  fgKind = 'other-app',
+} = {}) {
+  if (presence !== 'stage' || minimized) return false;
+  if (toastShownAt > 0 && now >= toastShownAt && now - toastShownAt < TOAST_HARD_GRACE_MS) {
+    return true;
+  }
+  if (toastGraceUntil > 0 && now < toastGraceUntil && fgKind !== 'other-app') {
+    return true;
+  }
+  return false;
+}
+
 export function shouldQuitForMissingAg({
   startedAt,
   agFound = false,

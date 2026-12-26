@@ -7,6 +7,18 @@ export type Box = { x: number; y: number; width: number; height: number };
 
 export type Impact = { surface: 'wall' | 'ceiling' | 'floor'; speed: number };
 
+export type TransferDirection = 'left' | 'right' | 'up' | 'down';
+
+export type TransferSpec = {
+  direction: TransferDirection;
+  entryEdge?: 'left' | 'right' | 'top' | 'bottom';
+  entryFracY?: number;
+  reducedMotion?: boolean;
+  fromKind?: 'app' | 'ide';
+  toKind?: 'app' | 'ide';
+  durationMs?: number;
+};
+
 export type ActorEvent =
   | { kind: 'land'; speed: number }
   | { kind: 'bonk'; surface: Impact['surface']; speed: number }
@@ -15,7 +27,9 @@ export type ActorEvent =
   | { kind: 'cling' }
   | { kind: 'muka-nudge' }
   | { kind: 'muka-munched' }
-  | { kind: 'muka-toy-bat' };
+  | { kind: 'muka-toy-bat' }
+  | { kind: 'transfer-depart-done'; direction: TransferDirection }
+  | { kind: 'transfer-land'; x: number; y: number; direction: TransferDirection };
 
 export type SurfaceKind = 'floor' | 'wall-left' | 'wall-right' | 'ceiling' | 'ledge';
 
@@ -209,6 +223,24 @@ export type AgentDetailSnapshot = {
   recentSteps: AgentDetailStep[];
 };
 
+export type TurnCompletion =
+  | 'active'
+  | 'waiting_for_team'
+  | 'all_done'
+  | 'error'
+  | 'canceled'
+  | 'idle';
+
+export type LastWorkerEvent = {
+  id: string;
+  label: string;
+  role?: string;
+  kind?: 'swarm' | 'subagent';
+  status: 'done' | 'error';
+  remainingWorkers: number;
+  ts: number;
+};
+
 export type SwarmSummary = {
   active: boolean;
   title: string;
@@ -301,6 +333,9 @@ export type PetSnapshot = {
   knownAgents?: KnownAgentRecord[];
   dismissedBabies?: string[];
   recalledBabies?: string[];
+  turnCompletion?: TurnCompletion;
+  activeWorkersCount?: number;
+  lastWorkerEvent?: LastWorkerEvent | null;
   swarm?: SwarmSummary;
   context?: ProjectContextSnapshot;
   usage?: UsageMetricsSnapshot;

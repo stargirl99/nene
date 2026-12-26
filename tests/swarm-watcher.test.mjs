@@ -3,8 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clearSwarmWatcherCache, DEPART_GRACE_MS, readAgentDetail, readSwarmSnapshot } from '../server/swarm-watcher.mjs';
-import { createDefaultState, deriveSnapshot, hydrateSnapshot } from '../server/state.mjs';
+import {
+  clearSwarmWatcherCache,
+  countActiveWorkers,
+  DEPART_GRACE_MS,
+  markBabyHome,
+  readAgentDetail,
+  readSwarmSnapshot,
+} from '../server/swarm-watcher.mjs';
+import { clearStateCaches, createDefaultState, deriveSnapshot, hydrateSnapshot } from '../server/state.mjs';
+import { reduce } from '../server/reducer.mjs';
 import { clearTranscriptCache } from '../server/transcript.mjs';
 
 function makeBrainFixture() {
@@ -519,6 +527,285 @@ test('readAgentDetail returns redacted steps, board posts, exact token/cost tota
     });
     assert.equal(safeDetail.detail, '');
     assert.ok(safeDetail.recentSteps.every((s) => !s.filePath));
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('markBabyHome stops returning baby immediately without 9s wait and re-hatches on next phase', () => {
+  clearSwarmWatcherCache();
+  clearStateCaches();
+  clearTranscriptCache();
+  const fx = makeBrainFixture();
+  try {
+    const wId = '6666ffff-2222-3333-4444-555555555555';
+    const membersPath = path.join(fx.sysGen, 'swarm', 'members.json');
+    const boardPath = path.join(fx.sysGen, 'swarm', 'board.jsonl');
+    const writeMembers = (wakeMode) => {
+      fs.writeFileSync(
+        membersPath,
+        JSON.stringify({
+          title: 'Homed Test',
+          members: {
+            coordinator: { conversation_id: fx.coordId, role: 'coordinator', phase: 'RUNNING', killed: false },
+            'core-arch': {
+              conversation_id: wId,
+              role: 'worker',
+              phase: 'RUNNING',
+              wake_mode: wakeMode,
+              killed: false,
+            },
+          },
+        }),
+        'utf8'
+      );
+    };
+
+    const t0 = 1_766_735_000_000;
+    writeMembers('mentions');
+    fs.writeFileSync(
+      boardPath,
+      JSON.stringify({ seq: 2, agent: 'core-arch', text: '@coordinator [done] phase 1', time: '2026-12-26 00:01:00' }) + '\n',
+      'utf8'
+    );
+
+    const p1 = readSwarmSnapshot({ transcriptPath: fx.coordTranscript, activeConv: fx.coordId, now: t0 });
+    assert.equal(p1.babies[wId].phase, 'returning');
+    assert.equal(p1.lastWorkerEvent?.id, wId);
+    assert.equal(p1.lastWorkerEvent?.remainingWorkers, 0);
+
+    // Calling markBabyHome departs the returning baby immediately (no 500ms baby_home spam during 9s grace).
+    markBabyHome(fx.coordId, wId, t0 + 500);
+    const p2 = readSwarmSnapshot({ transcriptPath: fx.coordTranscript, activeConv: fx.coordId, now: t0 + 1000 });
+    assert.equal(p2.babies[wId], undefined, 'homed baby must stop re-emitting immediately');
+
+    // New assignment wakes the same worker -> clears homed flag and re-hatches cleanly!
+    fs.appendFileSync(
+      boardPath,
+      JSON.stringify({ seq: 3, agent: 'coordinator', text: '@core-arch start phase 2', time: '2026-12-26 00:02:00' }) + '\n',
+      'utf8'
+    );
+    writeMembers('working');
+    const p3 = readSwarmSnapshot({ transcriptPath: fx.coordTranscript, activeConv: fx.coordId, now: t0 + 3000 });
+    assert.equal(p3.babies[wId].phase, 'hatching');
+    assert.equal(p3.babies[wId].workerStatus, 'working');
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('hydrateSnapshot downgrades premature celebrating while workers run, emits lastWorkerEvent, and marks all_done when team finishes', () => {
+  clearSwarmWatcherCache();
+  clearStateCaches();
+  clearTranscriptCache();
+  const fx = makeBrainFixture();
+  try {
+    const w1 = '7777aaaa-2222-3333-4444-555555555555';
+    const w2 = '8888bbbb-2222-3333-4444-555555555555';
+    const mon = '9999cccc-2222-3333-4444-555555555555';
+    const membersPath = path.join(fx.sysGen, 'swarm', 'members.json');
+    const boardPath = path.join(fx.sysGen, 'swarm', 'board.jsonl');
+    const writeMembers = (m1, m2) => {
+      fs.writeFileSync(
+        membersPath,
+        JSON.stringify({
+          title: 'Team Completion',
+          members: {
+            coordinator: { conversation_id: fx.coordId, role: 'coordinator', phase: 'RUNNING', killed: false },
+            'core-arch': { conversation_id: w1, role: 'worker', phase: 'RUNNING', wake_mode: m1, killed: false },
+            'ui-ux': { conversation_id: w2, role: 'worker', phase: 'RUNNING', wake_mode: m2, killed: false },
+            monitor: { conversation_id: mon, role: 'worker', phase: 'RUNNING', wake_mode: 'mentions', killed: false },
+          },
+        }),
+        'utf8'
+      );
+    };
+
+    const t0 = 1_766_735_000_000;
+    writeMembers('working', 'working');
+    fs.writeFileSync(
+      boardPath,
+      JSON.stringify({ seq: 1, agent: 'coordinator', text: '@core-arch @ui-ux go', time: '2026-12-26 00:00:10' }) + '\n',
+      'utf8'
+    );
+
+    let st = createDefaultState(t0);
+    st = reduce(st, {
+      v: 1,
+      ts: t0 + 100,
+      kind: 'invoke',
+      conv: fx.coordId,
+      inv: 0,
+      transcript: fx.coordTranscript,
+      prompt: '/swarm go',
+    });
+    // Coordinator parks with fullyIdle: false while 2 workers + 1 waiting monitor exist.
+    st = reduce(st, {
+      v: 1,
+      ts: t0 + 200,
+      kind: 'stop',
+      conv: fx.coordId,
+      reason: 'TERMINAL_CUSTOM_HOOK',
+      fullyIdle: false,
+    });
+
+    const snap1 = hydrateSnapshot(deriveSnapshot(st, t0 + 500), { rawState: st, stateRef: st });
+    assert.equal(snap1.activeWorkersCount, 2, 'waiting monitor must not inflate activeWorkersCount');
+    assert.equal(snap1.turnCompletion, 'waiting_for_team');
+    assert.equal(snap1.state, 'delegating');
+    assert.equal(snap1.detail, 'waiting on 2 copies');
+
+    // Even if a legacy stop without fullyIdle set celebrating, active workers still downgrade it to waiting_for_team.
+    const legacyState = reduce(st, { v: 1, ts: t0 + 600, kind: 'stop', conv: fx.coordId, reason: 'NO_TOOL_CALL' });
+    const legacySnap = hydrateSnapshot(deriveSnapshot(legacyState, t0 + 700), { rawState: legacyState });
+    assert.equal(legacySnap.state, 'delegating');
+    assert.equal(legacySnap.turnCompletion, 'waiting_for_team');
+    assert.equal(countActiveWorkers(legacySnap.babies), 2);
+
+    // Worker 1 finishes -> lastWorkerEvent reports remainingWorkers: 1, still waiting_for_team.
+    writeMembers('mentions', 'working');
+    fs.appendFileSync(
+      boardPath,
+      JSON.stringify({ seq: 2, agent: 'core-arch', text: '@coordinator [done] arch ready', time: '2026-12-26 00:01:00' }) + '\n',
+      'utf8'
+    );
+    const snap2 = hydrateSnapshot(deriveSnapshot(st, t0 + 1500), { rawState: st, stateRef: st });
+    assert.equal(snap2.activeWorkersCount, 1);
+    assert.equal(snap2.turnCompletion, 'waiting_for_team');
+    assert.equal(snap2.detail, 'waiting on 1 copy');
+    assert.equal(snap2.lastWorkerEvent?.label, 'core-arch');
+    assert.equal(snap2.lastWorkerEvent?.status, 'done');
+    assert.equal(snap2.lastWorkerEvent?.remainingWorkers, 1);
+
+    // Worker 2 finishes -> activeWorkersCount drops to 0 -> transitions cleanly to all_done!
+    writeMembers('mentions', 'mentions');
+    fs.appendFileSync(
+      boardPath,
+      JSON.stringify({ seq: 3, agent: 'ui-ux', text: '@coordinator [done] ui ready', time: '2026-12-26 00:02:00' }) + '\n',
+      'utf8'
+    );
+    const snap3 = hydrateSnapshot(deriveSnapshot(st, t0 + 2500), { rawState: st, stateRef: st });
+    assert.equal(snap3.activeWorkersCount, 0);
+    assert.equal(snap3.turnCompletion, 'all_done');
+    assert.equal(snap3.state, 'celebrating');
+    assert.equal(snap3.lastWorkerEvent?.label, 'ui-ux');
+    assert.equal(snap3.lastWorkerEvent?.remainingWorkers, 0);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('parentTurnWaitingTeam with 0 observed workers recovers to idle after 45s timeout instead of locking forever', () => {
+  clearSwarmWatcherCache();
+  clearStateCaches();
+  clearTranscriptCache();
+  const fx = makeBrainFixture();
+  try {
+    const t0 = 1_766_735_000_000;
+    let st = createDefaultState(t0);
+    st = reduce(st, {
+      v: 1,
+      ts: t0 + 100,
+      kind: 'invoke',
+      conv: fx.coordId,
+      inv: 0,
+      transcript: fx.coordTranscript,
+      prompt: '/swarm empty',
+    });
+    st = reduce(st, {
+      v: 1,
+      ts: t0 + 200,
+      kind: 'stop',
+      conv: fx.coordId,
+      reason: 'TERMINAL_CUSTOM_HOOK',
+      fullyIdle: false,
+    });
+
+    // Within 45s grace: waiting_for_team holds cleanly.
+    const early = hydrateSnapshot(deriveSnapshot(st, t0 + 10_000), { rawState: st, stateRef: st });
+    assert.equal(early.turnCompletion, 'waiting_for_team');
+    assert.equal(early.activeWorkersCount, 0);
+
+    // Past 45s with 0 observed workers: recovers cleanly to idle (never locked forever).
+    const later = hydrateSnapshot(deriveSnapshot(st, t0 + 60_000), { rawState: st, stateRef: st });
+    assert.equal(later.turnCompletion, 'idle');
+    assert.equal(later.state, 'idle');
+    assert.equal(later.lockedIn, false);
+
+    // At +10min with 0 workers: naturally falls asleep with lockedIn=false and turnCompletion=idle.
+    const muchLater = hydrateSnapshot(deriveSnapshot(st, t0 + 600_000), { rawState: st, stateRef: st });
+    assert.equal(muchLater.turnCompletion, 'idle');
+    assert.equal(muchLater.state, 'sleeping');
+    assert.equal(muchLater.lockedIn, false);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('regular parent Stop followed by a long subagent (>14s) still triggers all_done and celebrating when worker finishes', () => {
+  clearSwarmWatcherCache();
+  clearStateCaches();
+  clearTranscriptCache();
+  const fx = makeBrainFixture();
+  try {
+    const subId = 'aaaa9999-2222-3333-4444-555555555555';
+    const subFile = path.join(fx.sysGen, 'subagents', `${subId}.json`);
+    fs.writeFileSync(
+      subFile,
+      JSON.stringify({
+        conversationId: subId,
+        subagentDescriptor: { typeName: 'research', role: 'Deep Audit' },
+        state: 'SUBAGENT_STATE_ALIVE',
+      }),
+      'utf8'
+    );
+
+    const t0 = 1_766_735_000_000;
+    let st = createDefaultState(t0);
+    st = reduce(st, {
+      v: 1,
+      ts: t0 + 100,
+      kind: 'invoke',
+      conv: fx.coordId,
+      inv: 0,
+      transcript: fx.coordTranscript,
+      prompt: 'delegate deep audit',
+    });
+    // Regular Stop without fullyIdle:false (lastStopReason: 'done', parentTurnWaitingTeam: false).
+    st = reduce(st, {
+      v: 1,
+      ts: t0 + 500,
+      kind: 'stop',
+      conv: fx.coordId,
+      reason: 'NO_TOOL_CALL',
+    });
+
+    // At +1s while subagent runs: downgraded to waiting_for_team.
+    const s1 = hydrateSnapshot(deriveSnapshot(st, t0 + 1500), { rawState: st, stateRef: st });
+    assert.equal(s1.activeWorkersCount, 1);
+    assert.equal(s1.turnCompletion, 'waiting_for_team');
+    assert.equal(s1.state, 'delegating');
+
+    // At +25s (> CELEBRATE_HOLD_MS = 14s): subagent finishes! Must still emit all_done + celebrating!
+    fs.writeFileSync(
+      subFile,
+      JSON.stringify({
+        conversationId: subId,
+        subagentDescriptor: { typeName: 'research', role: 'Deep Audit' },
+        state: 'SUBAGENT_STATE_DONE',
+      }),
+      'utf8'
+    );
+    const s2 = hydrateSnapshot(deriveSnapshot(st, t0 + 25_000), { rawState: st, stateRef: st });
+    assert.equal(s2.activeWorkersCount, 0);
+    assert.equal(s2.turnCompletion, 'all_done');
+    assert.equal(s2.state, 'celebrating');
+    assert.equal(s2.detail, 'all copies wrapped up!');
+
+    // After CELEBRATE_HOLD_MS (14s) past completion: settles back to idle cleanly.
+    const s3 = hydrateSnapshot(deriveSnapshot(st, t0 + 42_000), { rawState: st, stateRef: st });
+    assert.equal(s3.turnCompletion, 'idle');
+    assert.equal(s3.state, 'idle');
   } finally {
     fs.rmSync(fx.root, { recursive: true, force: true });
   }
