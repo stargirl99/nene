@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { AntigravityWindowTracker } from '../overlay/window-tracker.mjs';
 import { focusAntigravity, setFocusTracker } from '../overlay/focus.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function makeFakeProc() {
   const proc = new EventEmitter();
@@ -131,4 +136,17 @@ test('AntigravityWindowTracker sends workspace hint, tracks lastHwnd, and resolv
 
   tracker.stop();
   assert.equal(proc.killed, true);
+});
+
+test('window-tracker.ps1 notification shell classifier handles Win11 hosts without matching Start/Search/Quick settings', () => {
+  const psSrc = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'window-tracker.ps1'), 'utf8');
+  assert.ok(psSrc.includes('IsExcludedShellSurfaceTitle'));
+  for (const excluded of ['Start', 'Search', 'Quick settings', 'Control Center', 'Action Center', 'Task Switching', 'Task View']) {
+    assert.ok(psSrc.includes(`"${excluded}"`), `expected excluded shell surface "${excluded}"`);
+  }
+  assert.ok(psSrc.includes('ShellExperienceHost'));
+  assert.ok(psSrc.includes('ShellHost'));
+  assert.ok(psSrc.includes('Xaml_WindowedPopupClass'));
+  assert.ok(psSrc.includes('NotifyIconOverflowWindow'));
+  assert.ok(!psSrc.includes('w <= 560 && h <= 380'), 'must not reject full-height Win11 toast CoreWindow rects');
 });

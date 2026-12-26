@@ -305,6 +305,7 @@ export function buildNene(): NeneRig {
     1.6
   );
   hoodieMesh.name = 'hoodie_body';
+  const hoodieOutline = hoodieMesh.getObjectByName('hoodie_body_outline') ?? hoodieMesh.children[0] ?? null;
   hoodieGroup.add(hoodieMesh);
 
   // Soft beveled kangaroo pocket
@@ -351,11 +352,11 @@ export function buildNene(): NeneRig {
 
   const makeDrawstring = (side: -1 | 1): THREE.Group => {
     const pivot = new THREE.Group();
-    pivot.position.set(side * 6.5, 3, 17.2);
-    const cord = new THREE.Mesh(track(new THREE.CylinderGeometry(1.0, 1.0, 13, 8)), drawstringMat);
-    cord.position.set(0, -6.5, 0);
-    const tip = new THREE.Mesh(track(new THREE.SphereGeometry(1.7, 8, 8)), drawstringTipMat);
-    tip.position.set(0, -13, 0);
+    pivot.position.set(side * 5.2, 3, 16.5);
+    const cord = new THREE.Mesh(track(new THREE.CylinderGeometry(0.95, 0.95, 12.5, 8)), drawstringMat);
+    cord.position.set(0, -6.2, 0);
+    const tip = new THREE.Mesh(track(new THREE.SphereGeometry(1.55, 8, 8)), drawstringTipMat);
+    tip.position.set(0, -12.5, 0);
     pivot.add(cord, tip);
     chest.add(pivot);
     return pivot;
@@ -528,7 +529,8 @@ export function buildNene(): NeneRig {
   headCenter.add(backHair);
 
   const crownGeo = track(new THREE.SphereGeometry(36.2, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.36));
-  const crown = addOutline(new THREE.Mesh(crownGeo, toon(PALETTE.hair)), 1.5);
+  // Omit open-equator outline on crown cap; backCap and bangs provide the full silhouette contour without a mid-hair seam.
+  const crown = new THREE.Mesh(crownGeo, toon(PALETTE.hair));
   crown.scale.set(1.03, 0.99, 0.96);
   crown.position.set(0, 1.5, -0.5);
   headCenter.add(crown);
@@ -539,17 +541,25 @@ export function buildNene(): NeneRig {
   bangsGroup.position.set(0, 1.5, 0);
   headCenter.add(bangsGroup);
 
-  const highlightCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-22, 16, 25.5),
-    new THREE.Vector3(-8, 22, 28.5),
-    new THREE.Vector3(8, 21.5, 28.5),
-    new THREE.Vector3(20, 15.5, 25.5),
+  // Subtle broken anime hair sheen tucked onto bangs surface (hidden under beanie/beret).
+  const hairHighlightGroup = new THREE.Group();
+  hairHighlightGroup.name = 'nene_hair_highlight';
+  const hairSheenMat = track(toon('#454C66', { rimStrength: 0.06 }));
+  const hlCurveL = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-19.5, 16.2, 25.0),
+    new THREE.Vector3(-11.5, 19.6, 27.2),
+    new THREE.Vector3(-3.5, 19.8, 28.1),
   ]);
-  const highlight = new THREE.Mesh(
-    track(new THREE.TubeGeometry(highlightCurve, 16, 1.25, 8, false)),
-    toon(PALETTE.hairHighlight)
+  const hlCurveR = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(4.2, 19.6, 28.0),
+    new THREE.Vector3(12.2, 19.0, 26.8),
+    new THREE.Vector3(18.5, 15.6, 24.8),
+  ]);
+  hairHighlightGroup.add(
+    new THREE.Mesh(track(new THREE.TubeGeometry(hlCurveL, 12, 0.58, 8, false)), hairSheenMat),
+    new THREE.Mesh(track(new THREE.TubeGeometry(hlCurveR, 12, 0.54, 8, false)), hairSheenMat)
   );
-  headCenter.add(highlight);
+  headCenter.add(hairHighlightGroup);
 
   const hairpinGroup = new THREE.Group();
   hairpinGroup.name = 'nene_hairpin';
@@ -632,58 +642,61 @@ export function buildNene(): NeneRig {
   hpHead.visible = false;
   headCenter.add(hpHead);
 
-  // Reading / equippable round glasses (tucked close to brow/cheeks so lenses frame eyes cleanly)
-  const glasses = new THREE.Group();
-  glasses.name = 'nene_glasses';
-  const rimL = new THREE.Mesh(track(new THREE.TorusGeometry(8.6, 1.05, 8, 22)), glassesMat);
-  rimL.position.set(-12.0, -1.2, 31.6);
-  rimL.rotation.y = -0.22;
-  const rimR = new THREE.Mesh(track(new THREE.TorusGeometry(8.6, 1.05, 8, 22)), glassesMat);
-  rimR.position.set(12.0, -1.2, 31.6);
-  rimR.rotation.y = 0.22;
-  const bridge = new THREE.Mesh(track(new THREE.CylinderGeometry(0.85, 0.85, 6.8, 8)), glassesMat);
-  bridge.rotation.z = Math.PI / 2;
-  bridge.position.set(0, -0.2, 32.6);
+  // Shared temple + bridge curves aligned precisely to lens centers (±11.6, -1.2, 31.8), yaw ±0.20, radius 8.3.
   const makeTemple = (side: -1 | 1, mat: THREE.Material) => {
     const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 20.4, -0.5, 29.8),
-      new THREE.Vector3(side * 32.8, 0.5, 17.5),
-      new THREE.Vector3(side * 35.2, 2.0, 3),
-      new THREE.Vector3(side * 34.6, -1.5, -4),
+      new THREE.Vector3(side * 19.7, -0.4, 30.1),
+      new THREE.Vector3(side * 26.8, 0.3, 22.0),
+      new THREE.Vector3(side * 31.4, 1.0, 10.5),
+      new THREE.Vector3(side * 32.0, -1.2, -2.0),
     ]);
-    return new THREE.Mesh(track(new THREE.TubeGeometry(curve, 12, 0.8, 6, false)), mat);
+    return new THREE.Mesh(track(new THREE.TubeGeometry(curve, 12, 0.72, 6, false)), mat);
   };
+  const bridgeCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-3.5, -0.6, 33.4),
+    new THREE.Vector3(0, 0.1, 33.9),
+    new THREE.Vector3(3.5, -0.6, 33.4),
+  ]);
+  const bridgeGeo = track(new THREE.TubeGeometry(bridgeCurve, 8, 0.75, 6, false));
+
+  // Reading / equippable round glasses
+  const glasses = new THREE.Group();
+  glasses.name = 'nene_glasses';
+  const roundRimGeo = track(new THREE.TorusGeometry(8.3, 1.0, 8, 22));
+  const rimL = new THREE.Mesh(roundRimGeo, glassesMat);
+  rimL.position.set(-11.6, -1.2, 31.8);
+  rimL.rotation.y = -0.20;
+  const rimR = new THREE.Mesh(roundRimGeo, glassesMat);
+  rimR.position.set(11.6, -1.2, 31.8);
+  rimR.rotation.y = 0.20;
+  const bridge = new THREE.Mesh(bridgeGeo, glassesMat);
   glasses.add(rimL, rimR, bridge, makeTemple(-1, glassesMat), makeTemple(1, glassesMat));
   glasses.visible = false;
   headCenter.add(glasses);
 
-  // Half-rim browline glasses (face slot)
+  // Half-rim browline glasses (face slot): coplanar parent lens groups prevent XYZ Euler yaw flip on lower wire.
   const glassesHalf = new THREE.Group();
   glassesHalf.name = 'nene_glasses_half';
   const halfFrameMat = toon(ACCESSORY_PALETTES['glasses-half'].frame);
   const halfAccentMat = toon(ACCESSORY_PALETTES['glasses-half'].bridge);
-  const browGeo = track(new THREE.TorusGeometry(8.8, 1.25, 8, 18, Math.PI * 1.04));
-  const browL = new THREE.Mesh(browGeo, halfFrameMat);
-  browL.position.set(-12.0, -1.2, 31.6);
-  browL.rotation.set(0, -0.22, -0.04);
-  const browR = new THREE.Mesh(browGeo, halfFrameMat);
-  browR.position.set(12.0, -1.2, 31.6);
-  browR.rotation.set(0, 0.22, -0.04);
-  const halfWireGeo = track(new THREE.TorusGeometry(8.8, 0.42, 6, 16, Math.PI));
-  const wireL = new THREE.Mesh(halfWireGeo, halfAccentMat);
-  wireL.position.set(-12.0, -1.2, 31.6);
-  wireL.rotation.set(0, -0.22, Math.PI);
-  const wireR = new THREE.Mesh(halfWireGeo, halfAccentMat);
-  wireR.position.set(12.0, -1.2, 31.6);
-  wireR.rotation.set(0, 0.22, Math.PI);
-  const halfBridge = new THREE.Mesh(track(new THREE.CylinderGeometry(0.8, 0.8, 6.8, 8)), halfAccentMat);
-  halfBridge.rotation.z = Math.PI / 2;
-  halfBridge.position.set(0, 0.2, 32.6);
+  const browGeo = track(new THREE.TorusGeometry(8.3, 1.15, 8, 20, Math.PI * 0.96));
+  const halfWireGeo = track(new THREE.TorusGeometry(8.3, 0.34, 6, 18, Math.PI * 0.92));
+  const makeHalfLens = (side: -1 | 1) => {
+    const lens = new THREE.Group();
+    lens.name = side < 0 ? 'glasses_half_lens_l' : 'glasses_half_lens_r';
+    lens.position.set(side * 11.6, -1.2, 31.8);
+    lens.rotation.y = side * 0.20;
+    const brow = new THREE.Mesh(browGeo, halfFrameMat);
+    brow.rotation.z = Math.PI * 0.02;
+    const wire = new THREE.Mesh(halfWireGeo, halfAccentMat);
+    wire.rotation.z = Math.PI + Math.PI * 0.04;
+    lens.add(brow, wire);
+    return lens;
+  };
+  const halfBridge = new THREE.Mesh(bridgeGeo, halfAccentMat);
   glassesHalf.add(
-    browL,
-    browR,
-    wireL,
-    wireR,
+    makeHalfLens(-1),
+    makeHalfLens(1),
     halfBridge,
     makeTemple(-1, halfFrameMat),
     makeTemple(1, halfFrameMat)
@@ -813,29 +826,29 @@ export function buildNene(): NeneRig {
   catEars.visible = false;
   headCenter.add(catEars);
 
-  // Knit beanie with slimmer dome + cuffed brim + pom-pom
+  // Knit beanie sized cleanly outside crown & bangs so hair never pokes through
   const beanie = new THREE.Group();
   beanie.name = 'outfit_beanie';
   const beanieDome = addOutline(
     new THREE.Mesh(
-      track(new THREE.SphereGeometry(35.8, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.44)),
+      track(new THREE.SphereGeometry(38.6, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.43)),
       toon(ACCESSORY_PALETTES.beanie.dome)
     ),
     1.35
   );
   const beanieBrim = addOutline(
-    new THREE.Mesh(track(new THREE.TorusGeometry(34.6, 4.0, 10, 24)), toon(ACCESSORY_PALETTES.beanie.brim)),
+    new THREE.Mesh(track(new THREE.TorusGeometry(37.2, 3.8, 10, 24)), toon(ACCESSORY_PALETTES.beanie.brim)),
     1.15
   );
   beanieBrim.rotation.x = Math.PI / 2;
-  beanieBrim.position.y = 3.5;
+  beanieBrim.position.y = 3.8;
   const beaniePom = addOutline(
-    new THREE.Mesh(track(new THREE.SphereGeometry(6.2, 12, 10)), toon(ACCESSORY_PALETTES.beanie.pom)),
+    new THREE.Mesh(track(new THREE.SphereGeometry(6.0, 12, 10)), toon(ACCESSORY_PALETTES.beanie.pom)),
     1.0
   );
-  beaniePom.position.set(0, 37.2, -1);
+  beaniePom.position.set(0, 40.4, -1);
   beanie.add(beanieDome, beanieBrim, beaniePom);
-  beanie.position.set(0, 3.5, -0.8);
+  beanie.position.set(0, 5.2, -0.8);
   beanie.visible = false;
   headCenter.add(beanie);
 
@@ -954,97 +967,129 @@ export function buildNene(): NeneRig {
   winterCoat.visible = false;
   hips.add(winterCoat);
 
-  // Open-front knit cardigan (layers cleanly over hoodie/inner tee!)
+  // Shared helpers for open-front outerwear (cardigan & flannel) so plackets, buttons, and stripes hug the exact Lathe edge.
+  const OPEN_PHI_START = Math.PI * 0.14;
+  const OPEN_PHI_LEN = Math.PI * 1.72;
+  const openOuterPts = [
+    new THREE.Vector2(33.2, -14.8),
+    new THREE.Vector2(31.2, -5.0),
+    new THREE.Vector2(25.8, 12.0),
+    new THREE.Vector2(21.0, 23.5),
+    new THREE.Vector2(15.2, 27.5),
+  ];
+  const sampleOuterR = (y: number): number => {
+    for (let i = 0; i < openOuterPts.length - 1; i++) {
+      const a = openOuterPts[i];
+      const b = openOuterPts[i + 1];
+      if (y >= a.y && y <= b.y) {
+        const t = (y - a.y) / Math.max(1e-4, b.y - a.y);
+        return a.x + (b.x - a.x) * t;
+      }
+    }
+    return y < openOuterPts[0].y ? openOuterPts[0].x : openOuterPts[openOuterPts.length - 1].x;
+  };
+  const buildPlacketCurve = (side: -1 | 1, rOff = 0.25) =>
+    new THREE.CatmullRomCurve3(
+      openOuterPts.map(
+        (p) =>
+          new THREE.Vector3(
+            side * (p.x + rOff) * Math.sin(OPEN_PHI_START),
+            p.y,
+            (p.x + rOff) * Math.cos(OPEN_PHI_START)
+          )
+      )
+    );
+  const buildLatheBand = (y: number, rOff: number, tubeR: number, mat: THREE.Material) => {
+    const r = sampleOuterR(y) + rOff;
+    const steps = 20;
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const phi = OPEN_PHI_START + 0.02 + (OPEN_PHI_LEN - 0.04) * (i / steps);
+      pts.push(new THREE.Vector3(r * Math.sin(phi), y, r * Math.cos(phi)));
+    }
+    return new THREE.Mesh(track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, tubeR, 6, false)), mat);
+  };
+  const buildVerticalStripe = (phi: number, rOff: number, tubeR: number, mat: THREE.Material) => {
+    const curve = new THREE.CatmullRomCurve3(
+      openOuterPts.map(
+        (p) => new THREE.Vector3((p.x + rOff) * Math.sin(phi), p.y, (p.x + rOff) * Math.cos(phi))
+      )
+    );
+    return new THREE.Mesh(track(new THREE.TubeGeometry(curve, 14, tubeR, 6, false)), mat);
+  };
+
+  // Open-front knit cardigan (layers cleanly over shrunken inner hoodie with zero z-fighting)
   const cardigan = new THREE.Group();
   cardigan.name = 'outfit_cardigan_knit';
-  const cardPts = [
-    new THREE.Vector2(32.2, -14.5),
-    new THREE.Vector2(30.2, -5),
-    new THREE.Vector2(24.8, 12),
-    new THREE.Vector2(20.2, 23.5),
-    new THREE.Vector2(14.5, 27.5),
-  ];
-  // Partial lathe leaves an open front gap (theta ~56deg centered on +Z) so hoodie peeks through.
-  const cardGeo = track(new THREE.LatheGeometry(cardPts, 20, Math.PI * 0.16, Math.PI * 1.68));
+  const cardGeo = track(new THREE.LatheGeometry(openOuterPts, 22, OPEN_PHI_START, OPEN_PHI_LEN));
   const cardMat = track(toon(WARDROBE_PALETTES['cardigan-knit'].main, { side: THREE.DoubleSide }));
   const cardMesh = addOutline(new THREE.Mesh(cardGeo, cardMat), 1.3);
   cardMesh.name = 'cardigan_body';
-  const cardTrimGeo = track(new THREE.CapsuleGeometry(1.5, 34, 4, 8));
   const cardTrimMat = toon(WARDROBE_PALETTES['cardigan-knit'].trim);
-  const trimL = new THREE.Mesh(cardTrimGeo, cardTrimMat);
-  trimL.position.set(-10.5, 5, 24.5);
-  trimL.rotation.set(-0.18, 0, -0.12);
-  const trimR = new THREE.Mesh(cardTrimGeo, cardTrimMat);
-  trimR.position.set(10.5, 5, 24.5);
-  trimR.rotation.set(-0.18, 0, 0.12);
-  const btnGeo = track(new THREE.SphereGeometry(1.7, 8, 8));
+  const trimL = new THREE.Mesh(track(new THREE.TubeGeometry(buildPlacketCurve(-1), 16, 1.45, 8, false)), cardTrimMat);
+  const trimR = new THREE.Mesh(track(new THREE.TubeGeometry(buildPlacketCurve(1), 16, 1.45, 8, false)), cardTrimMat);
+  const cardHem = buildLatheBand(-14.6, 0.25, 1.25, cardTrimMat);
+  const btnGeo = track(new THREE.SphereGeometry(1.55, 8, 8));
   const btnMat = toon(WARDROBE_PALETTES['cardigan-knit'].button);
-  for (const by of [11, 2, -6]) {
+  for (const by of [12, 2.5, -7]) {
+    const r = sampleOuterR(by) + 0.9;
+    const phi = OPEN_PHI_START + 0.08;
     const b = new THREE.Mesh(btnGeo, btnMat);
-    b.position.set(-9.5, by, 26.2 + (11 - by) * 0.16);
+    b.position.set(-r * Math.sin(phi), by, r * Math.cos(phi));
     cardigan.add(b);
   }
-  cardigan.add(cardMesh, trimL, trimR);
+  cardigan.add(cardMesh, trimL, trimR, cardHem);
   cardigan.position.set(0, 4, 0);
   cardigan.scale.set(1, 1, TORSO_Z);
   cardigan.visible = false;
   hips.add(cardigan);
 
-  // Open-front slate/amber plaid flannel overshirt (outerwear slot)
+  // Open-front rust/navy/amber plaid flannel overshirt (outerwear slot)
   const flannel = new THREE.Group();
   flannel.name = 'outfit_flannel_plaid';
   const flanPal = WARDROBE_PALETTES['flannel-plaid'];
-  const flanPts = [
-    new THREE.Vector2(32.4, -14.5),
-    new THREE.Vector2(30.4, -5),
-    new THREE.Vector2(25.0, 12),
-    new THREE.Vector2(20.4, 23.5),
-    new THREE.Vector2(14.6, 27.5),
-  ];
-  const flanGeo = track(new THREE.LatheGeometry(flanPts, 20, Math.PI * 0.17, Math.PI * 1.66));
+  const flanGeo = track(new THREE.LatheGeometry(openOuterPts, 22, OPEN_PHI_START, OPEN_PHI_LEN));
   const flanMat = track(toon(flanPal.main, { side: THREE.DoubleSide }));
   const flanMesh = addOutline(new THREE.Mesh(flanGeo, flanMat), 1.3);
   flanMesh.name = 'flannel_body';
 
   const flanStripeMat = toon(flanPal.stripe);
+  const flanTrimMat = toon(flanPal.trim);
   const flanDarkMat = toon(flanPal.dark);
-  const flanBand1 = new THREE.Mesh(
-    track(new THREE.TorusGeometry(27.0, 1.0, 6, 20, Math.PI * 1.64)),
-    flanStripeMat
-  );
-  flanBand1.rotation.set(Math.PI / 2, 0, Math.PI * 0.18 + Math.PI / 2);
-  flanBand1.position.y = 4;
-  const flanBand2 = new THREE.Mesh(
-    track(new THREE.TorusGeometry(30.8, 1.0, 6, 20, Math.PI * 1.64)),
+  const flanBand1 = buildLatheBand(4.5, 0.35, 0.72, flanStripeMat);
+  const flanBand2 = buildLatheBand(-6.5, 0.35, 0.85, flanTrimMat);
+  const flanHem = buildLatheBand(-14.6, 0.25, 1.05, flanDarkMat);
+  const flanVStripeL = buildVerticalStripe(-Math.PI * 0.36, 0.32, 0.62, flanTrimMat);
+  const flanVStripeR = buildVerticalStripe(Math.PI * 0.36, 0.32, 0.62, flanTrimMat);
+
+  const flanLapelL = new THREE.Mesh(
+    track(new THREE.TubeGeometry(buildPlacketCurve(-1), 16, 1.4, 8, false)),
     flanDarkMat
   );
-  flanBand2.rotation.set(Math.PI / 2, 0, Math.PI * 0.18 + Math.PI / 2);
-  flanBand2.position.y = -7;
+  const flanLapelR = new THREE.Mesh(
+    track(new THREE.TubeGeometry(buildPlacketCurve(1), 16, 1.4, 8, false)),
+    flanDarkMat
+  );
 
-  const flanLapelGeo = track(new THREE.CapsuleGeometry(1.5, 34, 4, 8));
-  const flanLapelL = new THREE.Mesh(flanLapelGeo, flanDarkMat);
-  flanLapelL.position.set(-10.8, 5, 24.4);
-  flanLapelL.rotation.set(-0.18, 0, -0.12);
-  const flanLapelR = new THREE.Mesh(flanLapelGeo, flanDarkMat);
-  flanLapelR.position.set(10.8, 5, 24.4);
-  flanLapelR.rotation.set(-0.18, 0, 0.12);
-
-  const flanCollarGeo = track(new THREE.BoxGeometry(7.2, 5.2, 2.2));
-  const flanCollarL = addOutline(new THREE.Mesh(flanCollarGeo, flanDarkMat), 0.55);
-  flanCollarL.position.set(-10.5, 24.5, 13.5);
-  flanCollarL.rotation.set(-0.35, 0.42, -0.45);
-  const flanCollarR = addOutline(new THREE.Mesh(flanCollarGeo, flanDarkMat), 0.55);
-  flanCollarR.position.set(10.5, 24.5, 13.5);
-  flanCollarR.rotation.set(-0.35, -0.42, 0.45);
-
-  const flanBtnGeo = track(new THREE.SphereGeometry(1.45, 8, 8));
+  const flanBtnGeo = track(new THREE.SphereGeometry(1.4, 8, 8));
   const flanBtnMat = toon(flanPal.button);
-  for (const by of [12, 3, -6]) {
+  for (const by of [12, 2.5, -7]) {
+    const r = sampleOuterR(by) + 0.9;
+    const phi = OPEN_PHI_START + 0.08;
     const b = new THREE.Mesh(flanBtnGeo, flanBtnMat);
-    b.position.set(-9.8, by, 26.2 + (12 - by) * 0.16);
+    b.position.set(-r * Math.sin(phi), by, r * Math.cos(phi));
     flannel.add(b);
   }
-  flannel.add(flanMesh, flanBand1, flanBand2, flanLapelL, flanLapelR, flanCollarL, flanCollarR);
+  flannel.add(
+    flanMesh,
+    flanBand1,
+    flanBand2,
+    flanHem,
+    flanVStripeL,
+    flanVStripeR,
+    flanLapelL,
+    flanLapelR
+  );
   flannel.position.set(0, 4, 0);
   flannel.scale.set(1, 1, TORSO_Z);
   flannel.visible = false;
@@ -1116,7 +1161,12 @@ export function buildNene(): NeneRig {
   };
 
   let blanketCoatScale = 1;
+  let hoodieScaleX = 1;
+  let hoodieScaleY = 1;
+  let hoodieScaleZ = 1;
+  let lastSitAmount = 0;
   let hasScarf = false;
+  let hasOuterwearOrBlanket = false;
   let hpActive = false;
   let poseGlasses = false;
   let outfitGlassesRound = false;
@@ -1124,7 +1174,31 @@ export function buildNene(): NeneRig {
 
   function syncHeadphones() {
     hpHead.visible = hpActive;
-    hpNeck.visible = !hpActive && !hasScarf;
+    // Hide neck-resting headphones whenever a scarf or outerwear/blanket covers the collar area.
+    hpNeck.visible = !hpActive && !hasScarf && !hasOuterwearOrBlanket;
+  }
+
+  function applySitHem(amount: number) {
+    const a = Math.max(0, Math.min(1, amount));
+    lastSitAmount = a;
+    const zScale = TORSO_Z * (1 + 0.14 * a);
+    const pitchX = -0.1 * a;
+    const yLift = 4 + 4.5 * a;
+    hoodieGroup.position.y = yLift;
+    hoodieGroup.scale.set(hoodieScaleX, hoodieScaleY, hoodieScaleZ * zScale);
+    hoodieGroup.rotation.x = pitchX;
+    winterCoat.position.y = yLift;
+    winterCoat.scale.set(1, 1, zScale);
+    winterCoat.rotation.x = pitchX;
+    cardigan.position.y = yLift;
+    cardigan.scale.set(1, 1, zScale);
+    cardigan.rotation.x = pitchX;
+    flannel.position.y = yLift;
+    flannel.scale.set(1, 1, zScale);
+    flannel.rotation.x = pitchX;
+    blanket.position.y = 6 + 3.5 * a;
+    blanket.scale.set(blanketCoatScale, 1, blanketCoatScale * zScale);
+    blanket.rotation.x = pitchX;
   }
 
   function syncGlasses() {
@@ -1167,10 +1241,12 @@ export function buildNene(): NeneRig {
       catEars.visible = o?.head === 'cat-ears';
       beanie.visible = beanieOn;
       beret.visible = beretOn;
+      crown.visible = !beanieOn;
       ahoge.visible = !beanieOn && !beretOn;
+      hairHighlightGroup.visible = !beanieOn && !beretOn;
 
-      // Lift headphone headband radius over beanie while keeping earcups true to size.
-      const hpScale = beanieOn ? 40 / 37.5 : 1;
+      // Lift headphone headband radius over beanie or beret while keeping earcups true to size.
+      const hpScale = beanieOn ? 41.5 / 37.5 : beretOn ? 39.4 / 37.5 : 1;
       hpHead.scale.setScalar(hpScale);
       const cupInv = 1 / hpScale;
       earCupL.scale.setScalar(cupInv);
@@ -1184,19 +1260,33 @@ export function buildNene(): NeneRig {
       const coatOn = outer === 'winter-coat';
       const cardiganOn = outer === 'cardigan-knit';
       const flannelOn = outer === 'flannel-plaid';
+      const openOuterOn = cardiganOn || flannelOn;
       const blanketOn = Boolean(o?.blanket);
+      hasOuterwearOrBlanket = coatOn || openOuterOn || blanketOn;
 
       winterCoat.visible = coatOn;
       cardigan.visible = cardiganOn;
       flannel.visible = flannelOn;
       hoodieGroup.visible = !coatOn;
       blanket.visible = blanketOn;
-      blanketCoatScale = (coatOn || cardiganOn || flannelOn) && blanketOn ? 1.06 : 1;
-      blanket.scale.set(blanketCoatScale, 1, blanketCoatScale * TORSO_Z);
+      blanketCoatScale = (coatOn || openOuterOn) && blanketOn ? 1.07 : 1;
 
-      // Hide hoodie drawstrings under winter coat or blanket so they never poke through.
-      stringL.visible = !coatOn && !blanketOn;
-      stringR.visible = !coatOn && !blanketOn;
+      // Shrink inner hoodie + hide pocket/outline/rear fold under open-front outerwear to prevent z-fighting.
+      hoodieScaleX = openOuterOn ? 0.90 : 1;
+      hoodieScaleY = openOuterOn ? 0.97 : 1;
+      hoodieScaleZ = openOuterOn ? 0.90 : 1;
+      pocketMesh.visible = !openOuterOn;
+      if (hoodieOutline) hoodieOutline.visible = !openOuterOn;
+      rearHoodFold.visible = !coatOn && !openOuterOn;
+      hoodCollar.scale.set(
+        flannelOn ? 0.86 : 1,
+        flannelOn ? 0.72 : 1,
+        flannelOn ? 0.86 : 1
+      );
+
+      // Hide hoodie drawstrings under winter coat, flannel, or blanket so they never poke through.
+      stringL.visible = !coatOn && !blanketOn && !flannelOn;
+      stringR.visible = !coatOn && !blanketOn && !flannelOn;
 
       const pal = resolveHoodiePalette(o);
       hoodieMat.color.set(pal.main);
@@ -1210,6 +1300,7 @@ export function buildNene(): NeneRig {
       if (typeof o?.headphones === 'boolean') {
         hpActive = o.headphones;
       }
+      applySitHem(lastSitAmount);
       syncHeadphones();
       syncGlasses();
       props.setDeskProp(o?.desk ?? null);
@@ -1227,25 +1318,7 @@ export function buildNene(): NeneRig {
       props.setDeskGrounded(grounded);
     },
     setSitHem(amount: number) {
-      const a = Math.max(0, Math.min(1, amount));
-      const zScale = TORSO_Z * (1 + 0.14 * a);
-      const pitchX = -0.1 * a;
-      const yLift = 4 + 4.5 * a;
-      hoodieGroup.position.y = yLift;
-      hoodieGroup.scale.set(1, 1, zScale);
-      hoodieGroup.rotation.x = pitchX;
-      winterCoat.position.y = yLift;
-      winterCoat.scale.set(1, 1, zScale);
-      winterCoat.rotation.x = pitchX;
-      cardigan.position.y = yLift;
-      cardigan.scale.set(1, 1, zScale);
-      cardigan.rotation.x = pitchX;
-      flannel.position.y = yLift;
-      flannel.scale.set(1, 1, zScale);
-      flannel.rotation.x = pitchX;
-      blanket.position.y = 6 + 3.5 * a;
-      blanket.scale.set(blanketCoatScale, 1, blanketCoatScale * zScale);
-      blanket.rotation.x = pitchX;
+      applySitHem(amount);
     },
     setHemSway(sway: number) {
       const zRot = Math.max(-0.14, Math.min(0.14, sway));

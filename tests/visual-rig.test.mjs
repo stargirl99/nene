@@ -826,3 +826,30 @@ test('Phase 8B: duo behaviors (play-muka lean+spin, late-stretch, shoulder-peek)
   }
   assert.equal(sawPeek, true, 'expected MukaDirector shoulder-peek duo intent during sustained typing');
 });
+
+test('Phase 9: zero clothing overlap invariants across 3D glasses-half, flannel/cardigan inner hoodie, beanie, and hpNeck', () => {
+  const nene = buildNene();
+  const lensL = nene.root.getObjectByName('glasses_half_lens_l');
+  const lensR = nene.root.getObjectByName('glasses_half_lens_r');
+  assert.ok(lensL && lensR, 'glasses-half must wrap brow and lower wire in coplanar parent lens groups');
+  assert.equal(lensL.children.length, 2);
+  assert.equal(lensR.children.length, 2);
+  assert.equal(lensL.children[0].rotation.y, 0);
+  assert.equal(lensL.children[1].rotation.y, 0);
+
+  // Flannel shrinks inner hoodie and keeps it shrunken through setSitHem(1); hides drawstrings and hpNeck
+  nene.setOutfit({ head: 'cat-ears', face: 'glasses-half', outerwear: 'flannel-plaid' });
+  const hoodie = nene.root.getObjectByName('nene_hoodie');
+  const hpNeck = nene.root.getObjectByName('nene_hp_neck');
+  assert.ok(hoodie && hpNeck);
+  assert.ok(hoodie.scale.x <= 0.92, `expected shrunken inner hoodie under flannel, got ${hoodie.scale.x}`);
+  assert.equal(hpNeck.visible, false, 'flannel must hide neck headphones to prevent collar clipping');
+  assert.equal(nene.springs.stringL.visible, false, 'flannel must hide hoodie drawstrings');
+  nene.setSitHem(1);
+  assert.ok(hoodie.scale.x <= 0.92, 'setSitHem must preserve inner hoodie shrinkage under open outerwear');
+
+  // Beanie hides hair highlight and crown cap so hair never pokes through beanie dome
+  nene.setOutfit({ head: 'beanie', face: 'blush-bandaid', outerwear: 'winter-coat' });
+  assert.equal(nene.root.getObjectByName('nene_hair_highlight')?.visible, false);
+  nene.dispose();
+});

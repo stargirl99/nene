@@ -320,3 +320,13 @@ test('toastFor suppresses child stops, intermediate fullyIdle:false/TERMINAL_CUS
   });
 });
 
+test('all toast helpers suppress OS toasts whenever agFocused is true (including on-stage / menu viewing)', () => {
+  const stopEv = { v: 1, ts: 30_000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' };
+  const snap = { activeConv: 'c1', reasoning: 'finished', detail: 'done', awaitingApproval: true };
+  assert.equal(toastFor(stopEv, snap, { agFocused: true, now: 30_000 }), null);
+  assert.equal(allDoneToastFor(snap, { agFocused: true, now: 30_000 }), null);
+  assert.equal(approvalToastFor(snap, { agFocused: true }), null);
+  assert.equal(loopToastFor('app.ts', false, { agFocused: true, now: 30_000 }), null);
+  assert.equal(longCmdToastFor(180_000, true, { agFocused: true, now: 30_000 }), null);
+});
+

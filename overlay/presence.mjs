@@ -60,7 +60,26 @@ export const MISSING_AG_GRACE_MS = 2_500;
 export const COLD_BOOT_GRACE_MS = 20_000;
 
 export const TOAST_HARD_GRACE_MS = 1_200;
-export const TOAST_SHELL_GRACE_MS = 2_500;
+export const TOAST_SHELL_GRACE_MS = 7_500;
+
+export function isUserViewingAntigravity({
+  agFound = false,
+  agMinimized = false,
+  agFocused = false,
+  presence = 'hidden',
+  selfFocused = false,
+  menuOpen = false,
+  isCalibrating = false,
+  inMenuGrace = false,
+  fgKind = 'other-app',
+} = {}) {
+  if (!agFound || agMinimized) return false;
+  if (agFocused) return true;
+  if (presence === 'stage') return true;
+  if (selfFocused || menuOpen || isCalibrating || inMenuGrace) return true;
+  if (fgKind === 'shell-toast') return true;
+  return false;
+}
 
 export function isToastGraceActive({
   now = Date.now(),

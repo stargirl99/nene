@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createPresenceDebouncer,
   isToastGraceActive,
+  isUserViewingAntigravity,
   nextPresence,
   shouldQuitForMissingAg,
   TOAST_HARD_GRACE_MS,
@@ -160,6 +161,7 @@ test('shouldQuitForMissingAg enforces 2.5s missing grace and 20s cold-boot grace
 
 test('isToastGraceActive protects stage against shell-other and brief unrecognized toast hosts without blocking real Alt-Tab', () => {
   const t0 = 50_000;
+  assert.equal(TOAST_SHELL_GRACE_MS, 7_500);
   const graceUntil = t0 + TOAST_SHELL_GRACE_MS;
 
   // Within first 1200ms after showing a toast: protects even unrecognized host (other-app) if not minimized
@@ -172,12 +174,12 @@ test('isToastGraceActive protects stage against shell-other and brief unrecogniz
     isToastGraceActive({ now: t0 + TOAST_HARD_GRACE_MS, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: false, fgKind: 'other-app' }),
     false
   );
-  // shell-other (Windows shell popup/toast host) stays protected for full 2500ms shell grace
+  // shell-other (Windows shell popup/toast host) stays protected for full 7500ms Windows 11 toast display duration
   assert.equal(
-    isToastGraceActive({ now: t0 + 2000, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: false, fgKind: 'shell-other' }),
+    isToastGraceActive({ now: t0 + 6500, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: false, fgKind: 'shell-other' }),
     true
   );
-  // After full 2500ms, shell-other is no longer held
+  // After full 7500ms, shell-other is no longer held
   assert.equal(
     isToastGraceActive({ now: graceUntil, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'stage', minimized: false, fgKind: 'shell-other' }),
     false
@@ -189,6 +191,32 @@ test('isToastGraceActive protects stage against shell-other and brief unrecogniz
   );
   assert.equal(
     isToastGraceActive({ now: t0 + 200, toastShownAt: t0, toastGraceUntil: graceUntil, presence: 'dock', minimized: false, fgKind: 'shell-other' }),
+    false
+  );
+});
+
+test('isUserViewingAntigravity suppresses OS toasts when on stage, focused, in menu, or during shell-toast', () => {
+  // Missing or minimized Antigravity -> not viewing
+  assert.equal(isUserViewingAntigravity({ agFound: false, presence: 'stage', agFocused: true }), false);
+  assert.equal(isUserViewingAntigravity({ agFound: true, agMinimized: true, presence: 'stage', agFocused: true }), false);
+
+  // On stage while Antigravity is visible -> always viewing (never pop redundant OS toast over Nene)
+  assert.equal(isUserViewingAntigravity({ agFound: true, agMinimized: false, agFocused: false, presence: 'stage' }), true);
+
+  // Menu open, calibration, menu grace, or overlay selfFocused -> viewing
+  assert.equal(isUserViewingAntigravity({ agFound: true, presence: 'dock', menuOpen: true }), true);
+  assert.equal(isUserViewingAntigravity({ agFound: true, presence: 'dock', isCalibrating: true }), true);
+  assert.equal(isUserViewingAntigravity({ agFound: true, presence: 'dock', inMenuGrace: true }), true);
+  assert.equal(isUserViewingAntigravity({ agFound: true, presence: 'dock', selfFocused: true }), true);
+  assert.equal(isUserViewingAntigravity({ agFound: true, presence: 'dock', fgKind: 'shell-toast' }), true);
+
+  // Tabbed out to another app on Dock or hidden -> NOT viewing (OS toasts allowed)
+  assert.equal(
+    isUserViewingAntigravity({ agFound: true, agMinimized: false, agFocused: false, presence: 'dock', fgKind: 'other-app' }),
+    false
+  );
+  assert.equal(
+    isUserViewingAntigravity({ agFound: true, agMinimized: false, agFocused: false, presence: 'hidden', fgKind: 'other-app' }),
     false
   );
 });

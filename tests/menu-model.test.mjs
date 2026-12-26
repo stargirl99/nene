@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   buildMenuModel,
   closetCategoryForSlot,
+  createModalFocusController,
   nextFocusIndex,
   paperThemeForItem,
   visibleMenuItems,
@@ -357,4 +358,60 @@ test('buildMenuModel adds respawn actions for dismissed or completed copies and 
     })
   );
   assert.equal(streamSafe.care.some((i) => i.id.startsWith('respawn')), false);
+});
+
+test('createModalFocusController coalesces modal swaps and preserves restoreFocus semantics', () => {
+  let ctxOpen = false;
+  let babyOpen = false;
+  let timelineOpen = false;
+  const events = [];
+
+  const ctrl = createModalFocusController({
+    isAnyOpen: () => ctxOpen || babyOpen || timelineOpen,
+    onFocusChange: (open, restoreFocus) => events.push({ open, restoreFocus }),
+  });
+
+  // Opening ctx menu claims focus once
+  ctxOpen = true;
+  ctrl.sync();
+  assert.deepEqual(events, [{ open: true, restoreFocus: true }]);
+
+  // Swapping ctx menu -> timeline across an async gap never flickers focus false
+  ctrl.beginTransition();
+  ctxOpen = false;
+  ctrl.sync(false);
+  assert.equal(events.length, 1);
+  timelineOpen = true;
+  ctrl.sync();
+  ctrl.endTransition(true);
+  assert.equal(events.length, 1, 'transition lock must prevent setMenuFocus(false) mid-swap');
+
+  // Closing timeline restores focus to Antigravity
+  timelineOpen = false;
+  ctrl.sync(true);
+  assert.deepEqual(events[1], { open: false, restoreFocus: true });
+
+  // Duplicate close is a no-op
+  ctrl.sync(false);
+  assert.equal(events.length, 2);
+
+  // Opening baby menu then losing window focus (blur) closes with restoreFocus=false
+  babyOpen = true;
+  ctrl.sync();
+  babyOpen = false;
+  ctrl.sync(false);
+  assert.deepEqual(events.slice(2), [
+    { open: true, restoreFocus: true },
+    { open: false, restoreFocus: false },
+  ]);
+
+  // Stream mode never requests menu focus changes
+  const streamEvents = [];
+  const streamCtrl = createModalFocusController({
+    disabled: true,
+    isAnyOpen: () => true,
+    onFocusChange: (open, restoreFocus) => streamEvents.push({ open, restoreFocus }),
+  });
+  streamCtrl.sync();
+  assert.equal(streamEvents.length, 0);
 });

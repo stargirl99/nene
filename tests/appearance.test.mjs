@@ -149,4 +149,21 @@ test('renderToastAvatarSvg produces valid 128x128 SVG reflecting clothes, Muka a
   const bandaidSvg = renderToastAvatarSvg(bandaidAp, 'idle');
   assert.ok(bandaidSvg.includes(ACCESSORY_PALETTES['blush-bandaid'].base), 'expected cheek bandaid');
   assert.notEqual(bandaidAp.outfitHash, modernGlasses.outfitHash);
+
+  // Glasses render above bangs so frames are not sliced by hair; neck headphones hide under outerwear
+  const comboAp = resolveEffectiveAppearance(
+    { outfit: { head: 'cat-ears', face: 'glasses-half', outerwear: 'flannel-plaid', hoodie: null } },
+    null,
+    dayMs
+  );
+  const comboSvg = renderToastAvatarSvg(comboAp, 'idle');
+  const bangsIdx = comboSvg.indexOf('M27 58 C25 25');
+  const glassesIdx = comboSvg.indexOf(ACCESSORY_PALETTES['glasses-half'].frame);
+  assert.ok(bangsIdx > 0 && glassesIdx > bangsIdx, 'glasses-half should render above bangs');
+  assert.equal(comboSvg.includes('y="91" width="8" height="11.5"'), false, 'neck headphones must hide under flannel-plaid');
+
+  // Neck headphones still appear when wearing default hoodie with no scarf or outerwear
+  const plainAp = resolveEffectiveAppearance({ outfit: {} }, null, dayMs);
+  const plainSvg = renderToastAvatarSvg(plainAp, 'idle');
+  assert.equal(plainSvg.includes('y="91" width="8" height="11.5"'), true, 'neck headphones render on plain hoodie');
 });

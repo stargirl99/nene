@@ -466,9 +466,10 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
   function applyState(state: string): void {
     currentState = state || 'idle';
     const hasScarf = currentOutfit?.neck === 'scarf';
+    const hasOuter = Boolean(resolveOuterwear(currentOutfit)) || Boolean(currentOutfit?.blanket);
     const activeHp = ACTIVE_HP_STATES.has(currentState) || Boolean(currentOutfit?.headphones);
     hpOn.setAttribute('visibility', activeHp ? 'visible' : 'hidden');
-    hpNeck.setAttribute('visibility', !activeHp && !hasScarf ? 'visible' : 'hidden');
+    hpNeck.setAttribute('visibility', !activeHp && !hasScarf && !hasOuter ? 'visible' : 'hidden');
 
     const faceItem = resolveFaceAccessory(currentOutfit);
     const equipHalf = faceItem === 'glasses-half';
@@ -552,13 +553,13 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
     outfitBeanie.setAttribute('visibility', beanieOn ? 'visible' : 'hidden');
     outfitBeret?.setAttribute('visibility', beretOn ? 'visible' : 'hidden');
     ahoge.setAttribute('visibility', beanieOn || beretOn ? 'hidden' : 'visible');
-    outfitStarPin.setAttribute('visibility', hasStarPin && !beanieOn ? 'visible' : 'hidden');
-    outfitHairRibbon?.setAttribute('visibility', hasRibbon && !beanieOn ? 'visible' : 'hidden');
+    outfitStarPin.setAttribute('visibility', hasStarPin && !beanieOn && !beretOn ? 'visible' : 'hidden');
+    outfitHairRibbon?.setAttribute('visibility', hasRibbon && !beanieOn && !beretOn ? 'visible' : 'hidden');
     hairpinDefault.setAttribute('visibility', hasStarPin || hasRibbon || beanieOn || beretOn ? 'hidden' : 'visible');
     blushBandaid?.setAttribute('visibility', faceItem === 'blush-bandaid' ? 'visible' : 'hidden');
     hpOn.setAttribute(
       'transform',
-      beanieOn ? 'translate(65 56) scale(1.05 1.04) translate(-65 -58)' : ''
+      beanieOn || beretOn ? 'translate(65 56) scale(1.05 1.04) translate(-65 -58)' : ''
     );
 
     const pal = resolveHoodiePalette(o);

@@ -79,6 +79,7 @@ import {
 import {
   buildMenuModel,
   CLOSET_CATEGORY_ORDER,
+  createModalFocusController,
   MENU_TABS,
   nextFocusIndex,
   paperThemeForItem,
@@ -358,6 +359,13 @@ if (isStreamMode) {
 }
 
 const timeline = createTimelinePanel(document.body);
+const modalFocus = createModalFocusController({
+  disabled: isStreamMode,
+  isAnyOpen: () => !ctxMenu.hidden || Boolean(babyCtxMenu && !babyCtxMenu.hidden) || timeline.isOpen(),
+  onFocusChange: (open, restoreFocus) => {
+    window.mukaOverlay?.setMenuFocus?.(open, restoreFocus);
+  },
+});
 const recapPillEl = document.getElementById('recap-pill') as HTMLElement | null;
 const recapPill = mountRecapPill(recapPillEl ?? document.body);
 const sprintChip = mountSprintChip(document.body, {
@@ -830,10 +838,13 @@ function checkSprintStatus(wallNow: number) {
         window.mukaOverlay?.reward?.('sprint').then((updated) => {
           if (updated) applySnapshot(updated);
         }).catch(() => {});
-        window.mukaOverlay?.notify?.({
-          title: 'Sprint done',
-          body: `${sprintPreset} minutes (+40 stars). take a 5m break?`,
-        });
+        // Never fire OS desktop toasts while Nene is already visible on stage.
+        if (!focusMode && !isOverlayVisible) {
+          window.mukaOverlay?.notify?.({
+            title: 'Sprint done',
+            body: `${sprintPreset} minutes (+40 stars). take a 5m break?`,
+          });
+        }
         fireIpc(window.mukaOverlay?.setPrefs({ sprintEndsAt: 0, sprintPhase: 'focus' }));
       }
     } else {
@@ -2982,15 +2993,27 @@ document.addEventListener('contextmenu', (e) => {
   const babyHit = findBabyFromPill(pill) ?? resolveBabyHit(pt);
   if (babyHit) {
     e.preventDefault();
-    closeMenu(false);
-    openBabyMenu(babyHit, e.clientX, e.clientY);
+    modalFocus.beginTransition();
+    try {
+      closeMenu(false);
+      timeline.close(false);
+      openBabyMenu(babyHit, e.clientX, e.clientY);
+    } finally {
+      modalFocus.endTransition(true);
+    }
     return;
   }
   const hit = resolveActorHit(pt);
   if (hit === 'nene' || hit === 'muka') {
     e.preventDefault();
-    closeBabyMenu(false);
-    openMenu(e.clientX, e.clientY);
+    modalFocus.beginTransition();
+    try {
+      closeBabyMenu(false);
+      timeline.close(false);
+      openMenu(e.clientX, e.clientY);
+    } finally {
+      modalFocus.endTransition(true);
+    }
   }
 });
 
@@ -3039,10 +3062,12 @@ bubbleSub.addEventListener('click', (e) => {
 });
 
 function inspectBaby(baby: BabyActor) {
-  closeMenu(false);
-  closeBabyMenu(false);
+  const willOpenWindow = !isStreamMode && Boolean(window.mukaOverlay?.openAgentWindow);
+  const restoreFocus = !willOpenWindow;
+  closeMenu(restoreFocus);
+  closeBabyMenu(restoreFocus);
   burst('spark', baby.pos.x, baby.pos.y - 16, 5);
-  if (!isStreamMode && window.mukaOverlay?.openAgentWindow) {
+  if (willOpenWindow && window.mukaOverlay?.openAgentWindow) {
     fireIpc(window.mukaOverlay.openAgentWindow(baby.id));
     return;
   }
@@ -3074,11 +3099,9 @@ function dismissAllBabiesFromOverlay() {
 function closeBabyMenu(restoreFocus = true) {
   if (!babyCtxMenu || babyCtxMenu.hidden) return;
   babyCtxMenu.hidden = true;
-  if (!isStreamMode) {
-    window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
-  }
+  modalFocus.sync(restoreFocus);
   syncInteractiveBoxesToMain();
-  setClickThrough(true);
+  if (!modalFocus.isFocused()) setClickThrough(true);
 }
 
 function openBabyMenu(baby: BabyActor, x: number, y: number) {
@@ -3136,9 +3159,7 @@ function openBabyMenu(baby: BabyActor, x: number, y: number) {
   }
 
   babyCtxMenu.hidden = false;
-  if (!isStreamMode) {
-    window.mukaOverlay?.setMenuFocus?.(true);
-  }
+  modalFocus.sync();
   const mw = babyCtxMenu.offsetWidth || 204;
   const mh = babyCtxMenu.offsetHeight || 114;
   const margin = 10;
@@ -3197,27 +3218,28 @@ nudgeLaterBtn.addEventListener('click', (e) => {
 });
 
 async function openTimelineFromOverlay() {
-  const steps = (await window.mukaOverlay?.getTurn?.().catch(() => [])) || [];
-  if (!isStreamMode) {
-    window.mukaOverlay?.setMenuFocus?.(true);
+  modalFocus.beginTransition();
+  try {
+    const steps = (await window.mukaOverlay?.getTurn?.().catch(() => [])) || [];
+    timeline.open(steps, brain.getBody().pos, {
+      streamSafe: isStreamMode,
+      onReplay: (step) => {
+        const mapped = stateToReplayPose(step.state);
+        setOneShot(mapped.pose, mapped.expr, 3000);
+      },
+      onOpenFile: (target) => {
+        void openFileTarget(target);
+      },
+      onClose: (restoreFocus = true) => {
+        modalFocus.sync(restoreFocus);
+        if (!modalFocus.isFocused()) setClickThrough(true);
+      },
+    });
+    modalFocus.sync();
+    setClickThrough(false);
+  } finally {
+    modalFocus.endTransition(true);
   }
-  timeline.open(steps, brain.getBody().pos, {
-    streamSafe: isStreamMode,
-    onReplay: (step) => {
-      const mapped = stateToReplayPose(step.state);
-      setOneShot(mapped.pose, mapped.expr, 3000);
-    },
-    onOpenFile: (target) => {
-      void openFileTarget(target);
-    },
-    onClose: (restoreFocus = true) => {
-      if (!isStreamMode) {
-        window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
-      }
-      setClickThrough(true);
-    },
-  });
-  setClickThrough(false);
 }
 
 function getRespawnableAgents(): RespawnableAgent[] {
@@ -3409,8 +3431,13 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       }
       renderMenu(true);
     } else if (item.id === 'timeline') {
-      closeMenu(false);
-      await openTimelineFromOverlay();
+      modalFocus.beginTransition();
+      try {
+        closeMenu(false);
+        await openTimelineFromOverlay();
+      } finally {
+        modalFocus.endTransition(true);
+      }
     } else if (item.id === 'respawn-all') {
       fireIpc(window.mukaOverlay?.respawnBaby?.());
       closeMenu();
@@ -3419,7 +3446,8 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       if (targetId) fireIpc(window.mukaOverlay?.respawnBaby?.(targetId));
       closeMenu();
     } else if (item.id === 'calibrate') {
-      closeMenu();
+      // Avoid blur/restoreFocus bounce right before setCalibrating(true) claims focus.
+      closeMenu(false);
       if (!isStreamMode) calibration.start(calibratedLayout);
     } else if (item.id === 'drop-floor') {
       customAnchor = null;
@@ -3431,6 +3459,7 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
       streamWindowEnabled = false;
       fireIpc(window.mukaOverlay?.setPrefs({ streamWindow: false }));
     } else if (item.id === 'dismiss') {
+      closeMenu(false);
       window.mukaOverlay?.quit();
     }
     return;
@@ -4302,9 +4331,7 @@ function openMenu(x: number, y: number) {
   menuAnchorY = y;
   menuFocusIdx = 0;
   ctxMenu.hidden = false;
-  if (!isStreamMode) {
-    window.mukaOverlay?.setMenuFocus?.(true);
-  }
+  modalFocus.sync();
   renderMenu(true);
   repositionMenu(x, y);
   setClickThrough(false);
@@ -4314,10 +4341,8 @@ function closeMenu(restoreFocus = true) {
   if (!ctxMenu.hidden) {
     ctxMenu.hidden = true;
     isDraggingVolume = false;
-    if (!isStreamMode) {
-      window.mukaOverlay?.setMenuFocus?.(false, restoreFocus);
-    }
-    setClickThrough(true);
+    modalFocus.sync(restoreFocus);
+    if (!modalFocus.isFocused()) setClickThrough(true);
   }
 }
 
@@ -5035,6 +5060,7 @@ window.mukaOverlay?.getPrefs().then((p) => {
 }).catch(() => {});
 window.mukaOverlay?.onExit(() => {
   closeMenu(false);
+  closeBabyMenu(false);
   timeline.close(false);
   calibration.cancel();
   cancelActivePointer();

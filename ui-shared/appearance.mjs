@@ -115,7 +115,7 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
   const scarfOn = o.neck === 'scarf';
   const blanketOn = Boolean(ap.blanket);
   const hpOn = Boolean(ap.headphones || safeMood === 'approval');
-  const hpNeckOn = !hpOn && !scarfOn;
+  const hpNeckOn = !hpOn && !scarfOn && !coatOn && !cardiganOn && !flannelOn;
 
   const catEarsOn = o.head === 'cat-ears';
   const beanieOn = o.head === 'beanie';
@@ -251,7 +251,13 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
 
   const glassesHalfPal = acc['glasses-half'];
   const bandaidPal = acc['blush-bandaid'];
-  const faceAccSvg = glassesRoundOn
+  const bandaidSvg = bandaidOn
+    ? `<g transform="translate(61 68) rotate(-6)">
+         <rect x="-8.5" y="-2.6" width="17" height="5.2" rx="2.4" fill="${bandaidPal.base}" stroke="#7A5A46" stroke-width="1"/>
+         <rect x="-3" y="-2.1" width="6" height="4.2" rx="0.8" fill="${bandaidPal.pad}"/>
+       </g>`
+    : '';
+  const glassesSvg = glassesRoundOn
     ? `<circle cx="47" cy="61.5" r="9.6" fill="#E9DEC9" fill-opacity="0.1" stroke="${acc['glasses-round'].bridge}" stroke-width="1.5"/>
        <circle cx="75" cy="61.5" r="9.6" fill="#E9DEC9" fill-opacity="0.1" stroke="${acc['glasses-round'].bridge}" stroke-width="1.5"/>
        <path d="M56.6 61 Q61 59 65.4 61" fill="none" stroke="${acc['glasses-round'].bridge}" stroke-width="1.5"/>`
@@ -259,13 +265,9 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
       ? `<rect x="37.5" y="55" width="19" height="12" rx="4" fill="${glassesHalfPal.lens}" fill-opacity="0.1"/>
          <rect x="65.5" y="55" width="19" height="12" rx="4" fill="${glassesHalfPal.lens}" fill-opacity="0.1"/>
          <path d="M37 56.5 Q47 54 56.5 56.5 M65.5 56.5 Q75 54 85 56.5" fill="none" stroke="${glassesHalfPal.frame}" stroke-width="2.1" stroke-linecap="round"/>
+         <path d="M38.5 64.8 Q47 68 55.5 64.8 M66.5 64.8 Q75 68 83.5 64.8" fill="none" stroke="${glassesHalfPal.bridge}" stroke-width="1.15" stroke-linecap="round"/>
          <path d="M56.5 58 Q61 56.5 65.5 58" fill="none" stroke="${glassesHalfPal.bridge}" stroke-width="1.4"/>`
-      : bandaidOn
-        ? `<g transform="translate(61 68) rotate(-6)">
-             <rect x="-8.5" y="-2.6" width="17" height="5.2" rx="2.4" fill="${bandaidPal.base}" stroke="#7A5A46" stroke-width="1"/>
-             <rect x="-3" y="-2.1" width="6" height="4.2" rx="0.8" fill="${bandaidPal.pad}"/>
-           </g>`
-        : '';
+      : '';
 
   const hpOnSvg = hpOn
     ? `<path d="M26 55 C26 17, 96 17, 96 55" fill="none" stroke="#3F4457" stroke-width="5.2" stroke-linecap="round"/>
@@ -338,12 +340,13 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
       <ellipse cx="80" cy="71" rx="6" ry="3" fill="#DF887C"/>
     </g>
     ${eyesSvg}
-    ${faceAccSvg}
+    ${bandaidSvg}
     <circle cx="61" cy="68.5" r="0.8" fill="#BA8E7B"/>
     ${mouthSvg}
     <path d="M27 58 C25 25, 44 17, 61 17 C78 17, 97 25, 95 58 C91 45, 84 38, 75 36 C70 47, 67 53, 64 54 C62 45, 60 39, 58 35 C55 46, 52 53, 47 55 C45 46, 43 40, 39 37 C34 45, 30 51, 27 57 Z" fill="url(#ta-hair)" stroke="#141620" stroke-width="2.1" stroke-linejoin="round"/>
     <path d="M32 48 C26 63, 28 80, 35 90 C38 79, 38 65, 38 53 Z" fill="url(#ta-hair)" stroke="#141620" stroke-width="1.7"/>
     <path d="M90 48 C96 63, 94 80, 87 90 C84 79, 84 65, 84 53 Z" fill="url(#ta-hair)" stroke="#141620" stroke-width="1.7"/>
+    ${glassesSvg}
     ${showAhoge ? `<path d="M60 18 C58 9, 67 6, 71 11 C66 12, 64 14, 63 18" fill="url(#ta-hair)" stroke="#141620" stroke-width="1.7" stroke-linecap="round"/>` : ''}
     ${catEarsSvg}
     ${beanieSvg}

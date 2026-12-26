@@ -559,11 +559,13 @@ export class MascotStage {
           <g id="ms-desk-vinyl" visibility="hidden" transform="translate(22, 186)">
             <rect x="2" y="16" width="42" height="15" rx="3" fill="#6E4C3E" stroke="#141620" stroke-width="2"/>
             <rect x="5" y="12.5" width="36" height="5" rx="1.6" fill="#4A332A" stroke="#141620" stroke-width="1.5"/>
-            <g id="ms-desk-vinyl-disc" transform="translate(20, 13)">
-              <ellipse cx="0" cy="0" rx="13.5" ry="5.6" fill="#1C1F2A" stroke="#141620" stroke-width="1.6"/>
-              <path d="M-8.8 -0.8 A8.8 3.6 0 0 1 7.8 -1.4" fill="none" stroke="#454B63" stroke-width="1.2" stroke-linecap="round"/>
-              <ellipse cx="0" cy="0" rx="4.6" ry="2.0" fill="#C97A5C"/>
-              <circle cx="0" cy="0" r="1.1" fill="#EAE0D0"/>
+            <g transform="translate(20, 13) scale(1, 0.42)">
+              <g id="ms-desk-vinyl-disc">
+                <circle cx="0" cy="0" r="13.5" fill="#1C1F2A" stroke="#141620" stroke-width="2.4"/>
+                <path d="M-9 -1.8 A9.2 9.2 0 0 1 8.2 -3.4" fill="none" stroke="#4D546F" stroke-width="1.8" stroke-linecap="round"/>
+                <circle cx="0" cy="0" r="4.6" fill="#C97A5C"/>
+                <circle cx="0" cy="0" r="1.2" fill="#EAE0D0"/>
+              </g>
             </g>
             <path d="M38 13 L35 18 L28 15" fill="none" stroke="#D9A45B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="38" cy="13" r="1.9" fill="#D9A45B" stroke="#141620" stroke-width="1.1"/>
@@ -1223,19 +1225,19 @@ export class MascotStage {
     this.outfitCardigan.setAttribute('visibility', cardiganOn ? 'visible' : 'hidden');
     this.outfitFlannel?.setAttribute('visibility', flannelOn ? 'visible' : 'hidden');
     this.torsoHoodieBase.setAttribute('visibility', coatOn ? 'hidden' : 'visible');
-    this.hoodieDetails.setAttribute('visibility', coatOn || blanketOn ? 'hidden' : 'visible');
+    this.hoodieDetails.setAttribute('visibility', coatOn || blanketOn || flannelOn ? 'hidden' : 'visible');
     this.outfitBlanket.setAttribute('visibility', blanketOn ? 'visible' : 'hidden');
     this.outfitCatEars.setAttribute('visibility', o?.head === 'cat-ears' ? 'visible' : 'hidden');
     this.outfitBeanie.setAttribute('visibility', beanieOn ? 'visible' : 'hidden');
     this.outfitBeret.setAttribute('visibility', beretOn ? 'visible' : 'hidden');
     this.ahogeEl.setAttribute('visibility', beanieOn || beretOn ? 'hidden' : 'visible');
-    this.outfitStarPin.setAttribute('visibility', hasStarPin && !beanieOn ? 'visible' : 'hidden');
-    this.outfitHairRibbon.setAttribute('visibility', hasRibbon && !beanieOn ? 'visible' : 'hidden');
+    this.outfitStarPin.setAttribute('visibility', hasStarPin && !beanieOn && !beretOn ? 'visible' : 'hidden');
+    this.outfitHairRibbon.setAttribute('visibility', hasRibbon && !beanieOn && !beretOn ? 'visible' : 'hidden');
     this.hairpinDefault.setAttribute('visibility', hasStarPin || hasRibbon || beanieOn || beretOn ? 'hidden' : 'visible');
     this.blushBandaid?.setAttribute('visibility', faceItem === 'blush-bandaid' ? 'visible' : 'hidden');
     this.headphonesOn?.setAttribute(
       'transform',
-      beanieOn ? 'translate(160 104) scale(1.05 1.04) translate(-160 -108)' : ''
+      beanieOn || beretOn ? 'translate(160 104) scale(1.05 1.04) translate(-160 -108)' : ''
     );
 
     const pal = resolveHoodiePalette(o);
@@ -1309,11 +1311,12 @@ export class MascotStage {
     }
 
     const hasScarf = this.outfit?.neck === 'scarf';
+    const hasOuter = Boolean(resolveOuterwear(this.outfit)) || Boolean(this.outfit?.blanket);
     const wearsHeadphones =
       ['thinking', 'coding', 'running', 'analyzing', 'browsing', 'delegating'].includes(s) ||
       Boolean(this.outfit?.headphones);
     this.headphonesOn.setAttribute('visibility', wearsHeadphones ? 'visible' : 'hidden');
-    this.headphonesNeck.setAttribute('visibility', !wearsHeadphones && !hasScarf ? 'visible' : 'hidden');
+    this.headphonesNeck.setAttribute('visibility', !wearsHeadphones && !hasScarf && !hasOuter ? 'visible' : 'hidden');
 
     const faceItem = resolveFaceAccessory(this.outfit);
     const equipHalf = faceItem === 'glasses-half';
@@ -1687,7 +1690,7 @@ export class MascotStage {
     }
     if (this.outfit?.desk === 'desk-vinyl' && this.deskVinylDisc) {
       this.vinylAngle = (this.vinylAngle + dt * 110) % 360;
-      this.deskVinylDisc.setAttribute('transform', `translate(20 13) rotate(${this.vinylAngle.toFixed(1)})`);
+      this.deskVinylDisc.setAttribute('transform', `rotate(${this.vinylAngle.toFixed(1)})`);
     }
   }
 

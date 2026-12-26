@@ -318,11 +318,13 @@ export class SvgRenderer implements Renderer {
           <g id="ov-desk-vinyl" visibility="hidden" transform="translate(4, 131)">
             <rect x="2" y="13" width="28" height="12" rx="2.4" fill="#6E4C3E" stroke="#141620" stroke-width="1.8"/>
             <rect x="4" y="10.5" width="24" height="4" rx="1.4" fill="#4A332A" stroke="#141620" stroke-width="1.4"/>
-            <g id="ov-desk-vinyl-disc" transform="translate(14, 11)">
-              <ellipse cx="0" cy="0" rx="9.5" ry="4.2" fill="#1C1F2A" stroke="#141620" stroke-width="1.4"/>
-              <path d="M-6.2 -0.6 A6.2 2.6 0 0 1 5.6 -1.1" fill="none" stroke="#454B63" stroke-width="1" stroke-linecap="round"/>
-              <ellipse cx="0" cy="0" rx="3.4" ry="1.5" fill="#C97A5C"/>
-              <circle cx="0" cy="0" r="0.8" fill="#EAE0D0"/>
+            <g transform="translate(14, 11) scale(1, 0.44)">
+              <g id="ov-desk-vinyl-disc">
+                <circle cx="0" cy="0" r="9.5" fill="#1C1F2A" stroke="#141620" stroke-width="2.0"/>
+                <path d="M-6.4 -1.2 A6.5 6.5 0 0 1 5.8 -2.6" fill="none" stroke="#4D546F" stroke-width="1.5" stroke-linecap="round"/>
+                <circle cx="0" cy="0" r="3.4" fill="#C97A5C"/>
+                <circle cx="0" cy="0" r="0.9" fill="#EAE0D0"/>
+              </g>
             </g>
             <path d="M26 11 L24 14.5 L19 12.5" fill="none" stroke="#D9A45B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="26" cy="11" r="1.4" fill="#D9A45B" stroke="#141620" stroke-width="0.9"/>
@@ -392,10 +394,10 @@ export class SvgRenderer implements Renderer {
             <path id="ov-hood-collar" d="M52 96 Q64 108 75 106 Q86 108 98 96 C95 90, 55 90, 52 96 Z"
                   fill="#2F3343" stroke="#141620" stroke-width="1.4"/>
             <g id="ov-hoodie-details">
-              <line id="ov-ds-l" x1="68" y1="106" x2="67" y2="119" stroke="#DDD2C0" stroke-width="1.5" stroke-linecap="round"/>
-              <circle id="ov-ds-tip-l" cx="67" cy="119.5" r="1.4" fill="#D9A45B"/>
-              <line id="ov-ds-r" x1="82" y1="106" x2="83" y2="117" stroke="#DDD2C0" stroke-width="1.5" stroke-linecap="round"/>
-              <circle id="ov-ds-tip-r" cx="83" cy="117.5" r="1.4" fill="#D9A45B"/>
+              <line id="ov-ds-l" x1="70" y1="106" x2="69" y2="118.5" stroke="#DDD2C0" stroke-width="1.5" stroke-linecap="round"/>
+              <circle id="ov-ds-tip-l" cx="69" cy="119" r="1.4" fill="#D9A45B"/>
+              <line id="ov-ds-r" x1="80" y1="106" x2="81" y2="117" stroke="#DDD2C0" stroke-width="1.5" stroke-linecap="round"/>
+              <circle id="ov-ds-tip-r" cx="81" cy="117.5" r="1.4" fill="#D9A45B"/>
             </g>
             <g id="ov-outfit-scarf" visibility="hidden">
               <path d="M50 93 Q75 106 100 93 C102 102, 95 109, 75 109 C55 109, 48 102, 50 93 Z"
@@ -1148,23 +1150,23 @@ export class SvgRenderer implements Renderer {
     this.ovOutfitCardigan.setAttribute('visibility', cardiganOn ? 'visible' : 'hidden');
     this.ovOutfitFlannel?.setAttribute('visibility', flannelOn ? 'visible' : 'hidden');
     this.ovHoodieBase.setAttribute('visibility', coatOn ? 'hidden' : 'visible');
-    this.ovHoodieDetails.setAttribute('visibility', coatOn || blanketOn ? 'hidden' : 'visible');
+    this.ovHoodieDetails.setAttribute('visibility', coatOn || blanketOn || flannelOn ? 'hidden' : 'visible');
     this.ovOutfitBlanket.setAttribute('visibility', blanketOn ? 'visible' : 'hidden');
     this.ovOutfitCatEars.setAttribute('visibility', o?.head === 'cat-ears' ? 'visible' : 'hidden');
     this.ovOutfitBeanie.setAttribute('visibility', beanieOn ? 'visible' : 'hidden');
     this.ovOutfitBeret.setAttribute('visibility', beretOn ? 'visible' : 'hidden');
     this.ovAhoge.setAttribute('visibility', beanieOn || beretOn ? 'hidden' : 'visible');
-    this.ovOutfitStarPin.setAttribute('visibility', hasStarPin && !beanieOn ? 'visible' : 'hidden');
-    this.ovOutfitHairRibbon.setAttribute('visibility', hasRibbon && !beanieOn ? 'visible' : 'hidden');
+    this.ovOutfitStarPin.setAttribute('visibility', hasStarPin && !beanieOn && !beretOn ? 'visible' : 'hidden');
+    this.ovOutfitHairRibbon.setAttribute('visibility', hasRibbon && !beanieOn && !beretOn ? 'visible' : 'hidden');
     this.ovHairpinDefault.setAttribute(
       'visibility',
       hasStarPin || hasRibbon || beanieOn || beretOn ? 'hidden' : 'visible'
     );
     this.ovBlushBandaid?.setAttribute('visibility', faceItem === 'blush-bandaid' ? 'visible' : 'hidden');
-    // Lift headphone headband slightly when worn over beanie so earcups never clip the cuff.
+    // Lift headphone headband slightly when worn over beanie or beret so earcups never clip.
     this.ovHpOn?.setAttribute(
       'transform',
-      beanieOn ? 'translate(75 58) scale(1.05 1.04) translate(-75 -60)' : ''
+      beanieOn || beretOn ? 'translate(75 58) scale(1.05 1.04) translate(-75 -60)' : ''
     );
 
     const pal = resolveHoodiePalette(o);
@@ -1295,8 +1297,9 @@ export class SvgRenderer implements Renderer {
     const pose = frame.pose;
     const lockedPose = LOCKED_POSES.has(pose);
     const scarfOn = this.outfit?.neck === 'scarf';
+    const outerOn = Boolean(resolveOuterwear(this.outfit)) || Boolean(this.outfit?.blanket);
     const hpOn = lockedPose || Boolean(this.outfit?.headphones);
-    const hpNeckVis = !hpOn && !scarfOn;
+    const hpNeckVis = !hpOn && !scarfOn && !outerOn;
     if (this.lastHpOn !== hpOn) {
       this.ovHpOn.setAttribute('visibility', hpOn ? 'visible' : 'hidden');
       this.lastHpOn = hpOn;
@@ -1728,7 +1731,7 @@ export class SvgRenderer implements Renderer {
     }
     if (deskVis && this.outfit?.desk === 'desk-vinyl' && this.ovDeskVinylDisc) {
       this.vinylAngle = (this.vinylAngle + safeDt * 110) % 360;
-      this.ovDeskVinylDisc.setAttribute('transform', `translate(14 11) rotate(${this.vinylAngle.toFixed(1)})`);
+      this.ovDeskVinylDisc.setAttribute('transform', `rotate(${this.vinylAngle.toFixed(1)})`);
     }
 
     this.drawMuka(frame, snap, t, safeDt);

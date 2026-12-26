@@ -172,10 +172,24 @@ public class AgyTracker {
     return true;
   }
 
+  private static bool IsExcludedShellSurfaceTitle(string title) {
+    if (string.IsNullOrEmpty(title)) return false;
+    return title.Equals("Start", StringComparison.OrdinalIgnoreCase) ||
+           title.Equals("Search", StringComparison.OrdinalIgnoreCase) ||
+           title.Equals("Quick settings", StringComparison.OrdinalIgnoreCase) ||
+           title.Equals("Control Center", StringComparison.OrdinalIgnoreCase) ||
+           title.Equals("Action Center", StringComparison.OrdinalIgnoreCase) ||
+           title.Equals("Task Switching", StringComparison.OrdinalIgnoreCase) ||
+           title.Equals("Task View", StringComparison.OrdinalIgnoreCase);
+  }
+
   private static bool IsNotificationShellWindow(IntPtr fg, uint fgPid) {
     if (fg == IntPtr.Zero) return false;
     string cls = GetClass(fg);
     if (cls.Equals("NotifyIconOverflowWindow", StringComparison.OrdinalIgnoreCase)) return true;
+
+    string title = GetTitle(fg);
+    if (IsExcludedShellSurfaceTitle(title)) return false;
 
     string proc = GetProcName(fgPid);
     bool isShellHost =
@@ -183,20 +197,17 @@ public class AgyTracker {
       proc.Equals("ShellHost", StringComparison.OrdinalIgnoreCase);
 
     if (cls.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase)) {
-      string title = GetTitle(fg);
       if (title.Equals("New notification", StringComparison.OrdinalIgnoreCase) ||
-          title.Equals("Notification", StringComparison.OrdinalIgnoreCase)) {
+          title.Equals("Notification", StringComparison.OrdinalIgnoreCase) ||
+          title.IndexOf("Nene & Muka", StringComparison.OrdinalIgnoreCase) >= 0) {
         return true;
       }
-      // Reject Start Menu / Search / Quick Settings; allow small untitled toast host CoreWindow.
-      if (isShellHost && title.Length == 0) {
-        RECT r;
-        if (GetWindowRect(fg, out r)) {
-          int w = r.Right - r.Left;
-          int h = r.Bottom - r.Top;
-          if (w > 0 && h > 0 && w <= 560 && h <= 380) return true;
-        }
-      }
+      // On Windows 11 23H2/24H2+, toast CoreWindow hosts can report full-height/full-screen rects.
+      if (isShellHost) return true;
+    }
+
+    if (cls.Equals("Xaml_WindowedPopupClass", StringComparison.OrdinalIgnoreCase) && isShellHost) {
+      return true;
     }
     return false;
   }

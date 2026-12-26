@@ -342,34 +342,34 @@ export function buildMuka(scale = 1): MukaRig {
   miniBeanie.visible = false;
   headGroup.add(miniBeanie);
 
-  // Tiny knit scarf with striped trailing tail
+  // Tiny knit scarf tucked around neck behind chin with striped trailing tail
   const mukaScarf = new THREE.Group();
   mukaScarf.name = 'muka_scarf';
   const scarfPal = ACCESSORY_PALETTES['muka-scarf'];
   const msRing = addOutline(
-    new THREE.Mesh(track(new THREE.TorusGeometry(8.4 * scale, 1.85 * scale, 8, 18)), toon(scarfPal.main)),
-    0.5 * scale
-  );
-  msRing.rotation.x = Math.PI / 2;
-  msRing.position.set(0, -6.2 * scale, 0);
-  const msTail = addOutline(
-    new THREE.Mesh(track(new THREE.BoxGeometry(3.4 * scale, 7.6 * scale, 1.6 * scale)), toon(scarfPal.dark)),
+    new THREE.Mesh(track(new THREE.TorusGeometry(7.2 * scale, 1.45 * scale, 8, 18)), toon(scarfPal.main)),
     0.45 * scale
   );
-  msTail.position.set(5.2 * scale, -9.8 * scale, 4.2 * scale);
-  msTail.rotation.z = 0.28;
+  msRing.rotation.x = Math.PI / 2 + 0.24;
+  msRing.position.set(0, -6.4 * scale, -1.6 * scale);
+  const msTail = addOutline(
+    new THREE.Mesh(track(new THREE.BoxGeometry(3.0 * scale, 6.8 * scale, 1.4 * scale)), toon(scarfPal.dark)),
+    0.4 * scale
+  );
+  msTail.position.set(4.8 * scale, -9.2 * scale, 2.2 * scale);
+  msTail.rotation.z = 0.26;
   const msStripe = new THREE.Mesh(
-    track(new THREE.BoxGeometry(3.55 * scale, 1.45 * scale, 1.85 * scale)),
+    track(new THREE.BoxGeometry(3.15 * scale, 1.3 * scale, 1.65 * scale)),
     toon(scarfPal.stripe)
   );
-  msStripe.position.set(5.7 * scale, -11.4 * scale, 4.3 * scale);
-  msStripe.rotation.z = 0.28;
+  msStripe.position.set(5.2 * scale, -10.6 * scale, 2.3 * scale);
+  msStripe.rotation.z = 0.26;
   const msFringe = new THREE.Mesh(
-    track(new THREE.BoxGeometry(3.2 * scale, 1.2 * scale, 1.5 * scale)),
+    track(new THREE.BoxGeometry(2.8 * scale, 1.1 * scale, 1.3 * scale)),
     toon(scarfPal.fringe)
   );
-  msFringe.position.set(6.2 * scale, -13.6 * scale, 4.2 * scale);
-  msFringe.rotation.z = 0.28;
+  msFringe.position.set(5.6 * scale, -12.6 * scale, 2.2 * scale);
+  msFringe.rotation.z = 0.26;
   mukaScarf.add(msRing, msTail, msStripe, msFringe);
   mukaScarf.visible = false;
   headGroup.add(mukaScarf);

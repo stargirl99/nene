@@ -469,3 +469,41 @@ export function nextFocusIndex(
   }
   return -1;
 }
+
+export interface ModalFocusController {
+  sync(restoreFocus?: boolean): void;
+  beginTransition(): void;
+  endTransition(restoreFocus?: boolean): void;
+  isFocused(): boolean;
+}
+
+// Coalesces overlay modal focus transitions so swapping menus or awaiting timeline load
+// never drops focus or emits redundant setMenuFocus IPC calls.
+export function createModalFocusController(opts: {
+  disabled?: boolean;
+  isAnyOpen: () => boolean;
+  onFocusChange: (open: boolean, restoreFocus: boolean) => void;
+}): ModalFocusController {
+  let focused = false;
+  let transitionDepth = 0;
+
+  function sync(restoreFocus = true): void {
+    if (opts.disabled) return;
+    const want = transitionDepth > 0 || opts.isAnyOpen();
+    if (want === focused) return;
+    focused = want;
+    opts.onFocusChange(want, restoreFocus);
+  }
+
+  return {
+    sync,
+    beginTransition() {
+      transitionDepth += 1;
+    },
+    endTransition(restoreFocus = true) {
+      if (transitionDepth > 0) transitionDepth -= 1;
+      sync(restoreFocus);
+    },
+    isFocused: () => focused,
+  };
+}

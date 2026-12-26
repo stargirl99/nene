@@ -69,6 +69,7 @@ import { DEFAULT_PREFS, loadPrefs, mergePrefs, savePrefs } from './prefs.mjs';
 import {
   createPresenceDebouncer,
   isToastGraceActive,
+  isUserViewingAntigravity,
   MISSING_AG_GRACE_MS,
   nextPresence,
   shouldQuitForMissingAg,
@@ -680,8 +681,22 @@ function saveOverlayPrefs(patch, { validateUnlock = false } = {}) {
   return saved;
 }
 
-function isAgFocusedNow() {
-  return Boolean(lastTrack?.focused && !lastTrack?.minimized);
+function isUserViewingAntigravityNow(now = Date.now()) {
+  return isUserViewingAntigravity({
+    agFound: Boolean(lastTrack?.found),
+    agMinimized: Boolean(lastTrack?.minimized),
+    agFocused: Boolean(lastTrack?.focused),
+    presence: currentPresence,
+    selfFocused: Boolean(lastTrack?.selfFocused),
+    menuOpen,
+    isCalibrating,
+    inMenuGrace: now < menuGraceUntil,
+    fgKind: lastTrack?.fgKind || 'other-app',
+  });
+}
+
+function isAgFocusedNow(now = Date.now()) {
+  return isUserViewingAntigravityNow(now);
 }
 
 const sprintController = createSprintController({
@@ -707,7 +722,7 @@ function emitMomentum(reactions, isChild = false) {
       } else if (r?.kind === 'loop') {
         const now = Date.now();
         const info = loopToastFor(r.file || momentum.loopTarget(), Boolean(prefs.streamWindow), {
-          agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
+          agFocused: isUserViewingAntigravityNow(now),
           focusMode: Boolean(prefs.focusMode),
           sprintActive: isSprintFocusActive(now),
           isChild,
@@ -764,12 +779,12 @@ function sendMemoryLineIfReady() {
 
 function showDesktopNotification(title, body, mood = 'idle') {
   if (!Notification.isSupported()) return;
+  const now = Date.now();
+  // Never pop an OS desktop toast when Nene is already visible on stage or the user is viewing Antigravity.
+  if (isUserViewingAntigravityNow(now)) return;
   try {
-    if (currentPresence === 'stage' && lastTrack?.found && !lastTrack?.minimized) {
-      const now = Date.now();
-      toastShownAt = now;
-      toastGraceUntil = now + TOAST_SHELL_GRACE_MS;
-    }
+    toastShownAt = now;
+    toastGraceUntil = now + TOAST_SHELL_GRACE_MS;
     const icon = resolveToastIconForMood(mood);
     const n = new Notification({
       title,
@@ -778,7 +793,7 @@ function showDesktopNotification(title, body, mood = 'idle') {
       silent: false,
     });
     n.on('click', () => {
-      void focusAntigravity();
+      void focusAntigravity({ hwnd: activeStageHwnd });
     });
     n.show();
   } catch (err) {
@@ -1195,7 +1210,7 @@ function maybeNotifyLongCommand(startedAt, command, ok) {
   const elapsed = startedAt > 0 ? now - startedAt : 0;
   if (elapsed < LONG_CMD_THRESHOLD_MS) return;
   const info = longCmdToastFor(elapsed, ok, {
-    agFocused: Boolean(lastTrack?.focused && !lastTrack?.minimized),
+    agFocused: isUserViewingAntigravityNow(now),
     focusMode: Boolean(prefs.focusMode),
     sprintActive: isSprintFocusActive(now),
     awaitingApproval: false,
@@ -1880,13 +1895,30 @@ function applyWindowTrack(info) {
       missingQuitTimer.unref();
     }
   }
-  const agActive = Boolean(info?.focused && !info?.minimized);
+  const now = Date.now();
+  const inToastGrace = isToastGraceActive({
+    now,
+    toastShownAt,
+    toastGraceUntil,
+    presence: currentPresence,
+    minimized: Boolean(info?.minimized),
+    fgKind: info?.fgKind || 'other-app',
+  });
+  const isShellToast = info?.fgKind === 'shell-toast' && currentPresence === 'stage';
+  const inMenuHold =
+    currentPresence === 'stage' &&
+    (menuOpen || isCalibrating || now < menuGraceUntil || Boolean(info?.selfFocused));
+  const agActive = Boolean(
+    info?.found &&
+      !info?.minimized &&
+      (info?.focused || isShellToast || inToastGrace || inMenuHold)
+  );
   if (lastAgFocused === null) {
     lastAgFocused = agActive;
-    if (!agActive) recapTracker.onFocusChange(false, Date.now());
+    if (!agActive) recapTracker.onFocusChange(false, now);
   } else if (agActive !== lastAgFocused) {
     lastAgFocused = agActive;
-    const recap = recapTracker.onFocusChange(agActive, Date.now());
+    const recap = recapTracker.onFocusChange(agActive, now);
     if (recap) {
       broadcast('muka:recap', recap);
     }
@@ -2590,6 +2622,9 @@ ipcMain.on('muka:set-calibrating', (_e, active) => {
       win.setFocusable(false);
       win.setAlwaysOnTop(true, 'pop-up-menu');
       setWinIgnoreMouse(true, true, 'calib-end', true);
+      if (currentPresence === 'stage' && activeStageHwnd && lastTrack?.found && !lastTrack?.minimized) {
+        void tracker?.focus?.(activeStageHwnd);
+      }
       evaluatePresence(false);
       if (currentPresence === 'stage') scheduleStageCursor(20);
     }
@@ -2624,6 +2659,16 @@ ipcMain.on('muka:set-menu-focus', (e, payload) => {
       win.setFocusable(false);
       win.setAlwaysOnTop(true, 'pop-up-menu');
       setWinIgnoreMouse(true, true, 'menu-close', true);
+      if (
+        wasOpen &&
+        restoreFocus &&
+        currentPresence === 'stage' &&
+        activeStageHwnd &&
+        lastTrack?.found &&
+        !lastTrack?.minimized
+      ) {
+        void tracker?.focus?.(activeStageHwnd);
+      }
       evaluatePresence(false);
       if (currentPresence === 'stage') scheduleStageCursor(20);
     }
@@ -2645,8 +2690,7 @@ ipcMain.on('muka:notify', (e, payload) => {
   if (win && !win.isDestroyed() && e.sender !== win.webContents) return;
   if (!payload || typeof payload !== 'object') return;
   if (prefs.focusMode) return;
-  const agFocused = Boolean(lastTrack?.focused && !lastTrack?.minimized);
-  if (agFocused) return;
+  if (isUserViewingAntigravityNow()) return;
   const title = typeof payload.title === 'string' ? payload.title.trim().slice(0, 80) : '';
   const body = typeof payload.body === 'string' ? payload.body.trim().slice(0, 160) : '';
   const mood = typeof payload.mood === 'string' ? payload.mood : 'idle';
