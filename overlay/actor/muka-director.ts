@@ -4,7 +4,17 @@ import type { ActorEvent, BrainCtx, MukaMode, PoseId, Vec } from './types.ts';
 export type MukaIntent = {
   mode: MukaMode;
   target: Vec | null;
-  reason: 'spin' | 'toy' | 'chase' | 'munch' | 'nudge' | 'nap-card' | 'inspect' | 'default';
+  reason:
+    | 'spin'
+    | 'toy'
+    | 'chase'
+    | 'munch'
+    | 'nudge'
+    | 'shoulder-peek'
+    | 'mug-nudge'
+    | 'nap-card'
+    | 'inspect'
+    | 'default';
 };
 
 export interface MukaDirectorHandle {
@@ -55,6 +65,11 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
   let inspectedCardId: string | null = null;
   let inspectUntil = -Infinity;
 
+  let sipSince: number | null = null;
+  let lastDuoRollAt = -Infinity;
+  let duoUntil = -Infinity;
+  let duoKind: 'shoulder-peek' | 'mug-nudge' | null = null;
+
   return {
     requestSpin(now: number): void {
       spinUntil = now + 900;
@@ -90,6 +105,12 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
       } else {
         typingSince = null;
         lastNapCardRollAt = -Infinity;
+      }
+
+      if (nene.pose === 'sip') {
+        if (sipSince === null) sipSince = now;
+      } else {
+        sipSince = null;
       }
 
       if (hints?.cardId && hints.cardId !== seenCardId) {
@@ -182,11 +203,14 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
         }
       }
 
-      // 5. nap-card (aborts when Nene locomotes)
+      // 5. nap-card, shoulder-peek, mug-nudge, inspect (abort when Nene locomotes)
       if (locomoting) {
         napCardUntil = -Infinity;
         inspectUntil = -Infinity;
+        duoUntil = -Infinity;
       } else {
+        const s = typeof c.scale === 'number' && Number.isFinite(c.scale) ? c.scale : 1;
+
         if (now < napCardUntil) {
           if (hints?.cardId && hints.cardId === napCardId && hints.cardRect && hints.cardRect.y >= 40) {
             return {
@@ -213,6 +237,59 @@ export function createMukaDirector(rng: () => number): MukaDirectorHandle {
                 mode: 'curl',
                 target: { x: hints.cardRect.x + hints.cardRect.width / 2, y: hints.cardRect.y - 11 },
                 reason: 'nap-card',
+              };
+            }
+          }
+        }
+
+        if (now < duoUntil && duoKind) {
+          if (duoKind === 'shoulder-peek') {
+            return {
+              mode: 'target',
+              target: {
+                x: clamp(nene.pos.x + 28 * s, 14, c.bounds.w - 14),
+                y: clamp(nene.pos.y - 72 * s, 14, c.bounds.h - 14),
+              },
+              reason: 'shoulder-peek',
+            };
+          }
+          return {
+            mode: 'target',
+            target: {
+              x: clamp(nene.pos.x + 24 * s, 14, c.bounds.w - 14),
+              y: clamp(nene.pos.y - 34 * s, 14, c.bounds.h - 14),
+            },
+            reason: 'mug-nudge',
+          };
+        }
+
+        if (now - lastDuoRollAt >= 36000) {
+          if (typingSince !== null && now - typingSince >= 16000) {
+            lastDuoRollAt = now;
+            if (rng() < 0.28) {
+              duoKind = 'shoulder-peek';
+              duoUntil = now + 2800;
+              return {
+                mode: 'target',
+                target: {
+                  x: clamp(nene.pos.x + 28 * s, 14, c.bounds.w - 14),
+                  y: clamp(nene.pos.y - 72 * s, 14, c.bounds.h - 14),
+                },
+                reason: 'shoulder-peek',
+              };
+            }
+          } else if (sipSince !== null && now - sipSince >= 5500) {
+            lastDuoRollAt = now;
+            if (rng() < 0.32) {
+              duoKind = 'mug-nudge';
+              duoUntil = now + 2400;
+              return {
+                mode: 'target',
+                target: {
+                  x: clamp(nene.pos.x + 24 * s, 14, c.bounds.w - 14),
+                  y: clamp(nene.pos.y - 34 * s, 14, c.bounds.h - 14),
+                },
+                reason: 'mug-nudge',
               };
             }
           }

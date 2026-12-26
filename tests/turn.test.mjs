@@ -77,3 +77,20 @@ test('readTurnSteps caches results when events.jsonl is unchanged', async () => 
   }
 });
 
+test('turnSteps marks intermediate non-idle stops as delegating and honors TERMINAL_CUSTOM_HOOK with fullyIdle=true', () => {
+  const steps = turnSteps(
+    [
+      { v: 1, ts: 1000, kind: 'invoke', conv: 'c1', inv: 0, prompt: '/swarm audit' },
+      { v: 1, ts: 1100, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL', fullyIdle: false },
+      { v: 1, ts: 1200, kind: 'stop', conv: 'c1', reason: 'TERMINAL_CUSTOM_HOOK' },
+      { v: 1, ts: 1300, kind: 'stop', conv: 'c1', reason: 'TERMINAL_CUSTOM_HOOK', fullyIdle: true },
+    ],
+    'c1'
+  );
+  const stops = steps.filter((s) => s.tool === 'stop');
+  assert.equal(stops.length, 3);
+  assert.equal(stops[0].state, 'delegating');
+  assert.equal(stops[1].state, 'delegating');
+  assert.equal(stops[2].state, 'celebrating');
+});
+

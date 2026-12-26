@@ -9,14 +9,18 @@ export const ITEMS = [
   { id: 'scarf', label: 'Scarf', slot: 'neck', level: 2, price: 35 },
   { id: 'hair-ribbon', label: 'Hair ribbon', slot: 'head', level: 2, price: 40 },
   { id: 'cat-ears', label: 'Cat ears', slot: 'head', level: 3, price: 50 },
+  { id: 'blush-bandaid', label: 'Cheek bandaid', slot: 'face', level: 3, price: 45 },
   { id: 'hoodie-sage', label: 'Sage hoodie', slot: 'hoodie', level: 4, price: 60 },
-  { id: 'glasses-round', label: 'Round glasses', slot: 'head', level: 4, price: 65 },
+  { id: 'glasses-round', label: 'Round glasses', slot: 'face', level: 4, price: 65 },
   { id: 'beanie', label: 'Beanie', slot: 'head', level: 5, price: 75 },
   { id: 'hoodie-cream', label: 'Cream hoodie', slot: 'hoodie', level: 6, price: 85 },
+  { id: 'glasses-half', label: 'Half-rim glasses', slot: 'face', level: 6, price: 80 },
   { id: 'muka-bowtie', label: 'Muka bowtie', slot: 'muka', level: 7, price: 90 },
+  { id: 'hoodie-matcha', label: 'Matcha hoodie', slot: 'hoodie', level: 7, price: 95 },
   { id: 'hoodie-berry', label: 'Berry hoodie', slot: 'hoodie', level: 8, price: 110 },
   { id: 'hoodie-midnight', label: 'Midnight hoodie', slot: 'hoodie', level: 9, price: 115 },
   { id: 'star-pin', label: 'Star pin', slot: 'head', level: 10, price: 120 },
+  { id: 'flannel-plaid', label: 'Plaid flannel', slot: 'outerwear', level: 10, price: 140 },
   { id: 'beret', label: 'Beret', slot: 'head', level: 11, price: 130 },
   { id: 'winter-coat', label: 'Winter coat', slot: 'outerwear', level: 12, price: 150 },
   { id: 'cardigan-knit', label: 'Knit cardigan', slot: 'outerwear', level: 13, price: 165 },
@@ -27,8 +31,10 @@ export const SHOP_ITEMS = [
   { id: 'desk-lamp', label: 'Desk lamp', slot: 'desk', level: 1, price: 180, shopOnly: true },
   { id: 'desk-fern', label: 'Desk fern', slot: 'desk', level: 1, price: 240, shopOnly: true },
   { id: 'desk-cat', label: 'Desk cat', slot: 'desk', level: 1, price: 280, shopOnly: true },
+  { id: 'desk-vinyl', label: 'Desk vinyl', slot: 'desk', level: 1, price: 320, shopOnly: true },
   { id: 'desk-kettle', label: 'Desk kettle', slot: 'desk', level: 1, price: 350, shopOnly: true },
   { id: 'muka-beanie', label: 'Muka beanie', slot: 'muka', level: 1, price: 95, shopOnly: true },
+  { id: 'muka-scarf', label: 'Muka scarf', slot: 'muka', level: 1, price: 115, shopOnly: true },
   { id: 'muka-crown', label: 'Muka crown', slot: 'muka', level: 1, price: 135, shopOnly: true },
   { id: 'muka-jade', label: 'Matcha jade', slot: 'mukaSkin', level: 1, price: 100, shopOnly: true },
   { id: 'muka-indigo', label: 'Midnight indigo', slot: 'mukaSkin', level: 1, price: 140, shopOnly: true },
@@ -43,7 +49,7 @@ export const SHOP_ITEMS = [
 
 export const CATALOG = [...ITEMS, ...SHOP_ITEMS];
 
-export const OUTFIT_SLOTS = ['head', 'neck', 'outerwear', 'hoodie', 'muka', 'desk', 'mukaSkin'];
+export const OUTFIT_SLOTS = ['head', 'face', 'neck', 'outerwear', 'hoodie', 'muka', 'desk', 'mukaSkin'];
 
 function sanitizeSlotValue(v) {
   return typeof v === 'string' && v.trim() ? v.trim() : null;
@@ -54,10 +60,12 @@ export function getItem(id) {
 }
 
 export function closetCategoryForSlot(slot) {
-  if (slot === 'desk') return 'desk';
+  if (slot === 'head' || slot === 'face') return 'head';
+  if (slot === 'neck' || slot === 'outerwear' || slot === 'hoodie') return 'wear';
   if (slot === 'muka' || slot === 'mukaSkin') return 'muka';
+  if (slot === 'desk') return 'desk';
   if (slot === 'theme') return 'paper';
-  return 'nene';
+  return 'head';
 }
 
 export function paperThemeForItem(id) {
@@ -93,11 +101,12 @@ export function newlyUnlocked(prevLevel, nextLevel, owned = []) {
   );
 }
 
-// Auto-migrates legacy neck:'winter-coat' (and coat:true) into the dedicated outerwear slot.
+// Auto-migrates legacy neck:'winter-coat' -> outerwear and head:'glasses-round' -> face.
 export function migrateOutfit(outfit) {
   const src = outfit && typeof outfit === 'object' ? outfit : {};
   const next = {
     head: sanitizeSlotValue(src.head),
+    face: sanitizeSlotValue(src.face),
     neck: sanitizeSlotValue(src.neck),
     outerwear: sanitizeSlotValue(src.outerwear),
     hoodie: sanitizeSlotValue(src.hoodie),
@@ -110,6 +119,10 @@ export function migrateOutfit(outfit) {
     next.neck = null;
   } else if (!next.outerwear && src.coat === true) {
     next.outerwear = 'winter-coat';
+  }
+  if (next.head === 'glasses-round') {
+    if (!next.face) next.face = 'glasses-round';
+    next.head = null;
   }
   return next;
 }

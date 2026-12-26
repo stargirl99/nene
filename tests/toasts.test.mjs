@@ -272,7 +272,7 @@ test('toastFor suppresses child stops, intermediate fullyIdle:false/TERMINAL_CUS
 
   // Child stop never fires Nene finished
   assert.equal(toastFor(stopEv, cleanSnap, { isChild: true, now: 20_000 }), null);
-  // fullyIdle === false or TERMINAL_CUSTOM_HOOK never fires Nene finished
+  // fullyIdle === false or TERMINAL_CUSTOM_HOOK without fullyIdle:true never fires Nene finished
   assert.equal(
     toastFor({ ...stopEv, fullyIdle: false }, cleanSnap, { now: 20_000 }),
     null
@@ -280,6 +280,19 @@ test('toastFor suppresses child stops, intermediate fullyIdle:false/TERMINAL_CUS
   assert.equal(
     toastFor({ ...stopEv, reason: 'TERMINAL_CUSTOM_HOOK' }, cleanSnap, { now: 20_000 }),
     null
+  );
+  assert.equal(
+    toastFor({ ...stopEv, reason: 'TERMINAL_CUSTOM_HOOK', fullyIdle: false }, cleanSnap, { now: 20_000 }),
+    null
+  );
+  // TERMINAL_CUSTOM_HOOK with fullyIdle === true is a real completion and fires Nene finished
+  assert.deepEqual(
+    toastFor({ ...stopEv, reason: 'TERMINAL_CUSTOM_HOOK', fullyIdle: true }, cleanSnap, { now: 20_000 }),
+    {
+      title: 'Nene finished',
+      body: 'all done',
+      kind: 'done',
+    }
   );
   // Active working copies suppress premature Nene finished
   assert.equal(toastFor(stopEv, snapWithWorkers, { now: 20_000 }), null);

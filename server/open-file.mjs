@@ -210,6 +210,7 @@ function buildSpawnInvocation(spec, rawArgs, env) {
 }
 
 const cachedDefaultEditorSpecs = new Map();
+const MAX_EDITOR_SPEC_CACHE = 16;
 
 export function clearEditorSpecCache() {
   cachedDefaultEditorSpecs.clear();
@@ -233,7 +234,12 @@ export function findEditorLaunchSpec(opts = {}) {
 
   const finish = (spec) => {
     if (isDefaultCall) {
+      cachedDefaultEditorSpecs.delete(cacheKey);
       cachedDefaultEditorSpecs.set(cacheKey, spec);
+      if (cachedDefaultEditorSpecs.size > MAX_EDITOR_SPEC_CACHE) {
+        const oldest = cachedDefaultEditorSpecs.keys().next().value;
+        if (oldest !== undefined) cachedDefaultEditorSpecs.delete(oldest);
+      }
     }
     return spec;
   };

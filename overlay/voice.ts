@@ -52,6 +52,7 @@ export function voicePlan(text: string, base: number, letterDur = 0.055): VoiceN
 
 export function createVoice(ctx: AudioContext): VoiceHandle {
   let volume = 0.25;
+  let knockBuf: AudioBuffer | null = null;
   type CleanableNode = {
     stop?: () => void;
     disconnect?: () => void;
@@ -162,14 +163,18 @@ export function createVoice(ctx: AudioContext): VoiceHandle {
       ctx.resume().catch(() => {});
     }
 
-    const sampleRate = ctx.sampleRate || 44100;
-    const len = Math.max(1, Math.floor(sampleRate * 0.03));
-    const buf = ctx.createBuffer(1, len, sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      const decay = 1 - i / len;
-      data[i] = (Math.random() * 2 - 1) * decay * decay;
+    if (!knockBuf) {
+      const sampleRate = ctx.sampleRate || 44100;
+      const len = Math.max(1, Math.floor(sampleRate * 0.03));
+      const buf = ctx.createBuffer(1, len, sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const decay = 1 - i / len;
+        data[i] = (Math.random() * 2 - 1) * decay * decay;
+      }
+      knockBuf = buf;
     }
+    const buf = knockBuf;
 
     const baseT = ctx.currentTime + 0.01;
     for (const offset of [0, 0.12]) {

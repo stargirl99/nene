@@ -420,3 +420,75 @@ test('foldDiary matches overlapping commands by callId and foldDiaryBatch avoids
   }
 });
 
+test('foldDiary skips non-idle stops, redacts sensitive filenames, and tracks projects, peakHour, and writing words', () => {
+  const localDate = () => '2026-12-26';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-diary-p8-'));
+  try {
+    const t22 = new Date(2026, 11, 26, 22, 10, 0).getTime();
+    recordDiaryEvent(
+      tmpDir,
+      {
+        v: 1,
+        ts: t22,
+        kind: 'tool_pre',
+        conv: 'c1',
+        ws: 'f:\\Projects\\my-novel',
+        tool: 'edit_file',
+        args: {
+          Path: 'chapters/ch01.md',
+          Target: 'Rain fell softly.',
+          Replacement: 'Rain fell softly across the empty neon street as Nene opened her notebook.',
+        },
+      },
+      localDate
+    );
+    // Sensitive filename must never be stored in day.files
+    recordDiaryEvent(
+      tmpDir,
+      {
+        v: 1,
+        ts: t22 + 5_000,
+        kind: 'tool_pre',
+        conv: 'c1',
+        ws: 'f:\\Projects\\my-novel',
+        tool: 'read_file',
+        args: { Path: 'f:\\Projects\\my-novel\\.env.local' },
+      },
+      localDate
+    );
+    // Intermediate swarm pauses must NOT inflate day.tasks
+    recordDiaryEvent(
+      tmpDir,
+      { v: 1, ts: t22 + 60_000, kind: 'stop', conv: 'c1', ws: 'f:\\Projects\\my-novel', reason: 'NO_TOOL_CALL', fullyIdle: false },
+      localDate
+    );
+    recordDiaryEvent(
+      tmpDir,
+      { v: 1, ts: t22 + 120_000, kind: 'stop', conv: 'c1', ws: 'f:\\Projects\\my-novel', reason: 'TERMINAL_CUSTOM_HOOK' },
+      localDate
+    );
+    // TERMINAL_CUSTOM_HOOK with explicit fullyIdle: true DOES count as completed task
+    recordDiaryEvent(
+      tmpDir,
+      { v: 1, ts: t22 + 180_000, kind: 'stop', conv: 'c1', ws: 'f:\\Projects\\my-novel', reason: 'TERMINAL_CUSTOM_HOOK', fullyIdle: true },
+      localDate
+    );
+
+    const entry = getDiaryEntry(tmpDir, '2026-12-26', localDate, t22 + 200_000);
+    assert.equal(entry.day.tasks, 1, 'only fullyIdle stop counts as completed task');
+    assert.equal(entry.day.files['.env.local'], undefined, 'sensitive filename must not be tracked');
+    assert.equal(entry.wordsWritten, 10);
+    assert.equal(entry.wordsNet, 10);
+    assert.equal(entry.peakHour, 22);
+    assert.equal(entry.projects.length, 1);
+    assert.equal(entry.projects[0].name, 'my-novel');
+    assert.equal(entry.projects[0].wordsWritten, 10);
+    assert.equal(entry.projects[0].tasks, 1);
+    assert.match(entry.markdown, /drafted 10 words/);
+    assert.match(entry.recap, /10 words/);
+    assert.match(entry.recap, /peak 10pm/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

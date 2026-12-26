@@ -1,6 +1,7 @@
 import {
   ACCESSORY_PALETTES,
   resolveCollarColor,
+  resolveFaceAccessory,
   resolveHoodiePalette,
   resolveOuterwear,
   WARDROBE_PALETTES,
@@ -9,6 +10,7 @@ import { resolveMukaSkinPalette } from './render/types.ts';
 
 export interface DockPortraitOutfit {
   head?: string | null;
+  face?: string | null;
   neck?: string | null;
   outerwear?: string | null;
   muka?: string | null;
@@ -94,6 +96,19 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
             <line x1="76" y1="98" x2="77" y2="135" stroke="#8A6B52" stroke-width="1.6"/>
             <circle cx="50" cy="112" r="1.8" fill="#5E4230"/>
             <circle cx="49" cy="124" r="1.8" fill="#5E4230"/>
+          </g>
+          <!-- Open-front plaid flannel overshirt -->
+          <g id="dk-outfit-flannel" visibility="hidden">
+            <path d="M38 94 C28 102, 26 122, 30 136 L54 136 L55 96 Z"
+                  fill="#8D423A" stroke="#141620" stroke-width="2.1" stroke-linejoin="round"/>
+            <path d="M92 94 C102 102, 104 122, 100 136 L76 136 L75 96 Z"
+                  fill="#8D423A" stroke="#141620" stroke-width="2.1" stroke-linejoin="round"/>
+            <path d="M31 112 H54 M30 124 H53 M76 112 H99 M77 124 H100" fill="none" stroke="#323A4E" stroke-width="2.0"/>
+            <path d="M31 117 H54 M76 117 H99 M43 97 V135 M87 97 V135" fill="none" stroke="#D9A45B" stroke-width="1.2" opacity="0.9"/>
+            <line x1="54" y1="98" x2="53" y2="135" stroke="#5E2B27" stroke-width="1.6"/>
+            <line x1="76" y1="98" x2="77" y2="135" stroke="#5E2B27" stroke-width="1.6"/>
+            <circle cx="50" cy="110" r="1.5" fill="#EAE0D0"/>
+            <circle cx="49" cy="122" r="1.5" fill="#EAE0D0"/>
           </g>
           <!-- Winter coat layer with lapels, toggles, and cream trim -->
           <g id="dk-outfit-coat" visibility="hidden">
@@ -192,6 +207,21 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
             <circle id="dk-gl-r" cx="79" cy="64" r="10.2" fill="#E9DEC9" fill-opacity="0.08" stroke="#C89E60" stroke-width="1.4"/>
             <path id="dk-gl-b" d="M61.2 63 Q65 61 68.8 63" fill="none" stroke="#C89E60" stroke-width="1.4"/>
           </g>
+          <g id="dk-glasses-half" visibility="hidden">
+            <path d="M41.5 62 Q51 53.5 60.5 62" fill="none" stroke="#3C465E" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M69.5 62 Q79 53.5 88.5 62" fill="none" stroke="#3C465E" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M43 64 Q51 72 59 64" fill="#E9DEC9" fill-opacity="0.06" stroke="#D9A45B" stroke-width="0.8" opacity="0.65"/>
+            <path d="M71 64 Q79 72 87 64" fill="#E9DEC9" fill-opacity="0.06" stroke="#D9A45B" stroke-width="0.8" opacity="0.65"/>
+            <path d="M60.5 62 Q65 60 69.5 62" fill="none" stroke="#D9A45B" stroke-width="1.4"/>
+          </g>
+          <g id="dk-blush-bandaid" visibility="hidden" transform="translate(84 74) rotate(-14)">
+            <rect x="-6.5" y="-2.4" width="13" height="4.8" rx="2.1" fill="#EED6BE" stroke="#141620" stroke-width="1.0"/>
+            <rect x="-2.4" y="-1.9" width="4.8" height="3.8" rx="0.8" fill="#F7E7D5"/>
+            <circle cx="-4.3" cy="-0.7" r="0.5" fill="#C49A78"/>
+            <circle cx="-4.3" cy="0.7" r="0.5" fill="#C49A78"/>
+            <circle cx="4.3" cy="-0.7" r="0.5" fill="#C49A78"/>
+            <circle cx="4.3" cy="0.7" r="0.5" fill="#C49A78"/>
+          </g>
           <!-- Nose dot & reactive mouth -->
           <circle cx="65" cy="70.5" r="0.8" fill="#BA8E7B"/>
           <path id="dk-mouth" d="M60 78 Q65 82 70 78" fill="none" stroke="#5A3932" stroke-width="1.8" stroke-linecap="round"/>
@@ -281,6 +311,12 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
             <path d="M14 9 L14 4 L17 7 Z M19 7 L22 4 L22 9 Z" fill="#E5D8C3" stroke="#141620" stroke-width="1.2" stroke-linejoin="round"/>
             <path d="M16 12 Q18 13.5 20 12" fill="none" stroke="#18151C" stroke-width="1.1" stroke-linecap="round"/>
           </g>
+          <g id="dk-desk-vinyl" visibility="hidden" transform="translate(3, 115)">
+            <rect x="1" y="11" width="22" height="9" rx="2" fill="#6E4C3E" stroke="#141620" stroke-width="1.4"/>
+            <ellipse cx="11" cy="10" rx="7.5" ry="3.2" fill="#1C1F2A" stroke="#141620" stroke-width="1.2"/>
+            <ellipse cx="11" cy="10" rx="2.6" ry="1.1" fill="#C97A5C"/>
+            <path d="M20 9.5 L18.5 12.5 L15 11" fill="none" stroke="#D9A45B" stroke-width="1.3" stroke-linecap="round"/>
+          </g>
         </g>
 
         <!-- Expressive mini Muka with legs, dorsal stripes, tail cerci, accessories, and reactive faces -->
@@ -321,11 +357,16 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
             <path d="M-7 1.8 Q-5.5 3.4 -4 1.8" fill="none" stroke="#F4DFC8" stroke-width="1.3" stroke-linecap="round"/>
             <path d="M-2 1.8 Q-0.5 3.4 1 1.8" fill="none" stroke="#F4DFC8" stroke-width="1.3" stroke-linecap="round"/>
           </g>
-          <!-- Muka accessories: bowtie, crown, mini beanie -->
+          <!-- Muka accessories: bowtie, scarf, crown, mini beanie -->
           <g id="dk-muka-bowtie" visibility="hidden" transform="translate(-3, 9.5)">
             <polygon points="0,0 -5,-2.8 -5,2.8" fill="#C97A5C" stroke="#16141A" stroke-width="0.9"/>
             <polygon points="0,0 5,-2.8 5,2.8" fill="#C97A5C" stroke="#16141A" stroke-width="0.9"/>
             <circle cx="0" cy="0" r="1.5" fill="#D9A45B" stroke="#16141A" stroke-width="0.8"/>
+          </g>
+          <g id="dk-muka-scarf" visibility="hidden" transform="translate(-3, 8.6)">
+            <path d="M-7 -1.2 Q0 2.2 7 -1.2 C7.4 1.4, 4.8 3, 0 3 C-4.8 3, -7.4 1.4, -7 -1.2 Z" fill="#C97A5C" stroke="#16141A" stroke-width="0.9"/>
+            <path d="M2.5 0.8 L6 1.5 L5.2 7.5 L2.1 6.8 Z" fill="#A65D44" stroke="#16141A" stroke-width="0.85"/>
+            <line x1="2.4" y1="5" x2="5.4" y2="5.5" stroke="#E7B973" stroke-width="1.2"/>
           </g>
           <g id="dk-muka-crown" visibility="hidden" transform="translate(-3, -6.5)">
             <path d="M-4.5 2 L-4.5 -3 L-2 -0.5 L0 -4 L2 -0.5 L4.5 -3 L4.5 2 Z" fill="#E7B973" stroke="#16141A" stroke-width="1.0" stroke-linejoin="round"/>
@@ -345,6 +386,8 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
   const hpOn = svg.querySelector('#dk-hp-on') as SVGGElement;
   const hpNeck = svg.querySelector('#dk-hp-neck') as SVGGElement;
   const glasses = svg.querySelector('#dk-glasses') as SVGGElement;
+  const glassesHalf = svg.querySelector('#dk-glasses-half') as SVGGElement | null;
+  const blushBandaid = svg.querySelector('#dk-blush-bandaid') as SVGGElement | null;
   const glL = svg.querySelector('#dk-gl-l') as SVGCircleElement | null;
   const glR = svg.querySelector('#dk-gl-r') as SVGCircleElement | null;
   const glB = svg.querySelector('#dk-gl-b') as SVGPathElement | null;
@@ -368,6 +411,7 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
   const outfitScarf = svg.querySelector('#dk-outfit-scarf') as SVGGElement;
   const outfitCoat = svg.querySelector('#dk-outfit-coat') as SVGGElement;
   const outfitCardigan = svg.querySelector('#dk-outfit-cardigan') as SVGGElement | null;
+  const outfitFlannel = svg.querySelector('#dk-outfit-flannel') as SVGGElement | null;
   const outfitBlanket = svg.querySelector('#dk-outfit-blanket') as SVGGElement;
   const outfitCatEars = svg.querySelector('#dk-outfit-cat-ears') as SVGGElement;
   const outfitBeanie = svg.querySelector('#dk-outfit-beanie') as SVGGElement;
@@ -375,6 +419,7 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
   const outfitStarPin = svg.querySelector('#dk-outfit-star-pin') as SVGGElement;
   const outfitHairRibbon = svg.querySelector('#dk-outfit-hair-ribbon') as SVGGElement | null;
   const mukaBowtie = svg.querySelector('#dk-muka-bowtie') as SVGGElement;
+  const mukaScarf = svg.querySelector('#dk-muka-scarf') as SVGGElement | null;
   const mukaCrown = svg.querySelector('#dk-muka-crown') as SVGGElement | null;
   const mukaBeanie = svg.querySelector('#dk-muka-beanie') as SVGGElement | null;
   const mfDefault = svg.querySelector('#dk-mf-default') as SVGGElement;
@@ -387,6 +432,7 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
     'desk-fern': svg.querySelector('#dk-desk-fern'),
     'desk-kettle': svg.querySelector('#dk-desk-kettle'),
     'desk-cat': svg.querySelector('#dk-desk-cat'),
+    'desk-vinyl': svg.querySelector('#dk-desk-vinyl'),
   };
 
   let currentState = 'idle';
@@ -424,9 +470,12 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
     hpOn.setAttribute('visibility', activeHp ? 'visible' : 'hidden');
     hpNeck.setAttribute('visibility', !activeHp && !hasScarf ? 'visible' : 'hidden');
 
-    const equipGlasses = currentOutfit?.head === 'glasses-round';
-    const showGlasses = equipGlasses || currentState === 'reading' || currentState === 'analyzing';
-    glasses.setAttribute('visibility', showGlasses ? 'visible' : 'hidden');
+    const faceItem = resolveFaceAccessory(currentOutfit);
+    const equipHalf = faceItem === 'glasses-half';
+    const equipGlasses = faceItem === 'glasses-round';
+    const showRound = !equipHalf && (equipGlasses || currentState === 'reading' || currentState === 'analyzing');
+    glassesHalf?.setAttribute('visibility', equipHalf ? 'visible' : 'hidden');
+    glasses.setAttribute('visibility', showRound ? 'visible' : 'hidden');
     const glColor = equipGlasses ? ACCESSORY_PALETTES['glasses-round'].frame : '#C89E60';
     glL?.setAttribute('stroke', glColor);
     glR?.setAttribute('stroke', glColor);
@@ -486,14 +535,17 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
     const outer = resolveOuterwear(o);
     const coatOn = outer === 'winter-coat';
     const cardiganOn = outer === 'cardigan-knit';
+    const flannelOn = outer === 'flannel-plaid';
     const beanieOn = o?.head === 'beanie';
     const beretOn = o?.head === 'beret';
     const hasStarPin = o?.head === 'star-pin' || o?.head === 'star-clip';
     const hasRibbon = o?.head === 'hair-ribbon';
+    const faceItem = resolveFaceAccessory(o);
 
     outfitScarf.setAttribute('visibility', o?.neck === 'scarf' ? 'visible' : 'hidden');
     outfitCoat.setAttribute('visibility', coatOn ? 'visible' : 'hidden');
     outfitCardigan?.setAttribute('visibility', cardiganOn ? 'visible' : 'hidden');
+    outfitFlannel?.setAttribute('visibility', flannelOn ? 'visible' : 'hidden');
     hoodieBase.setAttribute('visibility', coatOn ? 'hidden' : 'visible');
     outfitBlanket.setAttribute('visibility', o?.blanket ? 'visible' : 'hidden');
     outfitCatEars.setAttribute('visibility', o?.head === 'cat-ears' ? 'visible' : 'hidden');
@@ -503,6 +555,11 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
     outfitStarPin.setAttribute('visibility', hasStarPin && !beanieOn ? 'visible' : 'hidden');
     outfitHairRibbon?.setAttribute('visibility', hasRibbon && !beanieOn ? 'visible' : 'hidden');
     hairpinDefault.setAttribute('visibility', hasStarPin || hasRibbon || beanieOn || beretOn ? 'hidden' : 'visible');
+    blushBandaid?.setAttribute('visibility', faceItem === 'blush-bandaid' ? 'visible' : 'hidden');
+    hpOn.setAttribute(
+      'transform',
+      beanieOn ? 'translate(65 56) scale(1.05 1.04) translate(-65 -58)' : ''
+    );
 
     const pal = resolveHoodiePalette(o);
     hoodieTop.setAttribute('stop-color', pal.top);
@@ -512,6 +569,7 @@ export function mountDockPortrait(container: HTMLElement): DockPortraitHandle {
 
     const hasBowtie = o?.muka === 'muka-bowtie' || o?.muka === 'bowtie';
     mukaBowtie.setAttribute('visibility', hasBowtie ? 'visible' : 'hidden');
+    mukaScarf?.setAttribute('visibility', o?.muka === 'muka-scarf' ? 'visible' : 'hidden');
     mukaCrown?.setAttribute('visibility', o?.muka === 'muka-crown' ? 'visible' : 'hidden');
     mukaBeanie?.setAttribute('visibility', o?.muka === 'muka-beanie' ? 'visible' : 'hidden');
 

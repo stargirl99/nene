@@ -135,7 +135,8 @@ export function watchEvents(dataDir, onEvent, opts = {}) {
 
     if (rotated) {
       const prevSt = statSafe(prevPath);
-      if (prevSt && prevSt.ino === curIno) {
+      const truncatedInPlace = st.ino === curIno && size < offset && prevSt && Number(prevSt.size) >= offset;
+      if (prevSt && (prevSt.ino === curIno || truncatedInPlace)) {
         readCompleteLines(prevPath, offset, onEvent);
       }
       offset = 0;

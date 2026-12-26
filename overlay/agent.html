@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nene &amp; Muka — agent</title>
   <style>/*__AGENT_CSS__*/</style>
@@ -45,8 +46,18 @@
         <span class="agent-feed-title">recent activity</span>
         <span id="agent-step-count" class="agent-step-count">0 steps</span>
       </div>
-      <div id="agent-steps" class="agent-steps" role="log" aria-live="polite">
-        <div class="agent-empty">connecting to agent feed</div>
+      <div id="agent-filters" class="agent-filters" role="group" aria-label="filter activity steps">
+        <button class="agent-filter-pill active" type="button" data-filter="all" aria-pressed="true">all</button>
+        <button class="agent-filter-pill" type="button" data-filter="tool" aria-pressed="false">tool</button>
+        <button class="agent-filter-pill" type="button" data-filter="thought" aria-pressed="false">thought</button>
+        <button class="agent-filter-pill" type="button" data-filter="board" aria-pressed="false">board</button>
+        <button class="agent-filter-pill" type="button" data-filter="error" aria-pressed="false">error</button>
+      </div>
+      <div class="agent-steps-wrap">
+        <button id="agent-jump-new" class="agent-jump-new" type="button" hidden>↑ latest</button>
+        <div id="agent-steps" class="agent-steps" role="log" aria-live="polite">
+          <div class="agent-empty">connecting to agent feed</div>
+        </div>
       </div>
     </main>
   </div>

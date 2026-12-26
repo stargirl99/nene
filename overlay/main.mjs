@@ -122,6 +122,14 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 
+app.on('second-instance', () => {
+  userHidden = false;
+  if (win && !win.isDestroyed()) {
+    evaluatePresence(true);
+    rebuildTrayMenu();
+  }
+});
+
 let win = null;
 let dockWin = null;
 let streamWin = null;
@@ -191,9 +199,12 @@ let pendingAllDoneRecap = null;
 const handledBabyHomeIds = new Map();
 let toastIcon = null;
 let lastAvatarHash = '';
+let lastTrayMenuSig = '';
 const toastIconCache = new Map();
-const pendingAvatarKeys = new Set();
+const pendingAvatarKeys = new Map();
 const MAX_TOAST_ICON_CACHE = 12;
+const PENDING_CMD_MAX_CONVS = 8;
+const PENDING_CMD_TTL_MS = 10 * 60_000;
 let uiaApproval = false;
 let approvalNotified = false;
 let latestLayout = null;
@@ -402,6 +413,33 @@ function broadcast(channel, payload) {
   }
 }
 
+function clearPendingAvatarKey(key) {
+  const t = pendingAvatarKeys.get(key);
+  if (t) clearTimeout(t);
+  pendingAvatarKeys.delete(key);
+}
+
+function clearAllPendingAvatarKeys() {
+  for (const t of pendingAvatarKeys.values()) clearTimeout(t);
+  pendingAvatarKeys.clear();
+}
+
+function prunePendingCommands(now = Date.now()) {
+  for (const [k, queue] of pendingCommands.entries()) {
+    const fresh = queue.filter((entry) => now - (entry.startedAt || 0) <= PENDING_CMD_TTL_MS);
+    if (fresh.length === 0) {
+      pendingCommands.delete(k);
+    } else if (fresh.length !== queue.length) {
+      pendingCommands.set(k, fresh);
+    }
+  }
+  while (pendingCommands.size > PENDING_CMD_MAX_CONVS) {
+    const oldestKey = pendingCommands.keys().next().value;
+    if (oldestKey === undefined) break;
+    pendingCommands.delete(oldestKey);
+  }
+}
+
 function requestAvatarRasterize(mood = 'idle', force = false) {
   if (!win || win.isDestroyed()) return;
   const appearance = resolveEffectiveAppearance(prefs, currentState, Date.now());
@@ -420,7 +458,12 @@ function requestAvatarRasterize(mood = 'idle', force = false) {
     }
     return;
   }
-  pendingAvatarKeys.add(key);
+  clearPendingAvatarKey(key);
+  const timeout = setTimeout(() => {
+    pendingAvatarKeys.delete(key);
+  }, 5000);
+  timeout.unref();
+  pendingAvatarKeys.set(key, timeout);
   const svgText = renderToastAvatarSvg(appearance, safeMood);
   try {
     win.webContents.send('muka:rasterize-avatar', {
@@ -429,7 +472,7 @@ function requestAvatarRasterize(mood = 'idle', force = false) {
       svgText,
     });
   } catch {
-    pendingAvatarKeys.delete(key);
+    clearPendingAvatarKey(key);
   }
 }
 
@@ -468,13 +511,17 @@ function updateTrayIcon(img) {
   }
 }
 
-function rebuildTrayMenu() {
+function rebuildTrayMenu(force = false) {
   if (!tray || tray.isDestroyed()) return;
   const now = Date.now();
   const sprintRunning = Boolean(prefs.sprintEndsAt > now && !(prefs.sprintPausedRemainingMs > 0));
   const sprintPaused = Boolean(prefs.sprintPausedRemainingMs > 0);
   const lv = currentState.stats?.level || 1;
   const st = currentState.liveState || 'idle';
+  const avatarScale = prefs.avatarScale ?? 1;
+  const sig = `${lv}|${st}|${userHidden ? 1 : 0}|${prefs.focusMode ? 1 : 0}|${prefs.dockEnabled ? 1 : 0}|${sprintRunning ? 1 : 0}|${sprintPaused ? 1 : 0}|${prefs.sprintPreset || 25}|${avatarScale}`;
+  if (!force && sig === lastTrayMenuSig) return;
+  lastTrayMenuSig = sig;
   tray.setToolTip(`Nene & Muka · lv ${lv} · ${st}`);
 
   const sprintItems = sprintRunning
@@ -521,6 +568,35 @@ function rebuildTrayMenu() {
         saveOverlayPrefs({ dockEnabled: !prefs.dockEnabled });
       },
     },
+    {
+      label: 'Avatar Size',
+      submenu: [
+        {
+          label: 'Small (75%)',
+          type: 'radio',
+          checked: avatarScale === 0.75,
+          click: () => {
+            saveOverlayPrefs({ avatarScale: 0.75 });
+          },
+        },
+        {
+          label: 'Normal (100%)',
+          type: 'radio',
+          checked: avatarScale === 1,
+          click: () => {
+            saveOverlayPrefs({ avatarScale: 1 });
+          },
+        },
+        {
+          label: 'Large (125%)',
+          type: 'radio',
+          checked: avatarScale === 1.25,
+          click: () => {
+            saveOverlayPrefs({ avatarScale: 1.25 });
+          },
+        },
+      ],
+    },
     ...sprintItems,
     { type: 'separator' },
     {
@@ -547,6 +623,7 @@ function createTray() {
       ? toastIcon.resize({ width: 32, height: 32 })
       : nativeImage.createEmpty();
     tray = new Tray(baseImg);
+    lastTrayMenuSig = '';
     tray.on('click', () => {
       if (userHidden) {
         userHidden = false;
@@ -556,7 +633,7 @@ function createTray() {
         void focusAntigravity();
       }
     });
-    rebuildTrayMenu();
+    rebuildTrayMenu(true);
   } catch (err) {
     logOverlay(`tray init skipped: ${err?.message || err}`);
     tray = null;
@@ -1245,7 +1322,9 @@ function handleEvent(ev) {
           sinceIso: new Date(startedAt).toISOString(),
           transcriptPath: ev.transcript || currentState.transcriptPath || '',
         });
+        pendingCommands.delete(convKey);
         pendingCommands.set(convKey, queue.slice(-4));
+        prunePendingCommands(startedAt);
       }
     } else {
       const rawTarget = extractFileTarget(ev);
@@ -1321,7 +1400,7 @@ function handleEvent(ev) {
       const waitingOnTeam =
         !isError &&
         (ev.fullyIdle === false ||
-          reason === 'TERMINAL_CUSTOM_HOOK' ||
+          (reason === 'TERMINAL_CUSTOM_HOOK' && ev.fullyIdle !== true) ||
           activeWorkers > 0 ||
           snap.turnCompletion === 'waiting_for_team');
 
@@ -1459,6 +1538,10 @@ function finishWindowTransfer(overrideInfo = null) {
     toHwnd: target.hwnd || 0,
     durationMs: 380,
   });
+  lastPolledCursor = null;
+  if (currentPresence === 'stage') {
+    scheduleStageCursor(16);
+  }
 }
 
 function startWindowTransfer(info) {
@@ -1717,7 +1800,7 @@ function evaluatePresence(immediate = false) {
   const isShellToast = lastTrack?.fgKind === 'shell-toast' && currentPresence === 'stage';
   const desired = !agFound
     ? 'hidden'
-    : forceDock
+    : forceDock && prefs.dockEnabled
       ? userHidden
         ? 'hidden'
         : 'dock'
@@ -1911,6 +1994,14 @@ function registerHotkeys() {
         return;
       }
     }
+    if (!prefs.dockEnabled) {
+      forceDock = false;
+      void focusAntigravity({ hwnd: activeStageHwnd }).then(() => {
+        evaluatePresence(true);
+      });
+      rebuildTrayMenu();
+      return;
+    }
     forceDock = true;
     debouncer.reset('dock');
     applyPresence('dock');
@@ -2075,6 +2166,16 @@ function removeOwnPidFile() {
   }
 }
 
+function handleDisplayChange() {
+  lastDockDisplayId = null;
+  if (lastTrack?.found && !lastTrack.minimized) {
+    syncStageBounds(lastTrack);
+  }
+  if (currentPresence === 'dock') {
+    positionDockForCursor(false);
+  }
+}
+
 function cleanup() {
   removeOwnPidFile();
   resetCalibrationState();
@@ -2084,8 +2185,17 @@ function cleanup() {
   clearMissingQuitTimer();
   stopStageCursorTimer();
   stopDockCursorTimer();
+  clearAllPendingAvatarKeys();
+  pendingCommands.clear();
   sprintController.stop();
   setFocusTracker(null);
+  try {
+    screen.removeListener('display-metrics-changed', handleDisplayChange);
+    screen.removeListener('display-added', handleDisplayChange);
+    screen.removeListener('display-removed', handleDisplayChange);
+  } catch {
+    // ignore if screen is already torn down
+  }
   if (avatarRefreshTimer) {
     clearTimeout(avatarRefreshTimer);
     avatarRefreshTimer = null;
@@ -2099,6 +2209,7 @@ function cleanup() {
     tray.destroy();
     tray = null;
   }
+  lastTrayMenuSig = '';
   if (tracker) tracker.stop();
   if (uiaTracker) uiaTracker.stop();
   if (stopWatcher) {
@@ -2118,6 +2229,10 @@ function cleanup() {
     gitDirtyPoller = null;
   }
   agentController.close();
+  if (dockWin && !dockWin.isDestroyed()) {
+    dockWin.close();
+    dockWin = null;
+  }
   if (streamWin && !streamWin.isDestroyed()) {
     streamWin.close();
     streamWin = null;
@@ -2191,8 +2306,13 @@ function createWindow() {
 
   createTray();
 
+  screen.on('display-metrics-changed', handleDisplayChange);
+  screen.on('display-added', handleDisplayChange);
+  screen.on('display-removed', handleDisplayChange);
+
   win.webContents.on('did-finish-load', () => {
     resetCalibrationState();
+    clearAllPendingAvatarKeys();
     const b = cachedStageBounds || win.getBounds();
     win.webContents.send('muka:bounds', { width: b.width, height: b.height });
     win.webContents.send('muka:prefs-changed', prefs);
@@ -2217,6 +2337,7 @@ function createWindow() {
 
   win.webContents.on('render-process-gone', (_e, details) => {
     logOverlay(`render-process-gone reason=${details?.reason || '?'} exit=${details?.exitCode ?? '?'}`);
+    clearAllPendingAvatarKeys();
     resetCalibrationState();
   });
   win.webContents.on('console-message', (...args) => {
@@ -2305,6 +2426,7 @@ function createWindow() {
       pulseDock('long-cmd');
     }
     lastLongRunningMs = lrMs;
+    prunePendingCommands(now);
     pollAwayBabies();
     evaluatePresence(false);
     pushState(false);
@@ -2421,7 +2543,7 @@ ipcMain.on('muka:avatar-icon-ready', (_e, payload) => {
   const mood = typeof payload.mood === 'string' && payload.mood.trim() ? payload.mood.trim() : 'idle';
   const dataUrl = typeof payload.dataUrl === 'string' ? payload.dataUrl : '';
   const key = `${hash}:${mood}`;
-  pendingAvatarKeys.delete(key);
+  clearPendingAvatarKey(key);
   if (!hash || !dataUrl.startsWith('data:image/png;base64,')) return;
   try {
     const img = nativeImage.createFromDataURL(dataUrl);

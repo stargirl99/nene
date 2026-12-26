@@ -35,6 +35,9 @@ function babyChainPoints(baby: BabyActor, t: number): Vec[] {
   return pts;
 }
 
+// Normalize 3D Nene's ~132px base height down to 2D SVG's ~110px visual height via an outer anchor.
+const BASE_3D_SCALE = 0.84;
+
 export interface ThreeRendererOptions {
   onFallback?: (reason: string) => void;
   createSceneFn?: typeof createScene;
@@ -44,6 +47,7 @@ export class ThreeRenderer implements Renderer {
   private host: HTMLElement | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private sceneHandle: SceneHandle | null = null;
+  private neneAnchor: THREE.Group | null = null;
   private nene: NeneRig | null = null;
   private muka: MukaRig | null = null;
   private animator: AnimatorHandle | null = null;
@@ -61,6 +65,8 @@ export class ThreeRenderer implements Renderer {
   private viewW = 1280;
   private viewH = 800;
   private visible = true;
+  private speaking = false;
+  private avatarScale = 1;
   private cursor: Vec | null = null;
   private lookTarget: Vec | null = null;
   private outfit: RendererOutfit | null = null;
@@ -107,6 +113,7 @@ export class ThreeRenderer implements Renderer {
     this.nene?.dispose();
     this.muka?.dispose();
     this.sceneHandle?.dispose();
+    this.neneAnchor = null;
     this.nene = null;
     this.muka = null;
     this.animator = null;
@@ -157,10 +164,16 @@ export class ThreeRenderer implements Renderer {
     try {
       this.sceneHandle = this.createSceneFn(canvas, { w: this.viewW, h: this.viewH });
       this.nene = buildNene();
-      this.muka = buildMuka(1);
+      this.neneAnchor = new THREE.Group();
+      this.neneAnchor.name = 'nene_anchor';
+      this.neneAnchor.scale.setScalar(BASE_3D_SCALE * this.avatarScale);
+      this.neneAnchor.add(this.nene.root);
+      this.muka = buildMuka(this.avatarScale);
       this.animator = createAnimator(this.nene);
+      this.animator.setSpeaking(this.speaking);
+      this.animator.setAvatarScale(this.avatarScale);
 
-      this.sceneHandle.scene.add(this.nene.root);
+      this.sceneHandle.scene.add(this.neneAnchor);
       this.sceneHandle.scene.add(this.muka.root);
       if (this.outfit) {
         this.nene.setOutfit(this.outfit);
@@ -209,6 +222,31 @@ export class ThreeRenderer implements Renderer {
       this.renderAccum = 1;
       this.forceFullClear = true;
     }
+  }
+
+  public setSpeaking(speaking: boolean): void {
+    const next = Boolean(speaking);
+    if (next === this.speaking) return;
+    this.speaking = next;
+    this.animator?.setSpeaking(next);
+    this.forceFullClear = true;
+  }
+
+  public setScale(scale: number): void {
+    const clamped = Number.isFinite(scale) ? Math.max(0.75, Math.min(1.25, scale)) : 1;
+    if (Math.abs(clamped - this.avatarScale) < 1e-4) return;
+    this.avatarScale = clamped;
+    this.neneAnchor?.scale.setScalar(BASE_3D_SCALE * clamped);
+    this.animator?.setAvatarScale(clamped);
+    if (this.sceneHandle && this.muka) {
+      this.sceneHandle.scene.remove(this.muka.root);
+      this.muka.dispose();
+      this.muka = buildMuka(clamped);
+      this.muka.setSkin(this.outfit?.mukaSkin ?? null);
+      this.sceneHandle.scene.add(this.muka.root);
+    }
+    this.renderAccum = 1;
+    this.forceFullClear = true;
   }
 
   public setOutfit(outfit: RendererOutfit | null): void {
@@ -384,19 +422,23 @@ export class ThreeRenderer implements Renderer {
     visualY: number,
     mukaPts: Vec[]
   ): ScissorRect {
-    let minX = neneX - 115;
-    let maxX = neneX + 115;
-    // Union anchor frameY and offset visualY so ceiling-hanging Nene (smoothOffsetY = -122) is never clipped.
-    let minY = Math.min(frameY, visualY) - 175;
-    let maxY = Math.max(frameY, visualY) + 42;
+    const s = this.avatarScale;
+    let minX = neneX - 115 * s;
+    let maxX = neneX + 115 * s;
+    // Union anchor frameY and offset visualY so ceiling-hanging Nene is never clipped.
+    let minY = Math.min(frameY, visualY) - 175 * s;
+    let maxY = Math.max(frameY, visualY) + 46 * s;
 
     if (Array.isArray(mukaPts)) {
+      const mx = 42 * s;
+      const myTop = 48 * s;
+      const myBot = 32 * s;
       for (let i = 0; i < mukaPts.length; i++) {
         const pt = mukaPts[i];
-        if (pt.x - 42 < minX) minX = pt.x - 42;
-        if (pt.x + 42 > maxX) maxX = pt.x + 42;
-        if (pt.y - 48 < minY) minY = pt.y - 48;
-        if (pt.y + 32 > maxY) maxY = pt.y + 32;
+        if (pt.x - mx < minX) minX = pt.x - mx;
+        if (pt.x + mx > maxX) maxX = pt.x + mx;
+        if (pt.y - myTop < minY) minY = pt.y - myTop;
+        if (pt.y + myBot > maxY) maxY = pt.y + myBot;
       }
     }
     for (let i = 0; i < this.babies.length; i++) {
@@ -427,7 +469,15 @@ export class ThreeRenderer implements Renderer {
   }
 
   public draw(frame: ActorFrame, snap: PetSnapshot, dt: number): void {
-    if (this.fallenBack || !this.visible || !this.sceneHandle || !this.nene || !this.muka || !this.animator) {
+    if (
+      this.fallenBack ||
+      !this.visible ||
+      !this.sceneHandle ||
+      !this.neneAnchor ||
+      !this.nene ||
+      !this.muka ||
+      !this.animator
+    ) {
       return;
     }
 
@@ -440,8 +490,14 @@ export class ThreeRenderer implements Renderer {
       ? Math.hypot(headPtNow.x - this.prevMukaHead.x, headPtNow.y - this.prevMukaHead.y)
       : 0;
     const isTransfer = frame.behavior === 'transfer';
+    const deskVinylActive =
+      this.outfit?.desk === 'desk-vinyl' &&
+      !['climb', 'hang', 'fall', 'held', 'walk', 'run', 'peek'].includes(frame.pose) &&
+      !isTransfer;
     const moving =
       isTransfer ||
+      this.speaking ||
+      deskVinylActive ||
       movedDist > 0.15 ||
       mukaMovedDist > 0.4 ||
       this.babies.some((b) => b.phase !== 'away' && b.phase !== 'home' && b.phase !== 'done') ||
@@ -474,10 +530,13 @@ export class ThreeRenderer implements Renderer {
     const renderDt = Math.min(0.1, this.renderAccum);
     this.renderAccum %= interval;
 
-    // Smooth climb/hang offsets AND peek slide-in/out (~0.18s) instead of snapping 73px in 1 frame.
+    // Smooth climb/hang offsets (calibrated to BASE_3D_SCALE * avatarScale) and peek slide-in/out.
+    const s = this.avatarScale;
     const targetOffsetX =
-      frame.pose === 'climb' ? (frame.rotation > 0 ? -ACTOR_BOX.halfW : ACTOR_BOX.halfW) : 0;
-    const targetOffsetY = frame.pose === 'hang' ? -122 : 0;
+      frame.pose === 'climb'
+        ? (frame.rotation > 0 ? -ACTOR_BOX.halfW : ACTOR_BOX.halfW) * 0.72 * s
+        : 0;
+    const targetOffsetY = frame.pose === 'hang' ? -108 * s : 0;
 
     if (isTransfer && this.lastBehavior !== 'transfer') {
       this.forceFullClear = true;
@@ -501,7 +560,7 @@ export class ThreeRenderer implements Renderer {
     }
 
     const wPos = toWorld({ x: this.smoothVisualX, y: frame.pos.y });
-    this.nene.root.position.set(wPos.x + this.smoothOffsetX, wPos.y + this.smoothOffsetY, 0);
+    this.neneAnchor.position.set(wPos.x + this.smoothOffsetX, wPos.y + this.smoothOffsetY, 0);
     this.prevPos = { x: frame.pos.x, y: frame.pos.y };
     this.lastNenePos = { x: this.smoothVisualX + this.smoothOffsetX, y: frame.pos.y - this.smoothOffsetY };
     this.lastMukaPts = frame.muka.points;
@@ -540,6 +599,7 @@ export class ThreeRenderer implements Renderer {
         wrench: snap.state === 'running' || Boolean(this.mukaOverride?.wrench),
         scoreboard: this.scoreboardText ?? this.mukaOverride?.scoreboard ?? null,
         bowtie: mukaAcc === 'muka-bowtie' || mukaAcc === 'bowtie',
+        scarf: mukaAcc === 'muka-scarf',
         hat,
       }
     );
@@ -564,25 +624,34 @@ export class ThreeRenderer implements Renderer {
   }
 
   public hitTest(p: Vec): 'nene' | 'muka' | null {
-    if (this.fallenBack || !this.hasDrawn || !this.sceneHandle || !this.nene || !this.muka) {
+    if (
+      this.fallenBack ||
+      !this.hasDrawn ||
+      !this.sceneHandle ||
+      !this.neneAnchor ||
+      !this.nene ||
+      !this.muka
+    ) {
       return null;
     }
 
+    const s = this.avatarScale;
     // Coarse analytical fast-reject skips expensive updateMatrixWorld + Raycaster on 95%+ of empty screen cursor moves.
     let nearMuka = false;
     if (this.muka.hasPoints() && this.lastMukaPts.length > 0) {
+      const mr = 22 * s;
       for (let i = 0; i < this.lastMukaPts.length; i++) {
         const pt = this.lastMukaPts[i];
-        if (Math.abs(p.x - pt.x) <= 22 && Math.abs(p.y - pt.y) <= 22) {
+        if (Math.abs(p.x - pt.x) <= mr && Math.abs(p.y - pt.y) <= mr) {
           nearMuka = true;
           break;
         }
       }
     }
     const nearNene =
-      Math.abs(p.x - this.lastNenePos.x) <= 95 &&
-      p.y >= this.lastNenePos.y - 160 &&
-      p.y <= this.lastNenePos.y + 150;
+      Math.abs(p.x - this.lastNenePos.x) <= 95 * s &&
+      p.y >= this.lastNenePos.y - 160 * s &&
+      p.y <= this.lastNenePos.y + 150 * s;
     if (!nearMuka && !nearNene) {
       return null;
     }
@@ -597,7 +666,7 @@ export class ThreeRenderer implements Renderer {
       }
     }
     if (nearNene) {
-      this.nene.root.updateMatrixWorld(true);
+      this.neneAnchor.updateMatrixWorld(true);
       if (this.raycaster.intersectObject(this.nene.hitCapsule, false).length > 0) {
         return 'nene';
       }

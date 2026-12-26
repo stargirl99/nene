@@ -46,6 +46,7 @@ const SAFE_PREF_KEYS = [
   'paperTheme',
   'sprintPreset',
   'sprintPhase',
+  'avatarScale',
 ];
 
 const SAFE_DONE_RECAP_RE =
@@ -69,6 +70,7 @@ function sanitizeOutfitObj(v) {
   if (!v || typeof v !== 'object') return null;
   const outfit = {
     head: typeof v.head === 'string' ? v.head : null,
+    face: typeof v.face === 'string' ? v.face : null,
     neck: typeof v.neck === 'string' ? v.neck : null,
     outerwear: typeof v.outerwear === 'string' ? v.outerwear : null,
     hoodie: typeof v.hoodie === 'string' ? v.hoodie : null,
@@ -136,15 +138,17 @@ export function sanitizeCommandForStream(cmd) {
   return out;
 }
 
-export function sanitizeBabyForStream(baby) {
+export function sanitizeBabyForStream(baby, index = 0) {
   if (!baby || typeof baby !== 'object') return null;
   const out = {
     phase: typeof baby.phase === 'string' ? baby.phase : 'hatch',
     state: typeof baby.state === 'string' ? baby.state : 'idle',
   };
   if (typeof baby.id === 'string') out.id = baby.id;
-  if (typeof baby.label === 'string') out.label = baby.label;
-  if (typeof baby.role === 'string') out.role = baby.role;
+  if (typeof baby.label === 'string' || index > 0) {
+    out.label = index > 0 ? `copy ${index}` : 'copy';
+  }
+  if (typeof baby.role === 'string') out.role = 'copy';
   if (typeof baby.kind === 'string') out.kind = baby.kind;
   if (typeof baby.workerStatus === 'string') out.workerStatus = baby.workerStatus;
   if (typeof baby.resultStatus === 'string') out.resultStatus = baby.resultStatus;
@@ -154,14 +158,16 @@ export function sanitizeBabyForStream(baby) {
   return out;
 }
 
-export function sanitizeKnownAgentForStream(agent) {
+export function sanitizeKnownAgentForStream(agent, index = 0) {
   if (!agent || typeof agent !== 'object') return null;
   const out = {
     id: typeof agent.id === 'string' ? agent.id : '',
     active: Boolean(agent.active),
   };
-  if (typeof agent.label === 'string') out.label = agent.label;
-  if (typeof agent.role === 'string') out.role = agent.role;
+  if (typeof agent.label === 'string' || index > 0) {
+    out.label = index > 0 ? `copy ${index}` : 'copy';
+  }
+  if (typeof agent.role === 'string') out.role = 'copy';
   if (typeof agent.kind === 'string') out.kind = agent.kind;
   if (typeof agent.workerStatus === 'string') out.workerStatus = agent.workerStatus;
   if (typeof agent.state === 'string') out.state = agent.state;
@@ -178,7 +184,7 @@ export function sanitizeWorkerEventForStream(ev) {
     ts: typeof ev.ts === 'number' ? ev.ts : 0,
   };
   if (typeof ev.id === 'string') out.id = ev.id;
-  if (typeof ev.role === 'string') out.role = ev.role;
+  if (typeof ev.role === 'string') out.role = 'copy';
   if (typeof ev.kind === 'string') out.kind = ev.kind;
   return out;
 }
@@ -301,6 +307,14 @@ function sanitizeUsageForStream(usage) {
   if (typeof usage.estimated === 'boolean') {
     out.estimated = usage.estimated;
   }
+  if (usage.turnsLeftEst === null) {
+    out.turnsLeftEst = null;
+  } else if (typeof usage.turnsLeftEst === 'number' && Number.isFinite(usage.turnsLeftEst)) {
+    out.turnsLeftEst = Math.max(0, Math.floor(usage.turnsLeftEst));
+  }
+  if (typeof usage.cacheHitPct === 'number' && Number.isFinite(usage.cacheHitPct)) {
+    out.cacheHitPct = Math.max(0, Math.min(100, Math.round(usage.cacheHitPct)));
+  }
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -336,8 +350,12 @@ export function sanitizeSnapshotForStream(snap) {
 
   const safeBabies = {};
   if (snap.babies && typeof snap.babies === 'object') {
-    for (const [id, baby] of Object.entries(snap.babies)) {
-      const clean = sanitizeBabyForStream(baby);
+    const entries = Object.entries(snap.babies);
+    const multi = entries.length > 1;
+    let idx = 0;
+    for (const [id, baby] of entries) {
+      idx += 1;
+      const clean = sanitizeBabyForStream(baby, multi ? idx : 0);
       if (clean) safeBabies[id] = clean;
     }
   }
@@ -400,7 +418,10 @@ export function sanitizeSnapshotForStream(snap) {
     out.lastWorkerEvent = null;
   }
   if (Array.isArray(snap.knownAgents)) {
-    out.knownAgents = snap.knownAgents.map(sanitizeKnownAgentForStream).filter(Boolean);
+    const multi = snap.knownAgents.length > 1;
+    out.knownAgents = snap.knownAgents
+      .map((agent, i) => sanitizeKnownAgentForStream(agent, multi ? i + 1 : 0))
+      .filter(Boolean);
   }
   if (Array.isArray(snap.dismissedBabies)) {
     out.dismissedBabies = snap.dismissedBabies.filter((x) => typeof x === 'string');

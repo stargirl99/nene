@@ -9,7 +9,16 @@ const { app, BrowserWindow } = electron;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const root = path.resolve(__dirname, '..');
-const outDir = path.join(root, 'docs', 'screens', 'p5');
+
+function parseOutDir() {
+  const idx = process.argv.indexOf('--out');
+  if (idx >= 0 && process.argv[idx + 1]) {
+    return path.resolve(root, process.argv[idx + 1]);
+  }
+  return path.join(root, 'docs', 'screens', 'p5');
+}
+
+const outDir = parseOutDir();
 const svgDir = path.join(outDir, 'svg');
 const threeDir = path.join(outDir, '3d');
 
@@ -35,6 +44,8 @@ const POSES = [
   'terminal',
   'sip',
   'knock',
+  'stretch',
+  'lean',
 ];
 
 const FACINGS = [1, -1];

@@ -1,3 +1,7 @@
+param(
+  [long]$TargetHwnd = 0
+)
+
 Add-Type -TypeDefinition @"
 using System;
 using System.Diagnostics;
@@ -12,6 +16,7 @@ public class AgyFocus {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
@@ -101,6 +106,20 @@ public class AgyFocus {
     return new long[] { target.ToInt64(), (long)targetPid };
   }
 
+  public static long[] ResolveTarget(long requestedHwnd) {
+    if (requestedHwnd > 0) {
+      IntPtr h = new IntPtr(requestedHwnd);
+      if (IsWindow(h) && IsAntigravityWindow(h)) {
+        uint pid = 0;
+        GetWindowThreadProcessId(h, out pid);
+        if (pid > 0) {
+          return new long[] { h.ToInt64(), (long)pid };
+        }
+      }
+    }
+    return FindTarget();
+  }
+
   public static bool Activate(IntPtr hwnd) {
     if (IsIconic(hwnd)) ShowWindow(hwnd, 9);
     IntPtr fg = GetForegroundWindow();
@@ -139,7 +158,7 @@ public class AgyFocus {
 }
 "@
 
-$found = [AgyFocus]::FindTarget()
+$found = [AgyFocus]::ResolveTarget($TargetHwnd)
 $hwnd = [IntPtr]::new($found[0])
 $pidVal = [int]$found[1]
 if ($hwnd -eq [IntPtr]::Zero -or $pidVal -le 0) {

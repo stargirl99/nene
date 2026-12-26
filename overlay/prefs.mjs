@@ -5,6 +5,7 @@ import { migrateOutfit } from './wardrobe.mjs';
 export const PREFS_FILE = 'overlay-prefs.json';
 
 export const AMBIENT_VALUES = ['off', 'rain', 'brown', 'room'];
+export const AVATAR_SCALE_VALUES = [0.75, 1, 1.25];
 export const NARRATION_VALUES = ['dev', 'cozy'];
 export const PAPER_THEME_VALUES = ['default', 'ivory', 'matcha', 'midnight', 'sakura'];
 export const SPRINT_PRESET_VALUES = [15, 25, 50];
@@ -22,6 +23,7 @@ export const DEFAULT_PREFS = {
   foley: true,
   ambient: 'off',
   volume: 0.25,
+  avatarScale: 1,
   renderer: 'svg',
   roam: true,
   bubble: true,
@@ -33,6 +35,7 @@ export const DEFAULT_PREFS = {
   streamBg: 'transparent',
   outfit: {
     head: null,
+    face: null,
     neck: null,
     outerwear: null,
     hoodie: null,
@@ -111,6 +114,9 @@ export function mergePrefs(base, patch) {
   }
   if (!AMBIENT_VALUES.includes(merged.ambient)) {
     merged.ambient = DEFAULT_PREFS.ambient;
+  }
+  if (!AVATAR_SCALE_VALUES.includes(merged.avatarScale)) {
+    merged.avatarScale = DEFAULT_PREFS.avatarScale;
   }
   if (!NARRATION_VALUES.includes(merged.narration)) {
     merged.narration = DEFAULT_PREFS.narration;

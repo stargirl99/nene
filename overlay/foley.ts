@@ -52,6 +52,7 @@ export function shouldPlayFoley(kind: FoleyKind, g: FoleyGate): boolean {
 export function createFoley(ctx: AudioContext): FoleyHandle {
   let volume = 0.25;
   const activeBatches = new Set<CleanableNode[]>();
+  const noiseBufferCache = new Map<string, AudioBuffer>();
 
   function cleanupBatch(batch: CleanableNode[], stopSources: boolean) {
     if (!activeBatches.delete(batch)) return;
@@ -84,7 +85,10 @@ export function createFoley(ctx: AudioContext): FoleyHandle {
     return { t: ctx.currentTime + 0.005, lp, batch };
   }
 
-  function makeNoiseBuffer(durSec: number, squaredDecay: boolean): AudioBuffer {
+  function getNoiseBuffer(durSec: number, squaredDecay: boolean): AudioBuffer {
+    const key = `${durSec}:${squaredDecay ? 1 : 0}`;
+    const cached = noiseBufferCache.get(key);
+    if (cached) return cached;
     const sampleRate = ctx.sampleRate || 44100;
     const len = Math.max(1, Math.floor(sampleRate * durSec));
     const buf = ctx.createBuffer(1, len, sampleRate);
@@ -93,6 +97,7 @@ export function createFoley(ctx: AudioContext): FoleyHandle {
       const decay = 1 - i / len;
       data[i] = (Math.random() * 2 - 1) * (squaredDecay ? decay * decay : decay);
     }
+    noiseBufferCache.set(key, buf);
     return buf;
   }
 
@@ -105,7 +110,7 @@ export function createFoley(ctx: AudioContext): FoleyHandle {
     const peak = Math.max(0.0001, volume * 0.18 * s);
 
     const noiseSrc = ctx.createBufferSource();
-    noiseSrc.buffer = makeNoiseBuffer(0.06, true);
+    noiseSrc.buffer = getNoiseBuffer(0.06, true);
     const noiseGain = ctx.createGain();
     noiseGain.gain.setValueAtTime(peak, t);
     noiseGain.gain.exponentialRampToValueAtTime(EXP_FLOOR, t + 0.06);
@@ -184,7 +189,7 @@ export function createFoley(ctx: AudioContext): FoleyHandle {
 
     const peak = Math.max(0.0001, volume * 0.035);
     const src = ctx.createBufferSource();
-    src.buffer = makeNoiseBuffer(0.012, true);
+    src.buffer = getNoiseBuffer(0.012, true);
 
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';

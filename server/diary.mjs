@@ -1,11 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeProseWordDelta } from './project-context.mjs';
+import { isSensitiveFile, redact } from './redact.mjs';
 import { shortFileName } from './work-items.mjs';
 
 const DIARY_DIR = 'diary';
 const TODAY_FILE = 'today.json';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ACTIVE_GAP_MS = 600_000;
+const MAX_FILES_PER_DAY = 120;
+const PRUNE_FILES_TO = 96;
+const MAX_PROJECTS_PER_DAY = 12;
+const MAX_DIARY_CACHE = 16;
+
+let diaryTmpSeq = 0;
 
 const EDIT_TOOL_RE = /edit|write|replace|patch|create_file|save/i;
 const CMD_TOOL_RE = /run_command|command|terminal|bash|exec|shell/i;
@@ -26,6 +34,8 @@ export function createEmptyDiaryDay(date = defaultLocalDate()) {
   return {
     date,
     files: {},
+    projects: {},
+    hours: {},
     edits: 0,
     commands: 0,
     errors: 0,
@@ -34,6 +44,8 @@ export function createEmptyDiaryDay(date = defaultLocalDate()) {
     sprints: 0,
     testsPassed: 0,
     testsFailed: 0,
+    wordsWritten: 0,
+    wordsNet: 0,
     activeMinutes: 0,
     activeMs: 0,
     longestStreak: 0,
@@ -72,7 +84,103 @@ function extractFileArg(args) {
   if (!args || typeof args !== 'object') return '';
   const raw = args.Path || args.path || args.TargetFile || args.AbsolutePath || args.File;
   if (typeof raw !== 'string' || !raw.trim()) return '';
+  if (isSensitiveFile(raw.trim())) return '';
   return shortFileName(raw.trim());
+}
+
+function extractProjectName(ws) {
+  if (typeof ws !== 'string' || !ws.trim()) return '';
+  const clean = ws.trim().replace(/[\\/]+$/, '');
+  const base = clean.split(/[\\/]/).filter(Boolean).pop() || '';
+  if (!base || isSensitiveFile(base)) return '';
+  return redact(base).text.slice(0, 48);
+}
+
+function cloneProjectsMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k || !v || typeof v !== 'object') continue;
+    out[k] = {
+      name: typeof v.name === 'string' && v.name ? v.name : k,
+      edits: Number(v.edits || 0),
+      commands: Number(v.commands || 0),
+      tasks: Number(v.tasks || 0),
+      activeMs: Number(v.activeMs || 0),
+      activeMinutes: Number(v.activeMinutes || 0),
+      wordsWritten: Number(v.wordsWritten || 0),
+    };
+  }
+  return out;
+}
+
+function ensureProjectBucket(projects, name) {
+  if (!name) return null;
+  const key = name.toLowerCase();
+  if (!projects[key]) {
+    const keys = Object.keys(projects);
+    if (keys.length >= MAX_PROJECTS_PER_DAY) {
+      keys.sort((a, b) => {
+        const pa = projects[a];
+        const pb = projects[b];
+        const sa = (pa.edits || 0) + (pa.commands || 0) + (pa.tasks || 0);
+        const sb = (pb.edits || 0) + (pb.commands || 0) + (pb.tasks || 0);
+        return sa - sb;
+      });
+      delete projects[keys[0]];
+    }
+    projects[key] = { name, edits: 0, commands: 0, tasks: 0, activeMs: 0, activeMinutes: 0, wordsWritten: 0 };
+  }
+  return projects[key];
+}
+
+function pruneFilesMap(files) {
+  const keys = Object.keys(files);
+  if (keys.length <= MAX_FILES_PER_DAY) return;
+  const top = keys
+    .sort((a, b) => (files[b] || 0) - (files[a] || 0) || a.localeCompare(b))
+    .slice(0, PRUNE_FILES_TO);
+  const keep = new Set(top);
+  for (const k of keys) {
+    if (!keep.has(k)) delete files[k];
+  }
+}
+
+export function computePeakHour(hours) {
+  if (!hours || typeof hours !== 'object') return null;
+  let bestHour = null;
+  let bestCount = 0;
+  for (const [hKey, val] of Object.entries(hours)) {
+    const h = Number.parseInt(hKey, 10);
+    const count = Number(val || 0);
+    if (!Number.isInteger(h) || h < 0 || h > 23 || count <= 0) continue;
+    if (count > bestCount || (count === bestCount && (bestHour === null || h < bestHour))) {
+      bestCount = count;
+      bestHour = h;
+    }
+  }
+  return bestHour;
+}
+
+export function listDiaryProjects(day) {
+  if (!day || !day.projects || typeof day.projects !== 'object') return [];
+  return Object.values(day.projects)
+    .filter((p) => p && typeof p === 'object' && p.name)
+    .map((p) => ({
+      name: p.name,
+      edits: Number(p.edits || 0),
+      commands: Number(p.commands || 0),
+      tasks: Number(p.tasks || 0),
+      activeMinutes: Number(p.activeMinutes || Math.round(Number(p.activeMs || 0) / 60_000)),
+      wordsWritten: Number(p.wordsWritten || 0),
+    }))
+    .sort(
+      (a, b) =>
+        b.activeMinutes - a.activeMinutes ||
+        (b.edits + b.commands + b.tasks) - (a.edits + a.commands + a.tasks) ||
+        a.name.localeCompare(b.name)
+    )
+    .slice(0, MAX_PROJECTS_PER_DAY);
 }
 
 export function foldDiary(day, ev, localDate = defaultLocalDate) {
@@ -88,12 +196,16 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
           ...createEmptyDiaryDay(evDate),
           ...day,
           files: { ...(day.files || {}) },
+          projects: cloneProjectsMap(day.projects),
+          hours: day.hours && typeof day.hours === 'object' ? { ...day.hours } : {},
           pendingCmdKinds: Array.isArray(day.pendingCmdKinds)
             ? day.pendingCmdKinds.slice(-16)
             : day.pendingCmdKind
               ? [{ id: '', kind: day.pendingCmdKind }]
               : [],
           currentStreak: Number.isFinite(day.currentStreak) ? day.currentStreak : 0,
+          wordsWritten: Number.isFinite(day.wordsWritten) ? Math.max(0, day.wordsWritten) : 0,
+          wordsNet: Number.isFinite(day.wordsNet) ? day.wordsNet : 0,
           activeMs: Number.isFinite(day.activeMs)
             ? Math.max(0, day.activeMs)
             : Math.max(0, Number(day.activeMinutes || 0)) * 60_000,
@@ -105,16 +217,25 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
     return base;
   }
 
+  const projectBucket = ensureProjectBucket(base.projects, extractProjectName(ev.ws));
+
   if (base.lastTs > 0 && ts > base.lastTs) {
     const gap = ts - base.lastTs;
     if (gap <= ACTIVE_GAP_MS) {
       base.activeMs += gap;
       base.activeMinutes = Math.round(base.activeMs / 60_000);
+      if (projectBucket) {
+        projectBucket.activeMs += gap;
+        projectBucket.activeMinutes = Math.round(projectBucket.activeMs / 60_000);
+      }
     }
   }
 
   base.firstTs = base.firstTs ? Math.min(base.firstTs, ts) : ts;
   base.lastTs = Math.max(base.lastTs || 0, ts);
+
+  const hourKey = String(new Date(ts).getHours());
+  base.hours[hourKey] = (Number(base.hours[hourKey]) || 0) + 1;
 
   if (isSprintRewardEvent(ev)) {
     base.sprints += 1;
@@ -141,12 +262,21 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
     const tool = String(ev.tool || '');
     if (EDIT_TOOL_RE.test(tool)) {
       base.edits += 1;
+      if (projectBucket) projectBucket.edits += 1;
       const file = extractFileArg(ev.args);
       if (file) {
         base.files[file] = (base.files[file] || 0) + 1;
+        pruneFilesMap(base.files);
+      }
+      const proseDelta = computeProseWordDelta(ev);
+      if (proseDelta) {
+        base.wordsWritten += proseDelta.wordsAdded;
+        base.wordsNet += proseDelta.wordsNet;
+        if (projectBucket) projectBucket.wordsWritten += proseDelta.wordsAdded;
       }
     } else if (CMD_TOOL_RE.test(tool)) {
       base.commands += 1;
+      if (projectBucket) projectBucket.commands += 1;
       const kind = classifyDiaryCommand(ev.args, ev.command);
       const callId = typeof ev.callId === 'string' ? ev.callId : '';
       base.pendingCmdKinds.push({ id: callId, kind });
@@ -155,6 +285,7 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
       const file = extractFileArg(ev.args);
       if (file) {
         base.files[file] = (base.files[file] || 0) + 1;
+        pruneFilesMap(base.files);
       }
     }
   } else if (ev.kind === 'tool_post') {
@@ -191,11 +322,17 @@ export function foldDiary(day, ev, localDate = defaultLocalDate) {
     }
   } else if (ev.kind === 'stop') {
     const reason = String(ev.reason || '');
-    if (ev.error || reason === 'ERROR') {
+    const isErrStop = Boolean(ev.error) || reason === 'ERROR';
+    const isWaitingTeamStop =
+      !isErrStop &&
+      reason !== 'USER_CANCELED' &&
+      (ev.fullyIdle === false || (reason === 'TERMINAL_CUSTOM_HOOK' && ev.fullyIdle !== true));
+    if (isErrStop) {
       base.errors += 1;
       base.currentStreak = 0;
-    } else if (reason !== 'USER_CANCELED') {
+    } else if (reason !== 'USER_CANCELED' && !isWaitingTeamStop) {
       base.tasks += 1;
+      if (projectBucket) projectBucket.tasks += 1;
     }
   }
 
@@ -243,10 +380,12 @@ export function renderDiary(day) {
   const commands = Number(day?.commands || 0);
   const errors = Number(day?.errors || 0);
   const tasks = Number(day?.tasks || 0);
+  const wordsWritten = Number(day?.wordsWritten || 0);
   const streak = Number(day?.longestStreak || 0);
   const top = topFiles(day, 5);
 
-  const isEmpty = edits === 0 && commands === 0 && errors === 0 && tasks === 0 && top.length === 0;
+  const isEmpty =
+    edits === 0 && commands === 0 && errors === 0 && tasks === 0 && wordsWritten === 0 && top.length === 0;
   if (isEmpty) {
     const quietLine = pick(rng, [
       'quiet day at the desk, nothing stirred in the editor while nene sipped cold tea.',
@@ -292,6 +431,10 @@ export function renderDiary(day) {
     );
   }
 
+  if (wordsWritten > 0) {
+    sentences.push(`drafted ${wordsWritten} ${wordsWritten === 1 ? 'word' : 'words'} in prose and docs.`);
+  }
+
   const taskLine =
     tasks > 0
       ? pick(rng, [
@@ -316,7 +459,9 @@ export function renderStandupRecap(day) {
   const sprints = Number(day?.sprints || 0);
   const testsPassed = Number(day?.testsPassed || 0);
   const testsFailed = Number(day?.testsFailed || 0);
+  const wordsWritten = Number(day?.wordsWritten || 0);
   const activeMinutes = Number(day?.activeMinutes || 0);
+  const peakHour = computePeakHour(day?.hours);
   const top = topFiles(day, 5);
 
   const hasActivity =
@@ -327,6 +472,7 @@ export function renderStandupRecap(day) {
     sprints > 0 ||
     testsPassed > 0 ||
     testsFailed > 0 ||
+    wordsWritten > 0 ||
     activeMinutes > 0 ||
     top.length > 0;
 
@@ -349,8 +495,13 @@ export function renderStandupRecap(day) {
   const extraParts = [];
   if (commits > 0) extraParts.push(`${commits} ${commits === 1 ? 'commit' : 'commits'}`);
   if (sprints > 0) extraParts.push(`${sprints} ${sprints === 1 ? 'sprint' : 'sprints'}`);
+  if (wordsWritten > 0) extraParts.push(`${wordsWritten} ${wordsWritten === 1 ? 'word' : 'words'}`);
   if (testsPassed > 0 || testsFailed > 0) {
     extraParts.push(`tests ${testsPassed} passed / ${testsFailed} failed`);
+  }
+  if (peakHour !== null) {
+    const h12 = peakHour % 12 || 12;
+    extraParts.push(`peak ${h12}${peakHour < 12 ? 'am' : 'pm'}`);
   }
   if (extraParts.length > 0) {
     lines.push(`- ${extraParts.join(' · ')}`);
@@ -363,10 +514,23 @@ export const formatDiaryRecap = renderStandupRecap;
 
 function writeFileAtomic(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${++diaryTmpSeq}.tmp`;
   try {
     fs.writeFileSync(tmp, content, 'utf8');
-    fs.renameSync(tmp, filePath);
+    try {
+      fs.renameSync(tmp, filePath);
+    } catch (err) {
+      if (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
+        fs.copyFileSync(tmp, filePath);
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          // ignore cleanup failure
+        }
+        return;
+      }
+      throw err;
+    }
   } catch (err) {
     try {
       fs.unlinkSync(tmp);
@@ -479,6 +643,20 @@ export function clearDiaryCache() {
   diaryMemCache.clear();
 }
 
+function setDiaryCacheEntry(dataDir, entry) {
+  diaryMemCache.delete(dataDir);
+  diaryMemCache.set(dataDir, entry);
+  if (diaryMemCache.size > MAX_DIARY_CACHE) {
+    const oldestKey = diaryMemCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldest = diaryMemCache.get(oldestKey);
+      if (oldest?.timer) clearTimeout(oldest.timer);
+      if (oldest?.dirty) writeDiaryTodayNow(oldestKey, oldest);
+      diaryMemCache.delete(oldestKey);
+    }
+  }
+}
+
 function getCachedToday(dataDir) {
   const todayPath = path.join(dataDir, DIARY_DIR, TODAY_FILE);
   let st = null;
@@ -497,7 +675,7 @@ function getCachedToday(dataDir) {
   const loaded = readDiaryDayFile(todayPath);
   if (!loaded) return null;
   const entry = { day: loaded, mtimeMs: st.mtimeMs, size: st.size, dirty: false, timer: null };
-  diaryMemCache.set(dataDir, entry);
+  setDiaryCacheEntry(dataDir, entry);
   return entry;
 }
 
@@ -537,7 +715,7 @@ export function recordDiaryEvent(dataDir, ev, localDate = defaultLocalDate, opts
   const entry = cached || { day: next, mtimeMs: -1, size: -1, dirty: true, timer: null };
   entry.day = next;
   entry.dirty = true;
-  diaryMemCache.set(dataDir, entry);
+  setDiaryCacheEntry(dataDir, entry);
 
   const defer = Boolean(opts?.deferFlush) && !rolled && ev.kind !== 'stop';
   if (defer) {
@@ -661,6 +839,22 @@ export function listDiaryRange(dataDir, days = 7, localDate = defaultLocalDate, 
   return { days: items, streak, maxActivity };
 }
 
+function buildDiaryEntryResult(date, markdown, day, availableDates, range) {
+  const safeDay = day || createEmptyDiaryDay(date);
+  return {
+    date,
+    markdown,
+    recap: renderStandupRecap(safeDay),
+    day,
+    projects: listDiaryProjects(safeDay),
+    peakHour: computePeakHour(safeDay.hours),
+    wordsWritten: Number(safeDay.wordsWritten || 0),
+    wordsNet: Number(safeDay.wordsNet || 0),
+    availableDates,
+    range,
+  };
+}
+
 export function getDiaryEntry(dataDir, requestedDate, localDate = defaultLocalDate, now = Date.now()) {
   const today = localDate(now);
   const availableDates = listDiaryDates(dataDir, localDate, now);
@@ -673,41 +867,20 @@ export function getDiaryEntry(dataDir, requestedDate, localDate = defaultLocalDa
   if (dataDir) {
     const todayData = loadTodayDiary(dataDir, localDate, now);
     if (todayData.date === target) {
-      return {
-        date: target,
-        markdown: renderDiary(todayData),
-        recap: renderStandupRecap(todayData),
-        day: todayData,
-        availableDates,
-        range,
-      };
+      return buildDiaryEntryResult(target, renderDiary(todayData), todayData, availableDates, range);
     }
 
     const archivedDay = loadDiaryDay(dataDir, target, localDate, now);
     const archivePath = path.join(dataDir, DIARY_DIR, `${target}.md`);
     try {
       const markdown = fs.readFileSync(archivePath, 'utf8');
-      return {
-        date: target,
-        markdown,
-        recap: renderStandupRecap(archivedDay || createEmptyDiaryDay(target)),
-        day: archivedDay,
-        availableDates,
-        range,
-      };
+      return buildDiaryEntryResult(target, markdown, archivedDay, availableDates, range);
     } catch {
       // fall through to quiet day entry
     }
   }
 
   const empty = createEmptyDiaryDay(target);
-  return {
-    date: target,
-    markdown: renderDiary(empty),
-    recap: renderStandupRecap(empty),
-    day: empty,
-    availableDates,
-    range,
-  };
+  return buildDiaryEntryResult(target, renderDiary(empty), empty, availableDates, range);
 }
 

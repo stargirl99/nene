@@ -6,6 +6,8 @@ import {
   SWATCH_COLORS,
   WARDROBE_PALETTES,
   resolveCollarColor,
+  resolveCuffColor,
+  resolveFaceAccessory,
   resolveHoodiePalette,
   resolveMukaSkinPalette,
   resolveOuterwear,
@@ -19,7 +21,9 @@ import { createFaceDecal } from '../overlay/render/three/face.ts';
 import { physicsStep } from '../overlay/actor/physics.ts';
 import { windowSurfaces } from '../overlay/actor/surfaces.ts';
 import { createBrain } from '../overlay/actor/brain.ts';
+import { createMukaDirector } from '../overlay/actor/muka-director.ts';
 import { createInitialMuka, mukaStep } from '../overlay/actor/muka.ts';
+import { headLook } from '../overlay/render/look.ts';
 import {
   assignBabyStations,
   createBabyActor,
@@ -523,4 +527,302 @@ test('SvgRenderer wires all new items, hides moving desk props, and hitTests wit
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test('Phase 8B: 6 new wardrobe items, face slot layering with headwear, desk-vinyl spin, and palettes', () => {
+  assert.ok(CATALOG.length >= 36, `expected >= 36 catalog items, got ${CATALOG.length}`);
+  assert.equal(resolveFaceAccessory({ face: 'glasses-half' }), 'glasses-half');
+  assert.equal(resolveFaceAccessory({ face: 'blush-bandaid', head: 'cat-ears' }), 'blush-bandaid');
+  assert.equal(resolveFaceAccessory({ head: 'glasses-round' }), 'glasses-round');
+  assert.equal(resolveOuterwear({ outerwear: 'flannel-plaid' }), 'flannel-plaid');
+  assert.equal(resolveCuffColor({ outerwear: 'flannel-plaid' }), WARDROBE_PALETTES['flannel-plaid'].trim);
+  assert.equal(resolveHoodiePalette({ hoodie: 'hoodie-matcha' }).main, WARDROBE_PALETTES['hoodie-matcha'].main);
+
+  // 3D Nene: face items layer cleanly WITH headwear (beret + glasses-round, beanie + glasses-half, cat-ears + bandaid)
+  const nene = buildNene();
+  nene.setOutfit({ head: 'beret', face: 'glasses-round', outerwear: 'flannel-plaid', hoodie: 'hoodie-matcha', desk: 'desk-vinyl' });
+  assert.equal(nene.root.getObjectByName('outfit_beret')?.visible, true);
+  assert.equal(nene.root.getObjectByName('nene_glasses')?.visible, true);
+  assert.equal(nene.root.getObjectByName('nene_glasses_half')?.visible, false);
+  assert.equal(nene.root.getObjectByName('outfit_flannel_plaid')?.visible, true);
+  assert.equal(nene.root.getObjectByName('nene_hoodie')?.visible, true);
+
+  nene.setOutfit({ head: 'beanie', face: 'glasses-half' });
+  assert.equal(nene.root.getObjectByName('outfit_beanie')?.visible, true);
+  assert.equal(nene.root.getObjectByName('nene_glasses_half')?.visible, true);
+  assert.equal(nene.root.getObjectByName('nene_glasses')?.visible, false);
+
+  nene.setOutfit({ head: 'cat-ears', face: 'blush-bandaid', desk: 'desk-vinyl' });
+  assert.equal(nene.root.getObjectByName('outfit_cat_ears')?.visible, true);
+  assert.equal(nene.root.getObjectByName('nene_blush_bandaid')?.visible, true);
+
+  // 3D desk-vinyl disc spins smoothly on props.update(dt) when grounded & stationary
+  nene.props.setDeskGrounded(true);
+  nene.props.setDeskMoving(false);
+  const disc = nene.props.deskById['desk-vinyl']?.getObjectByName('desk_vinyl_disc');
+  assert.ok(disc, 'missing 3D desk_vinyl_disc');
+  const rotBefore = disc.rotation.y;
+  nene.props.update(0.25);
+  assert.notEqual(disc.rotation.y, rotBefore, 'desk-vinyl disc should rotate on props.update(dt)');
+  nene.dispose();
+
+  // 3D Muka: muka-scarf visibility & displacement-locked wave gait
+  const muka = buildMuka(1);
+  const pts = createInitialMuka({ x: 300, y: 690 });
+  muka.update(pts, { speed: 50, t: 0.1, mode: 'beside' }, 'default', { wrench: false, scoreboard: null, bowtie: false, scarf: true });
+  assert.equal(muka.root.getObjectByName('muka_scarf')?.visible, true);
+  muka.update(pts, { speed: 10, t: 0.2, mode: 'curl' }, 'sleep', { wrench: false, scoreboard: null, bowtie: false, scarf: false });
+  assert.equal(muka.root.getObjectByName('muka_scarf')?.visible, false);
+  muka.dispose();
+});
+
+test('Phase 8B: headLook smooth falloff across 240..520px and gentle near-hover tilt', () => {
+  const frame = { pos: { x: 500, y: 600 }, facing: 1, pose: 'stand' };
+  const mid = headLook(frame, { x: 760, y: 505 }); // 260px away -> smoothly active
+  const far = headLook(frame, { x: 850, y: 505 }); // 350px away -> still smoothly attenuating (not abruptly 0!)
+  const beyond = headLook(frame, { x: 1100, y: 505 }); // 600px away -> 0
+  assert.ok(Math.abs(mid.yaw) > Math.abs(far.yaw) && Math.abs(far.yaw) > 0.5, `expected smooth falloff at 350px, got mid=${mid.yaw}, far=${far.yaw}`);
+  assert.equal(beyond.yaw, 0);
+
+  const near = headLook(frame, { x: 540, y: 510 }, { scale: 1 });
+  assert.ok(Math.abs(near.tilt) > 1.5, `expected gentle near-hover curious tilt, got ${near.tilt}`);
+});
+
+test('Phase 8B: dock portrait & SvgRenderer wire face slot, flannel, muka-scarf, desk-vinyl, setSpeaking, and setScale', () => {
+  const attrsById = new Map();
+  const makeNode = (id) => {
+    const attrs = new Map();
+    attrsById.set(id, attrs);
+    return {
+      id,
+      style: {},
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+    };
+  };
+  const svg = {
+    querySelector: (sel) => {
+      const id = sel.startsWith('#') ? sel.slice(1) : sel;
+      if (!attrsById.has(id)) makeNode(id);
+      return {
+        setAttribute: (k, v) => attrsById.get(id).set(k, String(v)),
+        getAttribute: (k) => attrsById.get(id).get(k) ?? null,
+        style: {},
+      };
+    },
+  };
+  const container = { innerHTML: '', querySelector: (sel) => (sel === 'svg' ? svg : null) };
+  const portrait = mountDockPortrait(container);
+  portrait.setOutfit({
+    head: 'cat-ears',
+    face: 'glasses-half',
+    outerwear: 'flannel-plaid',
+    hoodie: 'hoodie-matcha',
+    muka: 'muka-scarf',
+    desk: 'desk-vinyl',
+  });
+  portrait.setState('idle');
+  assert.equal(attrsById.get('dk-outfit-cat-ears')?.get('visibility'), 'visible');
+  assert.equal(attrsById.get('dk-glasses-half')?.get('visibility'), 'visible');
+  assert.equal(attrsById.get('dk-glasses')?.get('visibility'), 'hidden');
+  assert.equal(attrsById.get('dk-outfit-flannel')?.get('visibility'), 'visible');
+  assert.equal(attrsById.get('dk-muka-scarf')?.get('visibility'), 'visible');
+  assert.equal(attrsById.get('dk-desk-vinyl')?.get('visibility'), 'visible');
+
+  portrait.setOutfit({ head: 'beret', face: 'blush-bandaid' });
+  portrait.setState('idle');
+  assert.equal(attrsById.get('dk-outfit-beret')?.get('visibility'), 'visible');
+  assert.equal(attrsById.get('dk-blush-bandaid')?.get('visibility'), 'visible');
+  portrait.destroy();
+
+  // SvgRenderer: face layering + flannel + muka-scarf + desk-vinyl spin + setSpeaking + setScale
+  const prevDoc = globalThis.document;
+  const nodesById = new Map();
+  class FakeEl {
+    constructor(tag) {
+      this.tag = tag;
+      this.id = '';
+      this.className = '';
+      this.title = '';
+      this.textContent = '';
+      this.style = {};
+      this.attrs = new Map();
+      this.children = [];
+      this.classList = { toggle: () => {} };
+      this._innerHTML = '';
+    }
+    set innerHTML(val) {
+      this._innerHTML = String(val);
+      const idRe = /id="([^"]+)"/g;
+      let m;
+      while ((m = idRe.exec(this._innerHTML))) {
+        if (!nodesById.has(m[1])) {
+          const el = new FakeEl('g');
+          el.id = m[1];
+          nodesById.set(m[1], el);
+        }
+      }
+    }
+    get innerHTML() { return this._innerHTML; }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'id') { this.id = String(v); nodesById.set(this.id, this); }
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    append(...els) { this.children.push(...els); }
+    appendChild(el) { this.children.push(el); return el; }
+    remove() {}
+    querySelector(sel) {
+      if (sel === 'svg') return this;
+      if (sel.startsWith('#')) {
+        const id = sel.slice(1);
+        if (!nodesById.has(id)) { const el = new FakeEl('g'); el.id = id; nodesById.set(id, el); }
+        return nodesById.get(id);
+      }
+      return null;
+    }
+    querySelectorAll() { return []; }
+  }
+  globalThis.document = {
+    createElement: (t) => new FakeEl(t),
+    createElementNS: (_ns, t) => new FakeEl(t),
+  };
+
+  try {
+    const host = new FakeEl('div');
+    const r = new SvgRenderer();
+    r.mount(host);
+    r.resize(1280, 720);
+    r.setOutfit({
+      head: 'beanie',
+      face: 'blush-bandaid',
+      outerwear: 'flannel-plaid',
+      hoodie: 'hoodie-matcha',
+      muka: 'muka-scarf',
+      desk: 'desk-vinyl',
+    });
+    r.setScale(1.25);
+    r.setSpeaking(true);
+
+    const frame = {
+      pos: { x: 640, y: 720 },
+      facing: 1,
+      pose: 'stand',
+      prop: null,
+      expr: 'default',
+      rotation: 0,
+      poseT: 0.1,
+      behavior: 'sip',
+      muka: { points: Array.from({ length: 7 }, (_, i) => ({ x: 700 + i * 10, y: 716 })), facing: 1, mode: 'beside' },
+    };
+    const seenMouths = new Set();
+    for (let i = 0; i < 20; i++) {
+      r.draw(frame, { state: 'idle', mood: 80 }, 0.03);
+      seenMouths.add(nodesById.get('ov-mouth')?.getAttribute('d'));
+    }
+    assert.equal(nodesById.get('ov-outfit-beanie')?.getAttribute('visibility'), 'visible');
+    assert.equal(nodesById.get('ov-blush-bandaid')?.getAttribute('visibility'), 'visible');
+    assert.equal(nodesById.get('ov-outfit-flannel')?.getAttribute('visibility'), 'visible');
+    assert.equal(nodesById.get('ov-muka-scarf')?.getAttribute('visibility'), 'visible');
+    assert.equal(nodesById.get('ov-desk-vinyl')?.getAttribute('visibility'), 'inherit');
+    assert.match(nodesById.get('ov-desk-vinyl-disc')?.getAttribute('transform') || '', /rotate\(/);
+    assert.ok(seenMouths.size >= 2, `expected speaking mouth modulation across frames, saw ${seenMouths.size}`);
+    assert.match(host.children[0].style.transform || '', /scale\(1\.250\)/);
+    assert.equal(r.hitTest({ x: 640, y: 650 }), 'nene');
+    r.destroy();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('Phase 8B: duo behaviors (play-muka lean+spin, late-stretch, shoulder-peek) and scaled bubbleAnchor', () => {
+  const surfaces = windowSurfaces(1280, 720);
+  const rng = () => 0.4;
+  const brain = createBrain(rng);
+  brain.forceBehavior('play-muka');
+  let sawLeanSparkle = false;
+  let sawSpin = false;
+  for (let i = 0; i < 60; i++) {
+    const f = brain.tick(
+      {
+        now: i * 50,
+        snap: { state: 'idle', mood: 85, lockedIn: false, stats: { affection: 85, energy: 80, xp: 0, level: 1, nextLevelXp: 100 } },
+        body: brain.getBody(),
+        surfaces,
+        bounds: { w: 1280, h: 720 },
+        cursor: null,
+        cursorMovedMs: 99999,
+        hoverMs: 0,
+        anchor: null,
+        scale: 1.25,
+        rng,
+      },
+      0.05
+    );
+    if (f.pose === 'lean' && f.expr === 'sparkle') sawLeanSparkle = true;
+    if (f.muka.mode === 'spin') sawSpin = true;
+    // Scaled bubble anchor at 1.25x sits higher above floor than 1.0x (-132 * 1.25 = -165)
+    if (f.pose === 'stand') {
+      assert.ok(f.pos.y - f.bubbleAnchor.y >= 160, `expected 1.25x scaled bubbleAnchor offset, got ${f.pos.y - f.bubbleAnchor.y}`);
+    }
+  }
+  assert.equal(sawLeanSparkle, true, 'play-muka should lean down with sparkle expression');
+  assert.equal(sawSpin, true, 'play-muka should request celebratory Muka spin');
+
+  // Late-stretch starts with stretch/yawn then settles to drowsy sit
+  brain.forceBehavior('late-stretch');
+  let sawStretchYawn = false;
+  let sawDrowsySit = false;
+  for (let i = 0; i < 90; i++) {
+    const f = brain.tick(
+      {
+        now: 5000 + i * 50,
+        snap: { state: 'idle', mood: 80, lockedIn: false, stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 } },
+        body: brain.getBody(),
+        surfaces,
+        bounds: { w: 1280, h: 720 },
+        cursor: null,
+        cursorMovedMs: 99999,
+        hoverMs: 0,
+        anchor: null,
+        daypart: 'late',
+        rng,
+      },
+      0.05
+    );
+    if (f.pose === 'stretch' && f.expr === 'yawn') sawStretchYawn = true;
+    if (f.pose === 'sit' && f.expr === 'drowsy') sawDrowsySit = true;
+  }
+  assert.equal(sawStretchYawn, true);
+  assert.equal(sawDrowsySit, true);
+
+  // MukaDirector shoulder-peek duo intent during sustained typing
+  const director = createMukaDirector(() => 0.05);
+  let sawPeek = false;
+  for (let ms = 0; ms <= 25000; ms += 500) {
+    const ctx = {
+      now: ms,
+      snap: { state: 'coding', lockedIn: true },
+      body: { pos: { x: 640, y: 696 }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 },
+      surfaces,
+      bounds: { w: 1280, h: 720 },
+      cursor: null,
+      cursorMovedMs: 99999,
+      hoverMs: 0,
+      anchor: null,
+      rng: () => 0.05,
+    };
+    const res = director.step(
+      ctx,
+      { pose: 'type', behavior: 'lock-in', pos: { x: 640, y: 696 } },
+      { x: 702, y: 692 },
+      ms
+    );
+    if (res.reason === 'shoulder-peek') {
+      sawPeek = true;
+      assert.equal(res.mode, 'target');
+      break;
+    }
+  }
+  assert.equal(sawPeek, true, 'expected MukaDirector shoulder-peek duo intent during sustained typing');
 });

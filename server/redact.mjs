@@ -2,26 +2,31 @@ const MASK = '••••';
 const HIDDEN_TEXT = '[hidden: sensitive file]';
 
 const SENSITIVE_BASENAME_RE =
-  /^(?:\.env(?:\..+)?|.+\.env|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|id_ecdsa(?:\.pub)?|secrets?\.(?:json|ya?ml|toml|env|txt)|credentials(?:\.(?:json|ya?ml))?|.*credentials.*\.json|\.npmrc|[._]netrc|\.pypirc|\.pgpass|kubeconfig)$/i;
+  /^(?:\.env(?:\..+)?|.+\.env|\.envrc|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|id_ecdsa(?:\.pub)?|id_dsa(?:\.pub)?|secrets?\.(?:json|ya?ml|toml|env|txt)|credentials(?:\.(?:json|ya?ml))?|.*credentials.*\.json|service-account.*\.json|\.npmrc|[._]netrc|\.pypirc|\.pgpass|\.htpasswd|kubeconfig)$/i;
 const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore)$/i;
 
 const PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
 
 const CONN_URL_PASS_RE =
-  /(\b(?:postgres|postgresql|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql):\/\/[^:/\s@]+:)([^@\s"'`]+)(@)/gi;
+  /(\b(?:https?|postgres|postgresql|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql):\/\/[^:/\s@]+:)([^@\s"'`]+)(@)/gi;
 
 const TOKEN_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{20,}\b/g,
+  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
   /\bghp_[A-Za-z0-9]{36,}\b/g,
   /\bgho_[A-Za-z0-9]{36,}\b/g,
   /\b(?:github_pat_[A-Za-z0-9_]{22,}|gh[supr]_[A-Za-z0-9]{20,})\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
   /AIza[0-9A-Za-z_-]{35}/g,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
   /\bglpat-[A-Za-z0-9_-]{20,}\b/g,
+  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g,
   /\b(?:npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,})\b/g,
+  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{12,}/gi,
+  /https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{16,}/gi,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi,
+  /\bBasic\s+[A-Za-z0-9+/]{12,}={0,2}\b/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
 ];
 
@@ -57,7 +62,7 @@ export function redactText(text) {
 }
 
 const FAST_SECRET_HINT_RE =
-  /[=:]|sk-|gh[posur]_|github_pat_|AKIA|AIza|xox[baprs]-|glpat-|npm_|hf_|Bearer\s|eyJ|PRIVATE KEY/i;
+  /[=:]|sk-|(?:sk|rk|pk)_(?:live|test)_|gh[posur]_|github_pat_|A[KS]IA|AIza|xox[baprs]-|glpat-|SG\.|npm_|hf_|hooks\.slack\.com|discord(?:app)?\.com\/api\/webhooks|(?:Bearer|Basic)\s|eyJ|PRIVATE KEY/i;
 
 export function redact(text, file) {
   if (isSensitiveFile(file)) {

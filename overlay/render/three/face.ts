@@ -4,6 +4,7 @@ import type { ExprId } from '../../actor/types.ts';
 export type LookStep = -2 | -1 | 0 | 1 | 2;
 export type LookYStep = -1 | 0 | 1;
 export type FaceExprId = ExprId | 'blink-half';
+export type SpeechMouthMode = 'normal' | 'talk-a' | 'talk-o';
 export type MukaFaceExpr = 'default' | 'happy' | 'dizzy' | 'sleep';
 
 export const NENE_FACE_SIZE = 512;
@@ -20,10 +21,16 @@ export function clampLookY(lookY: number): LookYStep {
   return n as LookYStep;
 }
 
-export function faceCacheKey(expr: FaceExprId, look: number, lookY = 0): string {
+export function faceCacheKey(
+  expr: FaceExprId,
+  look: number,
+  lookY = 0,
+  mouthMode: SpeechMouthMode = 'normal'
+): string {
   const cx = clampLook(look);
   const cy = clampLookY(lookY);
-  return cy === 0 ? `${expr}:${cx}` : `${expr}:${cx}:${cy}`;
+  const base = cy === 0 ? `${expr}:${cx}` : `${expr}:${cx}:${cy}`;
+  return mouthMode === 'normal' ? base : `${base}:${mouthMode}`;
 }
 
 function drawEyebrows(
@@ -94,7 +101,8 @@ export function drawFace(
   ctx: CanvasRenderingContext2D,
   expr: FaceExprId,
   look: LookStep,
-  lookY: LookYStep = 0
+  lookY: LookYStep = 0,
+  mouthMode: SpeechMouthMode = 'normal'
 ): void {
   ctx.clearRect(0, 0, NENE_FACE_SIZE, NENE_FACE_SIZE);
   ctx.save();
@@ -306,7 +314,24 @@ export function drawFace(
   ctx.lineWidth = 6.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  if (expr === 'happy') {
+  const canSpeakMouth =
+    mouthMode !== 'normal' && expr !== 'sleep' && expr !== 'yawn' && expr !== 'error';
+  if (canSpeakMouth && mouthMode === 'talk-a') {
+    ctx.fillStyle = '#D67C76';
+    ctx.beginPath();
+    ctx.moveTo(114, 187);
+    ctx.quadraticCurveTo(128, 206, 142, 187);
+    ctx.quadraticCurveTo(128, 191, 114, 187);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (canSpeakMouth && mouthMode === 'talk-o') {
+    ctx.fillStyle = '#D67C76';
+    ctx.beginPath();
+    ctx.ellipse(128, 192, 6.8, 7.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (expr === 'happy') {
     ctx.moveTo(106, 184);
     ctx.quadraticCurveTo(128, 208, 150, 184);
     ctx.stroke();
@@ -503,13 +528,18 @@ function makeCanvasTexture(size: number, paint: (ctx: CanvasRenderingContext2D) 
 
 export interface FaceDecalHandle {
   mesh: THREE.Mesh;
-  set(expr: FaceExprId, look: number, lookY?: number): void;
+  set(expr: FaceExprId, look: number, lookY?: number, mouthMode?: SpeechMouthMode): void;
   cacheSize(): number;
   dispose(): void;
 }
 
 export function createFaceDecal(options?: {
-  createTexture?: (expr: FaceExprId, look: LookStep, lookY: LookYStep) => THREE.Texture;
+  createTexture?: (
+    expr: FaceExprId,
+    look: LookStep,
+    lookY: LookYStep,
+    mouthMode: SpeechMouthMode
+  ) => THREE.Texture;
 }): FaceDecalHandle {
   const geo = createCurvedDecalGeometry(54, 48, 34.8, 34.8 * 0.95, 34.8 * 0.92);
   const mat = new THREE.MeshBasicMaterial({
@@ -525,13 +555,18 @@ export function createFaceDecal(options?: {
   let currentKey = '';
   const factory =
     options?.createTexture ??
-    ((expr: FaceExprId, look: LookStep, lookY: LookYStep) =>
-      makeCanvasTexture(NENE_FACE_SIZE, (ctx) => drawFace(ctx, expr, look, lookY)));
+    ((expr: FaceExprId, look: LookStep, lookY: LookYStep, mouthMode: SpeechMouthMode) =>
+      makeCanvasTexture(NENE_FACE_SIZE, (ctx) => drawFace(ctx, expr, look, lookY, mouthMode)));
 
-  function set(expr: FaceExprId, look: number, lookY = 0): void {
+  function set(
+    expr: FaceExprId,
+    look: number,
+    lookY = 0,
+    mouthMode: SpeechMouthMode = 'normal'
+  ): void {
     const cx = clampLook(look);
     const cy = clampLookY(lookY);
-    const key = faceCacheKey(expr, cx, cy);
+    const key = faceCacheKey(expr, cx, cy, mouthMode);
     if (key === currentKey) return;
     currentKey = key;
 
@@ -541,7 +576,7 @@ export function createFaceDecal(options?: {
       cache.delete(key);
       cache.set(key, tex);
     } else {
-      tex = factory(expr, cx, cy);
+      tex = factory(expr, cx, cy, mouthMode);
       cache.set(key, tex);
       if (cache.size > NENE_FACE_CACHE_MAX) {
         const oldestKey = cache.keys().next().value;

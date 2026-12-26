@@ -76,7 +76,7 @@ export function toastFor(ev, snap, ctx = {}) {
       : countActiveWorkers(snap);
 
   if (!isError) {
-    if (ev.fullyIdle === false || reason === 'TERMINAL_CUSTOM_HOOK') return null;
+    if (ev.fullyIdle === false || (reason === 'TERMINAL_CUSTOM_HOOK' && ev.fullyIdle !== true)) return null;
     if (workingCount > 0 || snap?.turnCompletion === 'waiting_for_team') return null;
   }
 

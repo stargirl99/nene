@@ -603,13 +603,13 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
-  // 9. play-muka
+  // 9. play-muka (Nene leans down with sparkle eyes to pet/boop Muka while Muka spins/scurries happily)
   let playDur = 5;
   let playT = 0;
   const playMuka: Behavior = {
     id: 'play-muka',
     cooldownMs: 4000,
-    score: (c) => 20 + (c.snap.stats?.affection ?? 70) * 0.1,
+    score: (c) => 22 + (c.snap.stats?.affection ?? 70) * 0.12,
     start(c) {
       playT = 0;
       playDur = 4 + c.rng() * 2;
@@ -619,12 +619,50 @@ export function createBehaviors(): Behavior[] {
       if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
         return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
       }
+      const inBoop = playT >= 0.45 && playT < playDur - 0.55;
       return {
         input: IDLE_PHYS_INPUT,
-        pose: 'stand',
+        pose: inBoop ? 'lean' : 'stand',
         prop: null,
-        expr: 'happy',
+        expr: inBoop ? 'sparkle' : 'happy',
         done: playT >= playDur,
+      };
+    },
+  };
+
+  // 9b. late-stretch (evening / late-night cozy overhead stretch & quiet sit)
+  let stretchT = 0;
+  const lateStretch: Behavior = {
+    id: 'late-stretch',
+    cooldownMs: 32000,
+    score: (c) => {
+      if (c.snap.lockedIn || c.snap.state !== 'idle' || c.body.mode !== 'ground') return 0;
+      const dp = c.daypart ?? 'day';
+      return dp === 'late' ? 30 : dp === 'evening' ? 14 : 0;
+    },
+    start() {
+      stretchT = 0;
+    },
+    tick(c, dt) {
+      stretchT += dt;
+      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (stretchT < 2.2) {
+        return {
+          input: IDLE_PHYS_INPUT,
+          pose: 'stretch',
+          prop: null,
+          expr: 'yawn',
+          done: false,
+        };
+      }
+      return {
+        input: IDLE_PHYS_INPUT,
+        pose: 'sit',
+        prop: null,
+        expr: 'drowsy',
+        done: stretchT >= 6.5,
       };
     },
   };
@@ -1105,6 +1143,7 @@ export function createBehaviors(): Behavior[] {
     wander,
     sip,
     playMuka,
+    lateStretch,
     sitLedge,
     climbWall,
     peekEdge,

@@ -31,6 +31,7 @@ export interface PropsHandle {
   setDeskProp(desk: string | null): void;
   setDeskGrounded(grounded: boolean): void;
   setDeskMoving(moving: boolean): void;
+  update(dt: number): void;
   dispose(): void;
 }
 
@@ -466,12 +467,61 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
   catCollar.position.set(6.5, 6.2, 3);
   deskCat.add(catBody, catHead, catEarL, catEarR, catCollar);
 
+  // Desk 6: Mini wooden vinyl turntable with gently spinning record
+  const deskVinyl = new THREE.Group();
+  deskVinyl.name = 'desk_prop_vinyl';
+  const vinylPlinth = addOutline(
+    new THREE.Mesh(track(new THREE.BoxGeometry(22, 6, 18)), toon('#7E5238')),
+    0.9
+  );
+  vinylPlinth.position.set(0, 3, 0);
+  const vinylDisc = new THREE.Group();
+  vinylDisc.name = 'desk_vinyl_disc';
+  vinylDisc.position.set(-1.5, 6.8, 0);
+  const vinylPlatter = addOutline(
+    new THREE.Mesh(track(new THREE.CylinderGeometry(7.6, 7.6, 1.2, 20)), toon('#1D202A')),
+    0.6
+  );
+  const vinylGroove = new THREE.Mesh(
+    track(new THREE.TorusGeometry(5.2, 0.35, 6, 18)),
+    toon('#3B4056')
+  );
+  vinylGroove.rotation.x = Math.PI / 2;
+  vinylGroove.position.y = 0.65;
+  const vinylLabel = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(2.6, 2.6, 1.35, 14)),
+    toon(PALETTE.terracotta)
+  );
+  const vinylSpindle = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.45, 0.45, 1.8, 8)),
+    toon(PALETTE.amber)
+  );
+  const vinylMark = new THREE.Mesh(
+    track(new THREE.BoxGeometry(1.4, 0.4, 0.5)),
+    toon(PALETTE.amber)
+  );
+  vinylMark.position.set(1.5, 0.72, 0);
+  vinylDisc.add(vinylPlatter, vinylGroove, vinylLabel, vinylSpindle, vinylMark);
+  const armPivot = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(1.4, 1.6, 2.2, 10)),
+    toon(PALETTE.brass)
+  );
+  armPivot.position.set(7.8, 7.0, -5.2);
+  const tonearm = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.4, 0.4, 11, 6)),
+    toon(PALETTE.amber)
+  );
+  tonearm.rotation.set(Math.PI / 2, 0, 0.36);
+  tonearm.position.set(5.4, 7.8, -0.5);
+  deskVinyl.add(vinylPlinth, vinylDisc, armPivot, tonearm);
+
   const deskById: Record<DeskPropKey, THREE.Group> = {
     'desk-cushion': deskCushion,
     'desk-lamp': deskLamp,
     'desk-fern': deskFern,
     'desk-kettle': deskKettle,
     'desk-cat': deskCat,
+    'desk-vinyl': deskVinyl,
   };
   for (const g of Object.values(deskById)) {
     g.visible = false;
@@ -520,6 +570,11 @@ export function buildProps(anchors?: PropAnchors): PropsHandle {
       if (deskMoving === moving) return;
       deskMoving = moving;
       syncDeskVisibility();
+    },
+    update(dt: number) {
+      if (deskVinyl.visible && dt > 0) {
+        vinylDisc.rotation.y -= dt * 1.65;
+      }
     },
     dispose() {
       for (const d of ownedDisposables) d.dispose();

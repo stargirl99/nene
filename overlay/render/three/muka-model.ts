@@ -10,6 +10,7 @@ export interface MukaExtras {
   wrench: boolean;
   scoreboard: string | null;
   bowtie: boolean;
+  scarf?: boolean;
   hat?: 'crown' | 'beanie' | null;
   accentColor?: string | null;
   hatching?: boolean;
@@ -341,6 +342,38 @@ export function buildMuka(scale = 1): MukaRig {
   miniBeanie.visible = false;
   headGroup.add(miniBeanie);
 
+  // Tiny knit scarf with striped trailing tail
+  const mukaScarf = new THREE.Group();
+  mukaScarf.name = 'muka_scarf';
+  const scarfPal = ACCESSORY_PALETTES['muka-scarf'];
+  const msRing = addOutline(
+    new THREE.Mesh(track(new THREE.TorusGeometry(8.4 * scale, 1.85 * scale, 8, 18)), toon(scarfPal.main)),
+    0.5 * scale
+  );
+  msRing.rotation.x = Math.PI / 2;
+  msRing.position.set(0, -6.2 * scale, 0);
+  const msTail = addOutline(
+    new THREE.Mesh(track(new THREE.BoxGeometry(3.4 * scale, 7.6 * scale, 1.6 * scale)), toon(scarfPal.dark)),
+    0.45 * scale
+  );
+  msTail.position.set(5.2 * scale, -9.8 * scale, 4.2 * scale);
+  msTail.rotation.z = 0.28;
+  const msStripe = new THREE.Mesh(
+    track(new THREE.BoxGeometry(3.55 * scale, 1.45 * scale, 1.85 * scale)),
+    toon(scarfPal.stripe)
+  );
+  msStripe.position.set(5.7 * scale, -11.4 * scale, 4.3 * scale);
+  msStripe.rotation.z = 0.28;
+  const msFringe = new THREE.Mesh(
+    track(new THREE.BoxGeometry(3.2 * scale, 1.2 * scale, 1.5 * scale)),
+    toon(scarfPal.fringe)
+  );
+  msFringe.position.set(6.2 * scale, -13.6 * scale, 4.2 * scale);
+  msFringe.rotation.z = 0.28;
+  mukaScarf.add(msRing, msTail, msStripe, msFringe);
+  mukaScarf.visible = false;
+  headGroup.add(mukaScarf);
+
   const eggshell = new THREE.Group();
   eggshell.name = 'muka_eggshell';
   const shellMat = track(toon(PALETTE.cream, { side: THREE.DoubleSide }));
@@ -424,6 +457,7 @@ export function buildMuka(scale = 1): MukaRig {
   let smoothHeadYaw = 0;
   let smoothHeadBank = 0;
   let prevHeadWorldX = 0;
+  let prevHeadWorldY = 0;
   let hasPrevHead = false;
   let prevVx = 0;
   let validPoints = false;
@@ -455,9 +489,13 @@ export function buildMuka(scale = 1): MukaRig {
       const wHeadX = points[0].x;
       const wHeadY = points[0].y === 0 ? 0 : -points[0].y;
       const wSeg1X = points[1].x;
-      const vx = hasPrevHead ? (wHeadX - prevHeadWorldX) / dt : 0;
+      const dx = hasPrevHead ? wHeadX - prevHeadWorldX : 0;
+      const dy = hasPrevHead ? wHeadY - prevHeadWorldY : 0;
+      const ds = Math.hypot(dx, dy);
+      const vx = hasPrevHead ? dx / dt : 0;
       const ax = (vx - prevVx) / dt;
       prevHeadWorldX = wHeadX;
+      prevHeadWorldY = wHeadY;
       hasPrevHead = true;
       prevVx = vx;
 
@@ -487,6 +525,7 @@ export function buildMuka(scale = 1): MukaRig {
 
       wrench.visible = Boolean(extras.wrench);
       bowtie.visible = Boolean(extras.bowtie);
+      mukaScarf.visible = Boolean(extras.scarf);
       crown.visible = extras.hat === 'crown';
       miniBeanie.visible = extras.hat === 'beanie';
       eggshell.visible = Boolean(extras.hatching);
@@ -515,25 +554,39 @@ export function buildMuka(scale = 1): MukaRig {
       }
 
       const accelTilt = Math.max(-0.35, Math.min(0.35, -ax * 0.00035 - vx * 0.0009));
-      const curiosity = gait.mode === 'curl' ? 0.1 : 0.24;
-      const swayL = springL.step(accelTilt + Math.sin(gait.t * 4.5) * curiosity, dt);
-      const swayR = springR.step(accelTilt - Math.sin(gait.t * 4.5 + 0.5) * curiosity, dt);
+      const isSleepy = expr === 'sleep' || gait.mode === 'curl';
+      const isHappy = expr === 'happy';
+      const isDizzy = expr === 'dizzy';
+      const curiosity = isSleepy ? 0.08 : isHappy ? 0.34 : 0.24;
+      const antFreq = isHappy ? 7.2 : isDizzy ? 9.0 : 4.5;
+      const swayL = springL.step(accelTilt + Math.sin(gait.t * antFreq) * curiosity, dt);
+      const swayR = springR.step(accelTilt - Math.sin(gait.t * antFreq + (isDizzy ? 1.8 : 0.5)) * curiosity, dt);
       const tipL = tipSpringL.step(swayL * 1.15, dt);
       const tipR = tipSpringR.step(swayR * 1.15, dt);
 
-      antRigL.basePivot.rotation.z = 0.36 + swayL;
-      antRigL.tipPivot.rotation.z = 0.28 + tipL * 0.65;
-      antRigR.basePivot.rotation.z = -0.36 + swayR;
-      antRigR.tipPivot.rotation.z = -0.28 + tipR * 0.65;
+      const baseSpread = isSleepy ? 0.20 : isHappy ? 0.44 : 0.36;
+      const tipCurl = isSleepy ? 0.56 : isHappy ? 0.16 : 0.28;
+      antRigL.basePivot.rotation.z = baseSpread + swayL;
+      antRigL.tipPivot.rotation.z = tipCurl + tipL * 0.65;
+      antRigR.basePivot.rotation.z = -baseSpread + swayR;
+      antRigR.tipPivot.rotation.z = -tipCurl + tipR * 0.65;
 
       const targetLegScale = gait.mode === 'curl' ? 0.55 : 1.0;
       legLenScale += (targetLegScale - legLenScale) * Math.min(1, dt * 10);
 
       const speedNorm = Math.max(0, Math.min(1, (gait.speed - 4) / 70));
-      const legHz = gait.mode === 'curl' ? 1.8 : 3.2 + speedNorm * 11.5;
-      const targetAmp = gait.mode === 'curl' ? 3 : 5 + speedNorm * 18;
+      const targetAmp = gait.mode === 'curl' ? 3 : 5 + speedNorm * 19;
       smoothAmp += (targetAmp - smoothAmp) * Math.min(1, dt * 10);
-      legPhase += dt * legHz;
+      // Lock wave gait to actual ground displacement when moving; fall back to gait.speed when stationary.
+      if (gait.mode === 'curl') {
+        legPhase += dt * 1.5;
+      } else if (ds > 0.12) {
+        legPhase += ds / (5.8 * scale);
+      } else if (gait.speed > 6) {
+        legPhase += dt * (3.2 + speedNorm * 11.0);
+      } else {
+        legPhase += dt * 1.8;
+      }
 
       for (let i = 0; i < BODY_COUNT; i++) {
         const ptIdx = i + 1;
@@ -559,7 +612,12 @@ export function buildMuka(scale = 1): MukaRig {
         for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
           const side = sideIdx === 0 ? 1 : -1;
           const instIdx = i * 2 + sideIdx;
-          const swingDeg = 35 + Math.sin(legPhase - ptIdx * 0.9 + sideIdx * Math.PI) * smoothAmp;
+          const wave = legPhase - ptIdx * 0.72 + sideIdx * Math.PI;
+          const swingDeg = 34 + Math.sin(wave) * smoothAmp;
+          const lift =
+            gait.mode === 'curl'
+              ? 0
+              : Math.max(0, Math.cos(wave)) * (1.1 + speedNorm * 1.35) * scale * legLenScale;
           const legAngle = ang + side * (Math.PI / 2 - swingDeg * DEG2RAD);
           const cosL = Math.cos(legAngle);
           const sinL = Math.sin(legAngle);
@@ -568,7 +626,7 @@ export function buildMuka(scale = 1): MukaRig {
           const hipY = wCurY + perpY * side * r * 0.7;
 
           const tx = hipX + cosL * thighLen;
-          const ty = hipY + sinL * thighLen;
+          const ty = hipY + sinL * thighLen + lift * 0.45;
           dummy.position.set(tx, ty, z - 0.8);
           dummy.rotation.set(0, 0, legAngle - Math.PI / 2);
           dummy.scale.set(1, legLenScale, 1);
@@ -582,10 +640,10 @@ export function buildMuka(scale = 1): MukaRig {
           thighShadeMesh.setMatrixAt(instIdx, shadeDummy.matrix);
 
           const kneeX = hipX + cosL * kneeDist;
-          const kneeY = hipY + sinL * kneeDist;
+          const kneeY = hipY + sinL * kneeDist + lift * 0.65;
           const shinAngle = legAngle - side * 0.45;
           const sx = kneeX + Math.cos(shinAngle) * shinLen;
-          const sy = kneeY + Math.sin(shinAngle) * shinLen;
+          const sy = kneeY + Math.sin(shinAngle) * shinLen + lift * 0.55;
           dummy.position.set(sx, sy, z - 0.8);
           dummy.rotation.set(0, 0, shinAngle - Math.PI / 2);
           dummy.scale.set(1, legLenScale, 1);

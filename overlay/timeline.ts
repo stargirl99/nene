@@ -111,8 +111,19 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
   let currentSteps: TimelineStep[] = [];
   let expandedIndex = -1;
   let focusedIndex = -1;
+  let replayingIndex = -1;
+  let replayTimer: number | null = null;
+  let lastAnchor: { x: number; y: number } = { x: 0, y: 0 };
   let options: TimelineOptions = {};
   let stepButtons: HTMLButtonElement[] = [];
+
+  function clearReplayHighlight() {
+    if (replayTimer !== null) {
+      window.clearTimeout(replayTimer);
+      replayTimer = null;
+    }
+    replayingIndex = -1;
+  }
 
   function render(preserveScroll = false, restoreFocusIdx = -1): void {
     const prevScroll = preserveScroll ? list.scrollTop : 0;
@@ -132,6 +143,7 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
       const row = document.createElement('div');
       row.className = 'timeline-step';
       if (idx === expandedIndex) row.classList.add('is-expanded');
+      if (idx === replayingIndex) row.classList.add('is-replaying');
       if (step.state === 'error' || step.error) row.classList.add('is-error');
 
       const btn = document.createElement('button');
@@ -153,7 +165,14 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
       toolEl.className = 'timeline-tool';
       toolEl.textContent = step.tool;
 
-      meta.append(timeEl, tagEl, toolEl);
+      meta.append(timeEl, tagEl);
+      if (idx === replayingIndex) {
+        const repBadge = document.createElement('span');
+        repBadge.className = 'timeline-replay-tag';
+        repBadge.textContent = 'replaying';
+        meta.appendChild(repBadge);
+      }
+      meta.appendChild(toolEl);
 
       const reasonEl = document.createElement('div');
       reasonEl.className = 'timeline-reason';
@@ -167,6 +186,13 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
       btn.addEventListener('click', () => {
         focusedIndex = idx;
         expandedIndex = expandedIndex === idx ? -1 : idx;
+        clearReplayHighlight();
+        replayingIndex = idx;
+        replayTimer = window.setTimeout(() => {
+          replayTimer = null;
+          replayingIndex = -1;
+          if (openState) render(true);
+        }, 3000);
         render(true, idx);
         options.onReplay?.(step);
       });
@@ -350,8 +376,13 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
   function close(restoreFocus = true): void {
     if (!openState) return;
     openState = false;
+    clearReplayHighlight();
     el.hidden = true;
     options.onClose?.(restoreFocus);
+  }
+
+  function onResize(): void {
+    if (openState) positionNear(lastAnchor);
   }
 
   function onKeyDown(e: KeyboardEvent): void {
@@ -374,19 +405,22 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
 
   closeBtn.addEventListener('click', () => close(true));
   window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('resize', onResize);
 
   return {
     el,
     isOpen: () => openState,
     open(steps, anchor, opts = {}) {
       options = opts;
+      lastAnchor = { x: anchor.x, y: anchor.y };
+      clearReplayHighlight();
       currentSteps = Array.isArray(steps) ? steps : [];
       expandedIndex = currentSteps.length > 0 ? 0 : -1;
       focusedIndex = expandedIndex;
       openState = true;
       el.hidden = false;
       render(false);
-      positionNear(anchor);
+      positionNear(lastAnchor);
       if (stepButtons[0]) stepButtons[0].focus();
       else closeBtn.focus();
     },
@@ -398,12 +432,16 @@ export function createTimelinePanel(container: HTMLElement): TimelinePanel {
       if (focusedIndex >= currentSteps.length) {
         focusedIndex = currentSteps.length - 1;
       }
+      if (replayingIndex >= currentSteps.length) {
+        clearReplayHighlight();
+      }
       if (openState) render(true);
     },
     close,
     destroy() {
       close(false);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
       el.remove();
     },
   };

@@ -113,12 +113,33 @@ export function turnSteps(events, conv) {
     }
 
     if (ev.kind === 'stop') {
+      const reason = String(ev.reason || '');
       const safeErr = ev.error ? redact(String(ev.error)).text : '';
+      const isErr = Boolean(safeErr || reason === 'ERROR');
+      const isCanceled = reason === 'USER_CANCELED';
+      const isWaitingTeam =
+        !isErr &&
+        !isCanceled &&
+        (ev.fullyIdle === false || (reason === 'TERMINAL_CUSTOM_HOOK' && ev.fullyIdle !== true));
+
+      let state = 'celebrating';
+      let label = 'finished the turn.';
+      if (isErr) {
+        state = 'error';
+        label = safeErr || 'turn ended with an error.';
+      } else if (isCanceled) {
+        state = 'idle';
+        label = 'paused the turn.';
+      } else if (isWaitingTeam) {
+        state = 'delegating';
+        label = 'paused while copies keep working.';
+      }
+
       const step = {
         ts,
-        state: safeErr ? 'error' : 'celebrating',
+        state,
         tool: 'stop',
-        reason: safeErr || 'finished the turn.',
+        reason: label,
         work: null,
       };
       if (safeErr) {

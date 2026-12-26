@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readAutoExecutionMode, resolveAwaitingApproval } from './approval.mjs';
-import { foldDiaryBatch } from './diary.mjs';
+import { foldDiaryBatch, loadTodayDiary } from './diary.mjs';
 import { digestError, extractErrorLocation } from './error-digest.mjs';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
 import { normalizeNoteDailyStars, normalizeNotes } from './notes.mjs';
@@ -53,6 +53,7 @@ const cmdErrorCache = new Map();
 const MAX_CMD_ERROR_CACHE = 128;
 const snapshotMemCache = new Map();
 const waitingTeamSawWorkers = new Map();
+let snapshotTmpSeq = 0;
 
 export function clearStateCaches() {
   cmdErrorCache.clear();
@@ -319,7 +320,8 @@ export function hydrateSnapshot(snap, opts = {}) {
     work: hydrated.activeConv ? { [hydrated.activeConv]: hydrated.work || [] } : {},
     commands: hydrated.activeConv ? { [hydrated.activeConv]: hydrated.commands || [] } : {},
   };
-  hydrated.context = resolveProjectContext(hydrated.workspacePath || '', rawState, { now });
+  const diaryToday = opts.diaryToday || (opts.dataDir ? loadTodayDiary(opts.dataDir, undefined, now) : null);
+  hydrated.context = resolveProjectContext(hydrated.workspacePath || '', rawState, { now, diaryToday });
 
   hydrated.usage = updateUsageMetrics({
     dataDir: opts.dataDir || '',
@@ -327,6 +329,8 @@ export function hydrateSnapshot(snap, opts = {}) {
     activeConv: hydrated.activeConv || '',
     workerTranscripts: swarmRes.workerTranscripts,
     eventModel: hydrated.activeModel || opts.rawState?.activeModel || '',
+    projectName: hydrated.context?.project?.name || '',
+    readOnly: Boolean(opts.usageReadOnly),
     now,
   });
 
@@ -386,6 +390,7 @@ export function pickSafePrefs(prefs) {
         : 'system',
     focusMode: Boolean(p.focusMode),
     dockEnabled: p.dockEnabled !== undefined ? Boolean(p.dockEnabled) : true,
+    avatarScale: p.avatarScale === 0.75 || p.avatarScale === 1.25 ? p.avatarScale : 1,
     sprintEndsAt:
       typeof p.sprintEndsAt === 'number' && Number.isFinite(p.sprintEndsAt) && p.sprintEndsAt >= 0
         ? p.sprintEndsAt
@@ -423,6 +428,9 @@ export function sanitizePrefsPatch(patch, state) {
 
   if (typeof patch.focusMode === 'boolean') clean.focusMode = patch.focusMode;
   if (typeof patch.dockEnabled === 'boolean') clean.dockEnabled = patch.dockEnabled;
+  if (patch.avatarScale === 0.75 || patch.avatarScale === 1 || patch.avatarScale === 1.25) {
+    clean.avatarScale = patch.avatarScale;
+  }
   if (typeof patch.sprintEndsAt === 'number' && Number.isFinite(patch.sprintEndsAt) && patch.sprintEndsAt >= 0) {
     clean.sprintEndsAt = Math.floor(patch.sprintEndsAt);
   }
@@ -471,11 +479,15 @@ export function sanitizePrefsPatch(patch, state) {
     }
   }
   if (patch.outfit && typeof patch.outfit === 'object') {
-    // Handle legacy neck:'winter-coat' migration in incoming patches too.
+    // Handle legacy slot migrations in incoming patches too.
     const incoming = { ...patch.outfit };
     if (incoming.neck === 'winter-coat') {
       if (!('outerwear' in incoming)) incoming.outerwear = 'winter-coat';
       incoming.neck = null;
+    }
+    if (incoming.head === 'glasses-round' && getItem('glasses-round')?.slot === 'face') {
+      if (!('face' in incoming)) incoming.face = 'glasses-round';
+      incoming.head = null;
     }
     const cleanOutfit = {};
     for (const slot of OUTFIT_SLOTS) {
@@ -851,7 +863,7 @@ function replayFileFrom(filePath, startOffset, state) {
 function saveSnapshotFile(dataDir, payload) {
   fs.mkdirSync(dataDir, { recursive: true });
   const filePath = getStateFilePath(dataDir);
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${++snapshotTmpSeq}.tmp`;
   const json = JSON.stringify(payload);
   fs.writeFileSync(tmpPath, json, 'utf8');
   try {

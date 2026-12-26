@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AVATAR_SCALE_VALUES,
   DEFAULT_PREFS,
   PREFS_FILE,
   loadPrefs,
@@ -249,6 +250,34 @@ test('pickSafePrefs and sanitizePrefsPatch round-trip dockEnabled cleanly', () =
   assert.deepEqual(sanitizePrefsPatch({ dockEnabled: false }, { stats: { level: 1 } }), { dockEnabled: false });
   assert.deepEqual(sanitizePrefsPatch({ dockEnabled: true }, { stats: { level: 1 } }), { dockEnabled: true });
   assert.deepEqual(sanitizePrefsPatch({ dockEnabled: 'nope' }, { stats: { level: 1 } }), {});
+});
+
+test('avatarScale validates allowed steps and outfit.face migrates legacy glasses-round', () => {
+  assert.deepEqual(AVATAR_SCALE_VALUES, [0.75, 1, 1.25]);
+  assert.equal(DEFAULT_PREFS.avatarScale, 1);
+  assert.equal(DEFAULT_PREFS.outfit.face, null);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-prefs-scale-'));
+  try {
+    const s1 = savePrefs(dir, { avatarScale: 1.25, outfit: { head: 'beret', face: 'glasses-half' } });
+    assert.equal(s1.avatarScale, 1.25);
+    assert.equal(s1.outfit.head, 'beret');
+    assert.equal(s1.outfit.face, 'glasses-half');
+    assert.deepEqual(loadPrefs(dir), s1);
+
+    const s2 = savePrefs(dir, { avatarScale: 0.75 });
+    assert.equal(s2.avatarScale, 0.75);
+
+    const invalid = mergePrefs(DEFAULT_PREFS, {
+      avatarScale: 2,
+      outfit: { head: 'glasses-round' },
+    });
+    assert.equal(invalid.avatarScale, 1);
+    assert.equal(invalid.outfit.head, null);
+    assert.equal(invalid.outfit.face, 'glasses-round');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 

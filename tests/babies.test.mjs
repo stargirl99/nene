@@ -80,6 +80,9 @@ test('roleBadgeFor ignores generic worker roles and derives meaningful badges fr
   assert.equal(roleBadgeFor('verifier', 'agent'), 'qa');
   assert.equal(roleBadgeFor('monitor', 'helper'), 'mon');
   assert.equal(roleBadgeFor('custom-1', 'researcher'), 'res');
+  assert.equal(roleBadgeFor('copy', 'copy'), '');
+  assert.equal(roleBadgeFor('copy 2', 'copy'), '');
+  assert.equal(roleBadgeFor('copywriter', 'worker'), 'doc');
 });
 
 test('hitTestBabyList hits baby sprite, body, and pill within generous radius and prefers closest', () => {

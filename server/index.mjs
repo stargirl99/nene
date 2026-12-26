@@ -60,13 +60,15 @@ function readAppHtml() {
 }
 
 function getSnapshot() {
-  const { state } = loadSnapshot(DATA_DIR, { foldDiary: !isOverlayRunning(DATA_DIR) });
+  const overlayAlive = isOverlayRunning(DATA_DIR);
+  const { state } = loadSnapshot(DATA_DIR, { foldDiary: !overlayAlive });
   const safePrefs = pickSafePrefs(loadPrefs(DATA_DIR));
   const snap = hydrateSnapshot(deriveSnapshot(state), {
     dataDir: DATA_DIR,
     prefs: safePrefs,
     rawState: state,
     stateRef: state,
+    usageReadOnly: overlayAlive,
   });
   snap.prefs = safePrefs;
   snap.outfit = safePrefs.outfit;
@@ -357,6 +359,7 @@ server.registerTool(
 
 const OUTFIT_SCHEMA = z.object({
   head: z.string().nullable().optional(),
+  face: z.string().nullable().optional(),
   neck: z.string().nullable().optional(),
   outerwear: z.string().nullable().optional(),
   hoodie: z.string().nullable().optional(),
@@ -381,6 +384,7 @@ server.registerTool(
     inputSchema: {
       focusMode: z.boolean().optional(),
       dockEnabled: z.boolean().optional(),
+      avatarScale: z.union([z.literal(0.75), z.literal(1), z.literal(1.25)]).optional(),
       sprintEndsAt: z.number().nonnegative().optional(),
       sprintPausedRemainingMs: z.number().nonnegative().optional(),
       sprintPreset: z.union([z.literal(15), z.literal(25), z.literal(50)]).optional(),

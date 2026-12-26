@@ -269,6 +269,11 @@ export type ProjectContextSnapshot = {
     targetSymbol?: string;
     why?: string;
   };
+  writing?: {
+    activeFileWords: number;
+    wordsWrittenToday: number;
+    wordsNetToday: number;
+  } | null;
 };
 
 export type UsageMetricsSnapshot = {
@@ -279,6 +284,9 @@ export type UsageMetricsSnapshot = {
   contextLeft?: number;
   contextLeftPct?: number;
   contextUsedPct?: number;
+  avgStepContextDelta?: number | null;
+  turnsLeftEst?: number | null;
+  cacheHitPct?: number;
   estimated?: boolean;
   compactions?: number;
   sessionCostUsd?: number;
@@ -286,6 +294,7 @@ export type UsageMetricsSnapshot = {
   weekly?: { costUsd: number; calls: number; tokens: number };
   allTime?: { costUsd: number; calls: number; tokens: number; sinceDate?: string };
   byModel?: Array<{ model: string; label: string; costUsd: number; tokens: number; calls: number }>;
+  byProject?: Array<{ project: string; costUsd: number; calls: number }>;
 };
 
 export type PetSnapshot = {
@@ -400,6 +409,7 @@ export type BrainCtx = {
   buffs?: BuffState;
   typingHint?: boolean;
   parked?: boolean;
+  scale?: number;
   propHint?: ContextPropHint | null;
   projectArchetype?: string | null;
   rng: () => number;

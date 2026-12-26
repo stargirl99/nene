@@ -135,7 +135,7 @@ button:focus-visible {
 .dock-top {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .dock-glyph {
@@ -212,8 +212,8 @@ button:focus-visible {
 }
 
 .dock-icon-btn {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -227,13 +227,19 @@ button:focus-visible {
 }
 
 .dock-icon-btn svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
 
 .dock-icon-btn:hover {
   background: var(--paper);
   color: var(--ink);
+}
+
+#dock-disable-btn:hover {
+  background: color-mix(in srgb, var(--rose) 14%, var(--paper));
+  border-color: color-mix(in srgb, var(--rose) 48%, var(--line));
+  color: var(--rose);
 }
 
 .dock-icon-btn[aria-pressed="true"] {
@@ -403,6 +409,24 @@ button:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+
+.dock-expand-lines::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.dock-expand-lines::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.dock-expand-lines::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+
+.dock-expand-lines::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-3);
 }
 
 .dock-diff-line {
@@ -619,6 +643,11 @@ button:focus-visible {
 .dock-notes-pill {
   border-color: color-mix(in srgb, var(--sage) 35%, var(--line));
   color: var(--sage);
+}
+
+.dock-words-pill {
+  border-color: color-mix(in srgb, var(--terra) 42%, var(--line));
+  color: var(--terra);
 }
 
 .dock-babies {

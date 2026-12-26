@@ -92,7 +92,9 @@ function makeFakeAudioContext() {
       nodes.push(f);
       return f;
     },
+    createBufferCalls: 0,
     createBuffer(ch, len, sr) {
+      this.createBufferCalls += 1;
       const data = new Float32Array(len);
       return {
         numberOfChannels: ch,
@@ -265,4 +267,19 @@ test('createFoley cancel disconnects active nodes, zero volume skips scheduling,
   foley.clink();
   foley.keyTap();
   assert.equal(ctx.nodes.length, countBeforeZero);
+});
+
+test('createFoley caches noise AudioBuffers across repeated thump and keyTap hits', () => {
+  const ctx = makeFakeAudioContext();
+  const foley = createFoley(ctx);
+
+  foley.thump(1);
+  foley.thump(0.5);
+  foley.thump(0.8);
+  assert.equal(ctx.createBufferCalls, 1, 'repeated thumps must reuse cached noise buffer');
+
+  foley.keyTap();
+  foley.keyTap();
+  foley.keyTap();
+  assert.equal(ctx.createBufferCalls, 2, 'repeated keyTaps must reuse cached noise buffer');
 });

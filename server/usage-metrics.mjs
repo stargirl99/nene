@@ -1,13 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { redact } from './redact.mjs';
 import { readTranscriptIncremental } from './transcript.mjs';
 
 export const USAGE_FILE = 'usage-metrics.json';
 const RETENTION_DAYS = 35;
 const MAX_CONV_WATERMARKS = 64;
+const MAX_LEDGER_CACHE = 16;
+const MAX_PROJECTS_PER_DAY = 12;
 const FLUSH_THROTTLE_MS = 3000;
 const CHARS_PER_TOKEN = 3.8;
 const BASE_PROMPT_ESTIMATE_TOKENS = 12_000;
+
+let usageTmpSeq = 0;
 
 // USD per 1M tokens (API-equivalent estimate) + context window size.
 const MODEL_RULES = [
@@ -225,6 +230,7 @@ const FALLBACK_SPEC = {
 };
 
 const ledgerCache = new Map();
+const processedSeqByLedger = new WeakMap();
 
 function localDayKey(ts = Date.now()) {
   const d = new Date(ts);
@@ -301,7 +307,9 @@ function normalizeLedger(parsed, today) {
         outputTokens: Number(entry.outputTokens) || 0,
         calls: Number(entry.calls) || 0,
         byModel: entry.byModel && typeof entry.byModel === 'object' ? { ...entry.byModel } : {},
+        byProject: entry.byProject && typeof entry.byProject === 'object' ? { ...entry.byProject } : {},
       };
+      if (d < base.sinceDate) base.sinceDate = d;
     }
   }
   if (parsed.convWatermarks && typeof parsed.convWatermarks === 'object') {
@@ -320,11 +328,24 @@ function normalizeLedger(parsed, today) {
 function writeLedgerAtomic(dataDir, state) {
   if (!dataDir) return;
   const filePath = path.join(dataDir, USAGE_FILE);
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${++usageTmpSeq}.tmp`;
   try {
     fs.mkdirSync(dataDir, { recursive: true });
     fs.writeFileSync(tmpPath, JSON.stringify(state.ledger), 'utf8');
-    fs.renameSync(tmpPath, filePath);
+    try {
+      fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      if (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
+        fs.copyFileSync(tmpPath, filePath);
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      } else {
+        throw err;
+      }
+    }
     const st = fs.statSync(filePath);
     state.mtimeMs = st.mtimeMs;
     state.size = st.size;
@@ -339,7 +360,7 @@ function writeLedgerAtomic(dataDir, state) {
   }
 }
 
-function getOrLoadLedger(dataDir, today) {
+function getOrLoadLedger(dataDir, today, readOnly = false) {
   if (!dataDir) {
     return { ledger: createEmptyLedger(today), mtimeMs: -1, size: -1, dirty: false, lastSavedAt: 0 };
   }
@@ -352,7 +373,7 @@ function getOrLoadLedger(dataDir, today) {
   }
   const hit = ledgerCache.get(dataDir);
   if (hit) {
-    if (hit.dirty) return hit;
+    if (!readOnly && hit.dirty) return hit;
     if (st && st.mtimeMs === hit.mtimeMs && st.size === hit.size) return hit;
     if (!st && hit.mtimeMs === -1) return hit;
   }
@@ -372,7 +393,16 @@ function getOrLoadLedger(dataDir, today) {
     dirty: false,
     lastSavedAt: Date.now(),
   };
+  ledgerCache.delete(dataDir);
   ledgerCache.set(dataDir, state);
+  if (ledgerCache.size > MAX_LEDGER_CACHE) {
+    const oldestKey = ledgerCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldest = ledgerCache.get(oldestKey);
+      if (oldest?.dirty) writeLedgerAtomic(oldestKey, oldest);
+      ledgerCache.delete(oldestKey);
+    }
+  }
   return state;
 }
 
@@ -391,21 +421,47 @@ function pruneOldDaysAndWatermarks(ledger, today) {
   }
 }
 
-function ingestTranscriptUsage(ledger, convId, transcriptPath, now) {
+function ingestTranscriptUsage(ledger, convId, transcriptPath, now, projectName = '') {
   if (!transcriptPath) return { entry: null, changed: false };
   const entry = readTranscriptIncremental(transcriptPath);
   if (!entry) return { entry: null, changed: false };
 
+  let perEntryMap = processedSeqByLedger.get(ledger);
+  if (!perEntryMap) {
+    perEntryMap = new WeakMap();
+    processedSeqByLedger.set(ledger, perEntryMap);
+  }
+  const lastSeenSeq = perEntryMap.get(entry) || 0;
+  const currentEntrySeq = entry.usageSeq || 0;
+  if (lastSeenSeq > 0 && currentEntrySeq > 0 && lastSeenSeq >= currentEntrySeq) {
+    return { entry, changed: false };
+  }
+
   const key = convId || transcriptPath;
   const wm = ledger.convWatermarks[key] || { lastStepIndex: -1, sessionCostUsd: 0, lastSeenAt: 0 };
+  const cleanProject = typeof projectName === 'string' && projectName.trim() ? redact(projectName.trim()).text.slice(0, 48) : '';
   let changed = false;
 
-  for (const rec of entry.usageRecords) {
+  const records = entry.usageRecords;
+  let startIdx = 0;
+  if (lastSeenSeq > 0 && records.length > 0) {
+    // O(delta) skip: walk backward from the end only across newly appended records.
+    startIdx = records.length;
+    while (startIdx > 0 && (records[startIdx - 1].seq || 0) > lastSeenSeq) {
+      startIdx -= 1;
+    }
+  }
+
+  for (let i = startIdx; i < records.length; i++) {
+    const rec = records[i];
     if (rec.stepIndex <= wm.lastStepIndex) continue;
     const costUsd = rec.estimated
       ? 0
       : estimateCallCostUsd(rec.model, rec.inputTokens, rec.cacheReadTokens, rec.outputTokens);
     const dayKey = localDayKey(rec.recMs || now);
+    if (!ledger.sinceDate || dayKey < ledger.sinceDate) {
+      ledger.sinceDate = dayKey;
+    }
     if (!ledger.days[dayKey]) {
       ledger.days[dayKey] = {
         costUsd: 0,
@@ -414,9 +470,11 @@ function ingestTranscriptUsage(ledger, convId, transcriptPath, now) {
         outputTokens: 0,
         calls: 0,
         byModel: {},
+        byProject: {},
       };
     }
     const day = ledger.days[dayKey];
+    if (!day.byProject || typeof day.byProject !== 'object') day.byProject = {};
     day.costUsd += costUsd;
     day.inputTokens += rec.inputTokens;
     day.cacheReadTokens += rec.cacheReadTokens;
@@ -434,6 +492,19 @@ function ingestTranscriptUsage(ledger, convId, transcriptPath, now) {
     mb.outputTokens += rec.outputTokens;
     mb.calls += 1;
 
+    if (cleanProject) {
+      if (!day.byProject[cleanProject]) {
+        const pKeys = Object.keys(day.byProject);
+        if (pKeys.length >= MAX_PROJECTS_PER_DAY) {
+          pKeys.sort((a, b) => (day.byProject[a]?.costUsd || 0) - (day.byProject[b]?.costUsd || 0));
+          delete day.byProject[pKeys[0]];
+        }
+        day.byProject[cleanProject] = { costUsd: 0, calls: 0 };
+      }
+      day.byProject[cleanProject].costUsd += costUsd;
+      day.byProject[cleanProject].calls += 1;
+    }
+
     ledger.allTime.costUsd += costUsd;
     ledger.allTime.inputTokens += rec.inputTokens;
     ledger.allTime.cacheReadTokens += rec.cacheReadTokens;
@@ -446,10 +517,21 @@ function ingestTranscriptUsage(ledger, convId, transcriptPath, now) {
     changed = true;
   }
 
+  perEntryMap.set(entry, currentEntrySeq);
   if (changed) {
     ledger.convWatermarks[key] = wm;
   }
   return { entry, changed };
+}
+
+function computeAvgContextDelta(deltas) {
+  if (!Array.isArray(deltas) || deltas.length < 2) return null;
+  const recent = deltas.slice(-6).filter((n) => typeof n === 'number' && Number.isFinite(n) && n > 0);
+  if (recent.length < 2) return null;
+  const sorted = recent.slice().sort((a, b) => a - b);
+  const trimmed = sorted.length >= 4 ? sorted.slice(1, -1) : sorted;
+  const sum = trimmed.reduce((acc, v) => acc + v, 0);
+  return Math.max(1, Math.round(sum / trimmed.length));
 }
 
 export function clearUsageMetricsCache() {
@@ -473,15 +555,17 @@ export function updateUsageMetrics({
   activeConv = '',
   workerTranscripts = [],
   eventModel = '',
+  projectName = '',
+  readOnly = false,
   now = Date.now(),
   forceFlush = false,
 } = {}) {
   const today = localDayKey(now);
-  const state = getOrLoadLedger(dataDir, today);
+  const state = getOrLoadLedger(dataDir, today, Boolean(readOnly));
   const { ledger } = state;
 
   let anyChanged = false;
-  const rootRes = ingestTranscriptUsage(ledger, activeConv, transcriptPath, now);
+  const rootRes = ingestTranscriptUsage(ledger, activeConv, transcriptPath, now, projectName);
   if (rootRes.changed) anyChanged = true;
 
   let sessionCostUsd = ledger.convWatermarks[activeConv || transcriptPath]?.sessionCostUsd || 0;
@@ -489,13 +573,13 @@ export function updateUsageMetrics({
   if (Array.isArray(workerTranscripts)) {
     for (const wt of workerTranscripts) {
       if (!wt?.path || wt.path === transcriptPath) continue;
-      const wRes = ingestTranscriptUsage(ledger, wt.convId || wt.path, wt.path, now);
+      const wRes = ingestTranscriptUsage(ledger, wt.convId || wt.path, wt.path, now, projectName);
       if (wRes.changed) anyChanged = true;
       sessionCostUsd += ledger.convWatermarks[wt.convId || wt.path]?.sessionCostUsd || 0;
     }
   }
 
-  if (anyChanged) {
+  if (anyChanged && !readOnly) {
     pruneOldDaysAndWatermarks(ledger, today);
     state.dirty = true;
     if (dataDir && (forceFlush || now - state.lastSavedAt >= FLUSH_THROTTLE_MS)) {
@@ -525,6 +609,12 @@ export function updateUsageMetrics({
     contextWindow > 0 ? Math.min(100, Math.round((contextUsed / contextWindow) * 1000) / 10) : 0;
   const contextLeftPct = Math.max(0, Math.round((100 - contextUsedPct) * 10) / 10);
 
+  const avgStepContextDelta = computeAvgContextDelta(rootEntry?.recentContextDeltas);
+  const turnsLeftEst =
+    avgStepContextDelta && avgStepContextDelta > 0
+      ? Math.min(999, Math.max(0, Math.floor(contextLeft / avgStepContextDelta)))
+      : null;
+
   const dayBucket = ledger.days[today];
   const daily = {
     costUsd: roundUsd(dayBucket?.costUsd || 0),
@@ -536,7 +626,10 @@ export function updateUsageMetrics({
   let weeklyCost = 0;
   let weeklyCalls = 0;
   let weeklyTokens = 0;
+  let weeklyInput = 0;
+  let weeklyCacheRead = 0;
   const modelTotals = new Map();
+  const projectTotals = new Map();
 
   for (let offset = 0; offset < 7; offset++) {
     const dKey = shiftLocalDate(today, -offset);
@@ -544,6 +637,8 @@ export function updateUsageMetrics({
     if (!b) continue;
     weeklyCost += b.costUsd || 0;
     weeklyCalls += b.calls || 0;
+    weeklyInput += b.inputTokens || 0;
+    weeklyCacheRead += b.cacheReadTokens || 0;
     weeklyTokens += (b.inputTokens || 0) + (b.cacheReadTokens || 0) + (b.outputTokens || 0);
     if (b.byModel && typeof b.byModel === 'object') {
       for (const [mId, mv] of Object.entries(b.byModel)) {
@@ -554,7 +649,24 @@ export function updateUsageMetrics({
         modelTotals.set(mId, cur);
       }
     }
+    if (b.byProject && typeof b.byProject === 'object') {
+      for (const [pName, pv] of Object.entries(b.byProject)) {
+        const cur = projectTotals.get(pName) || { costUsd: 0, calls: 0 };
+        cur.costUsd += pv.costUsd || 0;
+        cur.calls += pv.calls || 0;
+        projectTotals.set(pName, cur);
+      }
+    }
   }
+
+  const cacheIn = dayBucket && (dayBucket.inputTokens || 0) + (dayBucket.cacheReadTokens || 0) > 0
+    ? dayBucket.inputTokens || 0
+    : weeklyInput;
+  const cacheRead = dayBucket && (dayBucket.inputTokens || 0) + (dayBucket.cacheReadTokens || 0) > 0
+    ? dayBucket.cacheReadTokens || 0
+    : weeklyCacheRead;
+  const cacheDenom = cacheIn + cacheRead;
+  const cacheHitPct = cacheDenom > 0 ? Math.round((cacheRead / cacheDenom) * 1000) / 10 : 0;
 
   const byModel = Array.from(modelTotals.entries())
     .map(([model, v]) => ({
@@ -567,6 +679,15 @@ export function updateUsageMetrics({
     .sort((a, b) => b.costUsd - a.costUsd || b.tokens - a.tokens)
     .slice(0, 6);
 
+  const byProject = Array.from(projectTotals.entries())
+    .map(([project, v]) => ({
+      project,
+      costUsd: roundUsd(v.costUsd),
+      calls: v.calls,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.calls - a.calls)
+    .slice(0, 6);
+
   return {
     model: activeModel,
     modelLabel: modelSpec.label,
@@ -575,6 +696,9 @@ export function updateUsageMetrics({
     contextLeft,
     contextLeftPct,
     contextUsedPct,
+    avgStepContextDelta,
+    turnsLeftEst,
+    cacheHitPct,
     estimated,
     compactions: rootEntry?.compactions || 0,
     sessionCostUsd: roundUsd(sessionCostUsd),
@@ -592,5 +716,6 @@ export function updateUsageMetrics({
       sinceDate: ledger.sinceDate || today,
     },
     byModel,
+    byProject,
   };
 }

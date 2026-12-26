@@ -166,6 +166,11 @@ export function createBrain(rng: () => number): BrainHandle {
     }
 
     const ctx: BrainCtx = { ...c, body, rng };
+    const avatarScale =
+      typeof c.scale === 'number' && Number.isFinite(c.scale)
+        ? Math.max(0.75, Math.min(1.25, c.scale))
+        : 1;
+    const scaledH = ACTOR_BOX.height * avatarScale;
 
     // Handle held (dragging) directly without switching behaviors mid-drag.
     if (body.mode === 'held') {
@@ -179,7 +184,7 @@ export function createBrain(rng: () => number): BrainHandle {
       const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
       mukaPoints = mukaStep(
         mukaPoints,
-        { pos: body.pos, facing: body.facing, pose: 'held', rotation: 0 },
+        { pos: body.pos, facing: body.facing, pose: 'held', rotation: 0, scale: avatarScale },
         mode,
         elapsedSec,
         dt,
@@ -196,7 +201,7 @@ export function createBrain(rng: () => number): BrainHandle {
         expr: 'surprised',
         prop: null,
         rotation: 0,
-        bubbleAnchor: { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height },
+        bubbleAnchor: { x: body.pos.x, y: body.pos.y - scaledH },
         muka: {
           points: clonePoints(mukaPoints),
           mode,
@@ -230,7 +235,7 @@ export function createBrain(rng: () => number): BrainHandle {
       const mukaBounds = res.phase === 'depart' ? undefined : c.bounds;
       mukaPoints = mukaStep(
         mukaPoints,
-        { pos: res.framePos, facing: body.facing, pose: res.pose, rotation: res.rotation },
+        { pos: res.framePos, facing: body.facing, pose: res.pose, rotation: res.rotation, scale: avatarScale },
         res.mukaMode,
         elapsedSec,
         dt,
@@ -253,7 +258,7 @@ export function createBrain(rng: () => number): BrainHandle {
         expr: res.expr,
         prop: null,
         rotation: res.rotation,
-        bubbleAnchor: { x: anchorX, y: Math.max(40, res.framePos.y - ACTOR_BOX.height) },
+        bubbleAnchor: { x: anchorX, y: Math.max(40, res.framePos.y - scaledH) },
         muka: {
           points: clonePoints(mukaPoints),
           mode: res.mukaMode,
@@ -308,7 +313,7 @@ export function createBrain(rng: () => number): BrainHandle {
       if (dirEvs.length > 0) events.push(...dirEvs);
       mukaPoints = mukaStep(
         mukaPoints,
-        { pos: body.pos, facing: body.facing, pose, rotation },
+        { pos: body.pos, facing: body.facing, pose, rotation, scale: avatarScale },
         intent.mode,
         elapsedSec,
         dt,
@@ -322,9 +327,9 @@ export function createBrain(rng: () => number): BrainHandle {
       let bubbleAnchor: Vec;
       if (body.mode === 'wall') {
         const wallCenterX = Math.max(66, Math.min(c.bounds.w - 66, body.pos.x + (rotation > 0 ? 54 : -54)));
-        bubbleAnchor = { x: wallCenterX, y: body.pos.y - 66 };
+        bubbleAnchor = { x: wallCenterX, y: body.pos.y - 66 * avatarScale };
       } else {
-        bubbleAnchor = { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height };
+        bubbleAnchor = { x: body.pos.x, y: body.pos.y - scaledH };
       }
 
       return {
@@ -364,7 +369,7 @@ export function createBrain(rng: () => number): BrainHandle {
       const prevHeadX = mukaPoints[0]?.x ?? body.pos.x;
       mukaPoints = mukaStep(
         mukaPoints,
-        { pos: res.framePos, facing: body.facing, pose: res.pose, rotation: 0 },
+        { pos: res.framePos, facing: body.facing, pose: res.pose, rotation: 0, scale: avatarScale },
         res.mukaMode,
         elapsedSec,
         dt,
@@ -387,7 +392,7 @@ export function createBrain(rng: () => number): BrainHandle {
         expr: res.expr,
         prop: null,
         rotation: 0,
-        bubbleAnchor: { x: anchorX, y: Math.max(80, res.framePos.y - ACTOR_BOX.height) },
+        bubbleAnchor: { x: anchorX, y: Math.max(80, res.framePos.y - scaledH) },
         muka: {
           points: clonePoints(mukaPoints),
           mode: res.mukaMode,
@@ -424,6 +429,9 @@ export function createBrain(rng: () => number): BrainHandle {
         }
         active = candidate;
         active.start(ctx);
+        if (active.id === 'celebrate' || active.id === 'play-muka') {
+          mukaDirector.requestSpin(c.now);
+        }
         recordRecent(active.id);
       }
     }
@@ -456,6 +464,9 @@ export function createBrain(rng: () => number): BrainHandle {
         const nextB = pickBehavior({ ...c, body, rng });
         active = nextB;
         active.start({ ...c, body, rng });
+        if (active.id === 'celebrate' || active.id === 'play-muka') {
+          mukaDirector.requestSpin(c.now);
+        }
         recordRecent(active.id);
         lastEvalAt = c.now;
       }
@@ -518,7 +529,7 @@ export function createBrain(rng: () => number): BrainHandle {
     const mMode = intent.mode;
     mukaPoints = mukaStep(
       mukaPoints,
-      { pos: body.pos, facing: body.facing, pose, rotation },
+      { pos: body.pos, facing: body.facing, pose, rotation, scale: avatarScale },
       mMode,
       elapsedSec,
       dt,
@@ -544,12 +555,12 @@ export function createBrain(rng: () => number): BrainHandle {
 
     let bubbleAnchor: Vec;
     if (body.mode === 'ceiling') {
-      bubbleAnchor = { x: body.pos.x, y: body.pos.y + ACTOR_BOX.height + 10 };
+      bubbleAnchor = { x: body.pos.x, y: body.pos.y + scaledH + 10 };
     } else if (body.mode === 'wall') {
       const wallCenterX = Math.max(66, Math.min(c.bounds.w - 66, body.pos.x + (rotation > 0 ? 54 : -54)));
-      bubbleAnchor = { x: wallCenterX, y: body.pos.y - 66 };
+      bubbleAnchor = { x: wallCenterX, y: body.pos.y - 66 * avatarScale };
     } else {
-      bubbleAnchor = { x: body.pos.x, y: body.pos.y - ACTOR_BOX.height };
+      bubbleAnchor = { x: body.pos.x, y: body.pos.y - scaledH };
     }
 
     return {

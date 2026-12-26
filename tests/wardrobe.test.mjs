@@ -7,6 +7,7 @@ import {
   CATALOG,
   OUTFIT_SLOTS,
   WARDROBE_PALETTES,
+  closetCategoryForSlot,
   resolveHoodiePalette,
   resolveSleeveColor,
   resolveSleepSleeveColor,
@@ -23,23 +24,27 @@ import { WARDROBE_PALETTES as SHARED_PALETTES } from '../ui-shared/wardrobe-pale
 import { mountDockPortrait } from '../overlay/dock-portrait.ts';
 
 test('unlocked returns items up to given level or owned early via stars', () => {
-  assert.equal(ITEMS.length, 14);
-  assert.deepEqual(OUTFIT_SLOTS, ['head', 'neck', 'outerwear', 'hoodie', 'muka', 'desk', 'mukaSkin']);
+  assert.equal(ITEMS.length, 18);
+  assert.deepEqual(OUTFIT_SLOTS, ['head', 'face', 'neck', 'outerwear', 'hoodie', 'muka', 'desk', 'mukaSkin']);
   assert.deepEqual(unlocked(1), []);
   assert.deepEqual(unlocked(1, ['hoodie-sage']), ['hoodie-sage']);
-  assert.deepEqual(unlocked(3), ['scarf', 'hair-ribbon', 'cat-ears']);
+  assert.deepEqual(unlocked(3), ['scarf', 'hair-ribbon', 'cat-ears', 'blush-bandaid']);
   assert.deepEqual(unlocked(13), [
     'scarf',
     'hair-ribbon',
     'cat-ears',
+    'blush-bandaid',
     'hoodie-sage',
     'glasses-round',
     'beanie',
     'hoodie-cream',
+    'glasses-half',
     'muka-bowtie',
+    'hoodie-matcha',
     'hoodie-berry',
     'hoodie-midnight',
     'star-pin',
+    'flannel-plaid',
     'beret',
     'winter-coat',
     'cardigan-knit',
@@ -49,11 +54,11 @@ test('unlocked returns items up to given level or owned early via stars', () => 
 test('newlyUnlocked finds items crossed on level up and skips already-bought items', () => {
   assert.deepEqual(
     newlyUnlocked(1, 3).map((i) => i.id),
-    ['scarf', 'hair-ribbon', 'cat-ears'],
+    ['scarf', 'hair-ribbon', 'cat-ears', 'blush-bandaid'],
   );
   assert.deepEqual(
     newlyUnlocked(1, 3, ['scarf']).map((i) => i.id),
-    ['hair-ribbon', 'cat-ears'],
+    ['hair-ribbon', 'cat-ears', 'blush-bandaid'],
   );
   assert.deepEqual(
     newlyUnlocked(3, 4).map((i) => i.id),
@@ -61,10 +66,15 @@ test('newlyUnlocked finds items crossed on level up and skips already-bought ite
   );
 });
 
-test('migrateOutfit moves legacy neck:winter-coat to outerwear and allows scarf + coat layering', () => {
-  const migrated = migrateOutfit({ head: 'beret', neck: 'winter-coat', hoodie: 'hoodie-midnight' });
+test('migrateOutfit moves legacy winter-coat to outerwear and glasses-round to face while preserving layering', () => {
+  const migrated = migrateOutfit({
+    head: 'glasses-round',
+    neck: 'winter-coat',
+    hoodie: 'hoodie-midnight',
+  });
   assert.deepEqual(migrated, {
-    head: 'beret',
+    head: null,
+    face: 'glasses-round',
     neck: null,
     outerwear: 'winter-coat',
     hoodie: 'hoodie-midnight',
@@ -73,18 +83,34 @@ test('migrateOutfit moves legacy neck:winter-coat to outerwear and allows scarf 
     mukaSkin: null,
   });
 
-  const layered = equip(migrated, 'scarf', 12);
+  const layered = equip(equip(migrated, 'scarf', 12), 'beret', 12);
+  assert.equal(layered.head, 'beret');
+  assert.equal(layered.face, 'glasses-round');
   assert.equal(layered.neck, 'scarf');
   assert.equal(layered.outerwear, 'winter-coat');
 });
 
-test('equip replaces items in the same slot, supports all 7 slots and owned items, and throws if locked or unknown', () => {
-  const base = { head: null, neck: null, outerwear: null, hoodie: null, muka: null, desk: null, mukaSkin: null };
+test('closetCategoryForSlot maps all 8 outfit slots + theme across 5 closet categories', () => {
+  assert.equal(closetCategoryForSlot('head'), 'head');
+  assert.equal(closetCategoryForSlot('face'), 'head');
+  assert.equal(closetCategoryForSlot('neck'), 'wear');
+  assert.equal(closetCategoryForSlot('outerwear'), 'wear');
+  assert.equal(closetCategoryForSlot('hoodie'), 'wear');
+  assert.equal(closetCategoryForSlot('muka'), 'muka');
+  assert.equal(closetCategoryForSlot('mukaSkin'), 'muka');
+  assert.equal(closetCategoryForSlot('desk'), 'desk');
+  assert.equal(closetCategoryForSlot('theme'), 'paper');
+});
+
+test('equip replaces items in the same slot, supports all 8 slots and owned items, and throws if locked or unknown', () => {
+  const base = { head: null, face: null, neck: null, outerwear: null, hoodie: null, muka: null, desk: null, mukaSkin: null };
 
   assert.throws(() => equip(base, 'cat-ears', 2), /locked/i);
   assert.throws(() => equip(base, 'unknown-item', 20), /unknown/i);
   assert.throws(() => equip(base, 'desk-lamp', 99), /locked/i);
   assert.throws(() => equip(base, 'muka-crown', 99), /locked/i);
+  assert.throws(() => equip(base, 'muka-scarf', 99), /locked/i);
+  assert.throws(() => equip(base, 'desk-vinyl', 99), /locked/i);
 
   const boughtEarly = equip(base, 'cat-ears', 1, ['cat-ears']);
   assert.deepEqual(boughtEarly, { ...base, head: 'cat-ears' });
@@ -93,13 +119,29 @@ test('equip replaces items in the same slot, supports all 7 slots and owned item
   assert.deepEqual(withEars, { ...base, head: 'cat-ears' });
   assert.equal(base.head, null);
 
-  const withBeanie = equip(withEars, 'beanie', 5);
+  // Face accessories layer cleanly under head items without replacing head.
+  const withGlasses = equip(withEars, 'glasses-round', 5);
+  assert.equal(withGlasses.head, 'cat-ears');
+  assert.equal(withGlasses.face, 'glasses-round');
+
+  const withHalfRim = equip(withGlasses, 'glasses-half', 6);
+  assert.equal(withHalfRim.head, 'cat-ears');
+  assert.equal(withHalfRim.face, 'glasses-half');
+
+  const withBandaid = equip(withHalfRim, 'blush-bandaid', 6);
+  assert.equal(withBandaid.face, 'blush-bandaid');
+
+  const withBeanie = equip(withBandaid, 'beanie', 6);
   assert.equal(withBeanie.head, 'beanie');
+  assert.equal(withBeanie.face, 'blush-bandaid');
 
-  const withHoodie = equip(withBeanie, 'hoodie-sage', 5);
-  assert.equal(withHoodie.hoodie, 'hoodie-sage');
+  const withHoodie = equip(withBeanie, 'hoodie-matcha', 7);
+  assert.equal(withHoodie.hoodie, 'hoodie-matcha');
 
-  const withScarfAndBowtie = equip(equip(withHoodie, 'scarf', 7), 'muka-bowtie', 7);
+  const withFlannel = equip(withHoodie, 'flannel-plaid', 10);
+  assert.equal(withFlannel.outerwear, 'flannel-plaid');
+
+  const withScarfAndBowtie = equip(equip(withFlannel, 'scarf', 10), 'muka-bowtie', 10);
   assert.equal(withScarfAndBowtie.neck, 'scarf');
   assert.equal(withScarfAndBowtie.muka, 'muka-bowtie');
 
@@ -114,18 +156,18 @@ test('equip replaces items in the same slot, supports all 7 slots and owned item
   assert.equal(withCardigan.neck, 'scarf');
 
   const withDeskAndSkin = equip(
-    equip(withCardigan, 'desk-lamp', 13, ['desk-lamp', 'muka-espresso', 'muka-crown']),
+    equip(withCardigan, 'desk-vinyl', 13, ['desk-vinyl', 'muka-espresso', 'muka-scarf']),
     'muka-espresso',
     13,
-    ['desk-lamp', 'muka-espresso', 'muka-crown']
+    ['desk-vinyl', 'muka-espresso', 'muka-scarf']
   );
-  assert.equal(withDeskAndSkin.desk, 'desk-lamp');
+  assert.equal(withDeskAndSkin.desk, 'desk-vinyl');
   assert.equal(withDeskAndSkin.mukaSkin, 'muka-espresso');
 
-  const withCrown = equip(withDeskAndSkin, 'muka-crown', 13, ['desk-lamp', 'muka-espresso', 'muka-crown']);
-  assert.equal(withCrown.muka, 'muka-crown');
+  const withMukaScarf = equip(withDeskAndSkin, 'muka-scarf', 13, ['desk-vinyl', 'muka-espresso', 'muka-scarf']);
+  assert.equal(withMukaScarf.muka, 'muka-scarf');
 
-  const toggledOff = toggleEquip(withCrown, 'desk-lamp', 13, ['desk-lamp', 'muka-espresso', 'muka-crown']);
+  const toggledOff = toggleEquip(withMukaScarf, 'desk-vinyl', 13, ['desk-vinyl', 'muka-espresso', 'muka-scarf']);
   assert.equal(toggledOff.desk, null);
   assert.equal(toggledOff.mukaSkin, 'muka-espresso');
 
@@ -135,9 +177,12 @@ test('equip replaces items in the same slot, supports all 7 slots and owned item
 });
 
 test('shopOnly catalog items never unlock by level alone and support desk, muka, mukaSkin, and theme slots', () => {
-  assert.equal(SHOP_ITEMS.length, 16);
+  assert.equal(SHOP_ITEMS.length, 18);
+  assert.equal(CATALOG.length, 36);
   assert.equal(CATALOG.length, ITEMS.length + SHOP_ITEMS.length);
   assert.equal(SHOP_ITEMS.some((i) => i.id === 'desk-cat' && i.slot === 'desk' && i.price === 280), true);
+  assert.equal(SHOP_ITEMS.some((i) => i.id === 'desk-vinyl' && i.slot === 'desk' && i.price === 320), true);
+  assert.equal(SHOP_ITEMS.some((i) => i.id === 'muka-scarf' && i.slot === 'muka' && i.price === 115), true);
 
   const lv99Unlocked = unlocked(99, []);
   for (const item of SHOP_ITEMS) {

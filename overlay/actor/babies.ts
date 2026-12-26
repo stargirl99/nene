@@ -84,6 +84,10 @@ const GENERIC_ROLES = new Set([
 export function roleBadgeFor(label: string, role?: string): string {
   const roleNorm = String(role || '').trim().toLowerCase();
   const labelNorm = String(label || '').trim().toLowerCase();
+  // Stream-sanitized copies stay clean ("copy 2") without a misleading role prefix.
+  if ((roleNorm === 'copy' || !roleNorm) && /^copy(?:\s+\d+)?$/.test(labelNorm)) {
+    return '';
+  }
   const raw =
     (roleNorm && !GENERIC_ROLES.has(roleNorm) ? roleNorm : labelNorm) || roleNorm || 'wk';
   if (!raw) return 'wk';
@@ -94,7 +98,7 @@ export function roleBadgeFor(label: string, role?: string): string {
   if (/ui|ux|css|pane|menu|front/.test(raw)) return 'ui';
   if (/verif|test|qa|check|lint/.test(raw)) return 'qa';
   if (/monit|watch|guard/.test(raw)) return 'mon';
-  if (/doc|write|novel|copy/.test(raw)) return 'doc';
+  if (/doc|write|novel|copywrite/.test(raw)) return 'doc';
   const clean = raw.replace(/[^a-z0-9]/g, '');
   return (clean.slice(0, 4) || 'wk');
 }

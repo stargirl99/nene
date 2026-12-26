@@ -72,6 +72,15 @@ interface TurnStep {
   errorDigest?: string | null;
 }
 
+interface DiaryProjectSummary {
+  name: string;
+  edits?: number;
+  commands?: number;
+  tasks?: number;
+  activeMinutes?: number;
+  wordsWritten?: number;
+}
+
 interface DiaryDayData {
   date: string;
   edits?: number;
@@ -84,6 +93,10 @@ interface DiaryDayData {
   testsFailed?: number;
   activeMinutes?: number;
   activity?: number;
+  wordsWritten?: number;
+  wordsNet?: number;
+  peakHour?: number | null;
+  projects?: DiaryProjectSummary[];
 }
 
 interface DiaryRangeData {
@@ -109,6 +122,7 @@ interface NoteItem {
 }
 
 interface SidePaneOutfit extends MascotOutfit {
+  face?: string | null;
   outerwear?: string | null;
   desk?: string | null;
   mukaSkin?: string | null;
@@ -120,9 +134,12 @@ interface OutfitPreset {
   paperTheme?: string;
 }
 
+type AvatarScaleValue = 0.75 | 1 | 1.25;
+
 interface SafePrefs {
   focusMode: boolean;
   dockEnabled: boolean;
+  avatarScale?: AvatarScaleValue;
   sprintEndsAt: number;
   sprintPausedRemainingMs?: number;
   sprintPreset: 15 | 25 | 50;
@@ -186,6 +203,21 @@ interface SnackInfo {
   affection: number;
 }
 
+type ExtendedContextSnapshot = ProjectContextSnapshot & {
+  writing?: {
+    activeFileWords: number;
+    wordsWrittenToday: number;
+    wordsNetToday: number;
+  } | null;
+};
+
+type ExtendedUsageSnapshot = UsageMetricsSnapshot & {
+  avgStepContextDelta?: number | null;
+  turnsLeftEst?: number | null;
+  cacheHitPct?: number;
+  byProject?: Array<{ project: string; costUsd: number; calls: number }>;
+};
+
 interface PetSnapshot {
   now: number;
   names: { girl: string; pet: string };
@@ -227,8 +259,8 @@ interface PetSnapshot {
   activeWorkersCount?: number;
   lastWorkerEvent?: WorkerEventInfo | null;
   swarm?: SwarmSummary;
-  context?: ProjectContextSnapshot;
-  usage?: UsageMetricsSnapshot;
+  context?: ExtendedContextSnapshot;
+  usage?: ExtendedUsageSnapshot;
   appearance?: {
     outfit?: SidePaneOutfit;
     blanket?: boolean;
@@ -300,7 +332,9 @@ const el = {
   contextRibbon: document.getElementById('context-ribbon') as HTMLElement,
   ctxArchDot: document.getElementById('ctx-arch-dot') as HTMLElement,
   ctxProjName: document.getElementById('ctx-proj-name') as HTMLElement,
+  ctxProjBranch: document.getElementById('ctx-proj-branch') as HTMLElement | null,
   ctxProjArch: document.getElementById('ctx-proj-arch') as HTMLElement,
+  ctxWritingPill: document.getElementById('ctx-writing-pill') as HTMLElement | null,
   ctxActiveIntent: document.getElementById('ctx-active-intent') as HTMLButtonElement,
   previewBar: document.getElementById('preview-bar') as HTMLElement,
   previewChips: document.getElementById('preview-chips') as HTMLElement,
@@ -314,6 +348,7 @@ const el = {
   closetDrawer: document.getElementById('closet-drawer') as HTMLElement,
   closetPresets: document.getElementById('closet-presets') as HTMLElement,
   closetGrid: document.getElementById('closet-grid') as HTMLElement,
+  scaleBtn: document.getElementById('toggle-scale') as HTMLButtonElement | null,
   dockBtn: document.getElementById('toggle-dock') as HTMLButtonElement | null,
   narrationBtn: document.getElementById('toggle-narration') as HTMLButtonElement,
   previewIndicator: document.getElementById('preview-indicator') as HTMLElement,
@@ -323,6 +358,7 @@ const el = {
   teleCtxRow: document.getElementById('tele-ctx-row') as HTMLElement,
   teleModel: document.getElementById('tele-model') as HTMLElement,
   teleCtxFill: document.getElementById('tele-ctx-fill') as HTMLElement,
+  teleCtxTurns: document.getElementById('tele-ctx-turns') as HTMLElement | null,
   teleCtxPct: document.getElementById('tele-ctx-pct') as HTMLElement,
   teleCostRow: document.getElementById('tele-cost-row') as HTMLButtonElement,
   teleCostVals: document.getElementById('tele-cost-vals') as HTMLElement,
@@ -334,6 +370,8 @@ const el = {
   valXp: document.getElementById('val-xp') as HTMLElement,
   btnPetNene: document.getElementById('btn-pet-nene') as HTMLButtonElement,
   btnPetMuka: document.getElementById('btn-pet-muka') as HTMLButtonElement,
+  btnStretch: document.getElementById('btn-stretch') as HTMLButtonElement | null,
+  btnTossToy: document.getElementById('btn-toss-toy') as HTMLButtonElement | null,
   notesHead: document.getElementById('notes-head') as HTMLElement,
   notesPinnedPreview: document.getElementById('notes-pinned-preview') as HTMLElement,
   notesClearDone: document.getElementById('notes-clear-done') as HTMLButtonElement,
@@ -354,9 +392,14 @@ const el = {
   tabTurn: document.getElementById('tab-turn') as HTMLButtonElement,
   tabDiary: document.getElementById('tab-diary') as HTMLButtonElement,
   activityPane: document.getElementById('activity-pane') as HTMLElement,
+  activityFilter: document.getElementById('activity-filter') as HTMLInputElement | null,
+  activityFilterClear: document.getElementById('activity-filter-clear') as HTMLButtonElement | null,
   activityLog: document.getElementById('activity-log') as HTMLElement,
   workFeed: document.getElementById('work-feed') as HTMLElement,
   commandsFeed: document.getElementById('commands-feed') as HTMLElement,
+  commandsFilter: document.getElementById('commands-filter') as HTMLInputElement | null,
+  commandsFilterClear: document.getElementById('commands-filter-clear') as HTMLButtonElement | null,
+  commandsList: (document.getElementById('commands-list') || document.getElementById('commands-feed')) as HTMLElement,
   turnFeed: document.getElementById('turn-feed') as HTMLElement,
   diaryFeed: document.getElementById('diary-feed') as HTMLElement,
 };
@@ -380,11 +423,17 @@ snackButtons.forEach((btn) => {
 });
 
 type TabId = 'log' | 'work' | 'commands' | 'turn' | 'diary';
-type ClosetCategory = 'nene' | 'muka' | 'desk' | 'paper';
+type ClosetCategory = 'head' | 'wear' | 'muka' | 'desk' | 'paper';
 
 let transportMode: 'none' | 'mcp' | 'http' = 'none';
 let activeTab: TabId = 'log';
-let activeClosetCat: ClosetCategory = 'nene';
+let activeClosetCat: ClosetCategory = 'head';
+let activityFilterQuery = '';
+let commandsFilterQuery = '';
+let latestLogItems: LogEntry[] = [];
+let latestCommandItems: CommandItem[] = [];
+let localCaptionText = '';
+let localCaptionUntil = 0;
 let selectedDiaryDate = '';
 let pinned = true;
 let pollInFlight = false;
@@ -397,7 +446,7 @@ let latestLevel = 1;
 let latestOwnedItems: string[] = [];
 let latestBadges: string[] = [];
 let latestNotes: NoteItem[] = [];
-let latestUsage: UsageMetricsSnapshot | null = null;
+let latestUsage: ExtendedUsageSnapshot | null = null;
 let latestActiveFile: FileTarget | null = null;
 let selectedWorkerLabel: string | null = null;
 let selectedWorkerId: string | null = null;
@@ -416,6 +465,7 @@ let clearingExpiredSprint = false;
 let currentPrefs: SafePrefs = {
   focusMode: false,
   dockEnabled: true,
+  avatarScale: 1,
   sprintEndsAt: 0,
   sprintPausedRemainingMs: 0,
   sprintPreset: 25,
@@ -427,7 +477,7 @@ let currentPrefs: SafePrefs = {
   pinnedNoteId: null,
   paperTheme: 'default',
   narration: 'dev',
-  outfit: { head: null, neck: null, outerwear: null, hoodie: null, muka: null, desk: null, mukaSkin: null },
+  outfit: { head: null, face: null, neck: null, outerwear: null, hoodie: null, muka: null, desk: null, mukaSkin: null },
   outfitPresets: [null, null, null],
 };
 
@@ -711,12 +761,29 @@ function syncSprintUi() {
   syncEffectiveStageOutfit();
 }
 
+function normalizeAvatarScale(v: unknown): AvatarScaleValue {
+  return v === 0.75 || v === 1.25 ? v : 1;
+}
+
+function showTemporaryCaption(text: string, ms = 2500) {
+  localCaptionText = text;
+  localCaptionUntil = Date.now() + ms;
+  lastCaptionText = text;
+  el.captionText.textContent = text;
+  el.captionText.title = text;
+}
+
 function syncPrefsUi() {
   el.focusBtn.setAttribute('aria-pressed', String(currentPrefs.focusMode));
   el.shell.classList.toggle('is-focus', currentPrefs.focusMode);
   el.focusIndicator.hidden = !currentPrefs.focusMode;
   el.narrationBtn.textContent = currentPrefs.narration === 'cozy' ? 'cozy' : 'dev';
   el.narrationBtn.setAttribute('aria-pressed', String(currentPrefs.narration === 'cozy'));
+  if (el.scaleBtn) {
+    const sc = normalizeAvatarScale(currentPrefs.avatarScale);
+    el.scaleBtn.textContent = `${sc}x`;
+    el.scaleBtn.setAttribute('aria-pressed', String(sc !== 1));
+  }
   if (el.dockBtn) {
     const on = currentPrefs.dockEnabled !== false;
     el.dockBtn.textContent = on ? 'dock on' : 'dock off';
@@ -726,8 +793,20 @@ function syncPrefsUi() {
   syncSprintUi();
 }
 
+function mapSlotToClosetCategory(slot: string): ClosetCategory {
+  if (slot === 'head' || slot === 'face') return 'head';
+  if (slot === 'desk') return 'desk';
+  if (slot === 'muka' || slot === 'mukaSkin') return 'muka';
+  if (slot === 'theme') return 'paper';
+  const mapped = closetCategoryForSlot(slot);
+  if (mapped === 'head' || mapped === 'wear' || mapped === 'muka' || mapped === 'desk' || mapped === 'paper') {
+    return mapped;
+  }
+  return 'wear';
+}
+
 function closetItemsForCategory(cat: ClosetCategory) {
-  return CATALOG.filter((item) => closetCategoryForSlot(item.slot) === cat);
+  return CATALOG.filter((item) => mapSlotToClosetCategory(item.slot) === cat);
 }
 
 function renderClosetPresets() {
@@ -872,13 +951,17 @@ function renderClosetGrid() {
 function renderContextRibbon(snap: PetSnapshot) {
   const proj = snap.context?.project;
   const act = snap.context?.activity;
+  const writing = snap.context?.writing ?? null;
   const name = proj?.name?.trim().toLowerCase() || '';
   const arch = proj?.archetype?.trim().toLowerCase() || '';
+  const branch = proj?.branch?.trim() || '';
+  const wordsToday = typeof writing?.wordsWrittenToday === 'number' && writing.wordsWrittenToday > 0 ? writing.wordsWrittenToday : 0;
+  const fileWords = typeof writing?.activeFileWords === 'number' && writing.activeFileWords > 0 ? writing.activeFileWords : 0;
   const intent = act?.why?.trim().toLowerCase() || act?.intent?.trim().toLowerCase() || '';
   const activeFile = snap.activeFile?.fullPath ? snap.activeFile : null;
   latestActiveFile = activeFile;
 
-  const sig = `${name}|${arch}|${intent}|${activeFile?.file || ''}:${activeFile?.line || ''}`;
+  const sig = `${name}|${branch}|${arch}|${wordsToday}:${fileWords}|${intent}|${activeFile?.file || ''}:${activeFile?.line || ''}`;
   if (sig === lastContextSignature) return;
   lastContextSignature = sig;
 
@@ -891,11 +974,34 @@ function renderContextRibbon(snap: PetSnapshot) {
   el.ctxProjName.textContent = name || 'workspace';
   el.ctxProjName.title = proj?.summary || name || 'workspace';
 
+  if (el.ctxProjBranch) {
+    if (branch) {
+      el.ctxProjBranch.hidden = false;
+      el.ctxProjBranch.textContent = branch;
+      el.ctxProjBranch.title = `git branch: ${branch}`;
+    } else {
+      el.ctxProjBranch.hidden = true;
+    }
+  }
+
   if (arch) {
     el.ctxProjArch.hidden = false;
     el.ctxProjArch.textContent = arch;
   } else {
     el.ctxProjArch.hidden = true;
+  }
+
+  if (el.ctxWritingPill) {
+    if (wordsToday > 0 || fileWords > 0) {
+      el.ctxWritingPill.hidden = false;
+      el.ctxWritingPill.textContent = wordsToday > 0 ? `+${wordsToday} words` : `${fileWords}w`;
+      const parts: string[] = [];
+      if (wordsToday > 0) parts.push(`+${wordsToday} words written today`);
+      if (fileWords > 0) parts.push(`${fileWords} words in active file`);
+      el.ctxWritingPill.title = parts.join(' · ');
+    } else {
+      el.ctxWritingPill.hidden = true;
+    }
   }
 
   if (activeFile) {
@@ -914,9 +1020,13 @@ function renderContextRibbon(snap: PetSnapshot) {
   }
 }
 
-function renderTelemetryLedger(usage?: UsageMetricsSnapshot | null) {
+function renderTelemetryLedger(usage?: ExtendedUsageSnapshot | null) {
   latestUsage = usage ?? null;
   const hasCtx = typeof usage?.contextLeftPct === 'number' && Number.isFinite(usage.contextLeftPct);
+  const turnsLeft =
+    typeof usage?.turnsLeftEst === 'number' && Number.isFinite(usage.turnsLeftEst) ? usage.turnsLeftEst : null;
+  const cacheHit =
+    typeof usage?.cacheHitPct === 'number' && Number.isFinite(usage.cacheHitPct) ? Math.round(usage.cacheHitPct) : null;
   const hasCost =
     Boolean(usage?.daily || usage?.weekly || usage?.allTime) &&
     ((usage?.daily?.costUsd ?? 0) > 0 ||
@@ -926,6 +1036,8 @@ function renderTelemetryLedger(usage?: UsageMetricsSnapshot | null) {
 
   const sig = [
     hasCtx ? Math.round(usage!.contextLeftPct!) : '',
+    turnsLeft ?? '',
+    cacheHit ?? '',
     usage?.modelLabel || usage?.model || '',
     usage?.estimated ? 1 : 0,
     usage?.compactions ?? 0,
@@ -951,10 +1063,25 @@ function renderTelemetryLedger(usage?: UsageMetricsSnapshot | null) {
     el.teleCtxFill.style.width = `${pct}%`;
     el.teleCtxFill.dataset.level = pct < 15 ? 'low' : pct < 40 ? 'warn' : 'ok';
     el.teleCtxPct.textContent = `${estPrefix}${pct}% left`;
-    const compNote = usage.compactions ? ` · ${usage.compactions} compactions` : '';
-    el.teleCtxRow.title = `${modelLbl}: ${formatTokens(usage.contextUsed)} / ${formatTokens(usage.contextWindow)} tokens${compNote}`;
+    if (el.teleCtxTurns) {
+      if (turnsLeft !== null && turnsLeft < 15) {
+        el.teleCtxTurns.hidden = false;
+        el.teleCtxTurns.dataset.level = turnsLeft <= 5 ? 'low' : 'warn';
+        el.teleCtxTurns.textContent = `~${turnsLeft}t`;
+      } else {
+        el.teleCtxTurns.hidden = true;
+      }
+    }
+    const extraParts = [
+      `${modelLbl}: ${formatTokens(usage.contextUsed)} / ${formatTokens(usage.contextWindow)} tokens`,
+      turnsLeft !== null ? `~${turnsLeft} turns left` : '',
+      cacheHit !== null ? `cache ${cacheHit}%` : '',
+      usage.compactions ? `${usage.compactions} compactions` : '',
+    ].filter(Boolean);
+    el.teleCtxRow.title = extraParts.join(' · ');
   } else {
     el.teleCtxRow.hidden = true;
+    if (el.teleCtxTurns) el.teleCtxTurns.hidden = true;
   }
 
   if (hasCost && usage) {
@@ -963,6 +1090,15 @@ function renderTelemetryLedger(usage?: UsageMetricsSnapshot | null) {
     const w = formatUsd(usage.weekly?.costUsd);
     const a = formatUsd(usage.allTime?.costUsd);
     el.teleCostVals.textContent = `today ${d} · 7d ${w} · all ${a}`;
+    if (Array.isArray(usage.byProject) && usage.byProject.length > 0) {
+      const topProj = usage.byProject
+        .slice(0, 4)
+        .map((p) => `${p.project}: ${formatUsd(p.costUsd)}`)
+        .join(' · ');
+      el.teleCostRow.title = `open diary breakdown · ${topProj}`;
+    } else {
+      el.teleCostRow.title = 'open api value breakdown in diary';
+    }
   } else {
     el.teleCostRow.hidden = true;
   }
@@ -1365,13 +1501,15 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
         : formatWaitingOnCopies(workingCount)
       : snap.reasoning || snap.detail);
   const caption =
-    currentPrefs.focusMode && !snap.isPreview && !snap.reaction?.text
-      ? COPY.focusBanner
-      : waitingOnTeam && !snap.reaction?.text
-        ? rawCaption
-        : currentPrefs.narration === 'cozy' && !snap.reaction?.text && !snap.isPreview
-          ? narrateDetail('cozy', effectiveStageState, rawCaption, snap.tool)
-          : rawCaption;
+    Date.now() < localCaptionUntil && localCaptionText
+      ? localCaptionText
+      : currentPrefs.focusMode && !snap.isPreview && !snap.reaction?.text
+        ? COPY.focusBanner
+        : waitingOnTeam && !snap.reaction?.text
+          ? rawCaption
+          : currentPrefs.narration === 'cozy' && !snap.reaction?.text && !snap.isPreview
+            ? narrateDetail('cozy', effectiveStageState, rawCaption, snap.tool)
+            : rawCaption;
   if (caption !== lastCaptionText) {
     lastCaptionText = caption;
     el.captionText.textContent = caption;
@@ -1405,61 +1543,11 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
 
   // Fast raw signature checks BEFORE array copy + sort
   const rawLog = Array.isArray(snap.log) ? snap.log : [];
-  const logSig = `${selectedWorkerLabel || ''}|${rawLog.map((item) => `${item.id}:${item.fileTarget ? 1 : 0}`).join('|')}`;
+  latestLogItems = rawLog;
+  const logSig = `${selectedWorkerLabel || ''}|${activityFilterQuery}|${rawLog.map((item) => `${item.id}:${item.fileTarget ? 1 : 0}`).join('|')}`;
   if (logSig !== lastLogSignature) {
     lastLogSignature = logSig;
-    const sortedLog = [...rawLog].sort((a, b) => (b.ts || 0) - (a.ts || 0));
-    if (!sortedLog.length) {
-      const empty = document.createElement('div');
-      empty.className = 'log-empty';
-      empty.textContent = COPY.logEmpty;
-      el.activityLog.replaceChildren(empty);
-    } else {
-      const frag = document.createDocumentFragment();
-      for (const item of sortedLog) {
-        const row = document.createElement('div');
-        row.className = 'log-item';
-        if (
-          selectedWorkerLabel &&
-          (`${item.detail} ${item.tool}`.toLowerCase().includes(selectedWorkerLabel))
-        ) {
-          row.classList.add('is-worker-match');
-        }
-
-        const tsSpan = document.createElement('span');
-        tsSpan.className = 'log-ts';
-        tsSpan.textContent = formatTime(item.ts);
-
-        const glyphSpan = document.createElement('span');
-        glyphSpan.className = 'log-glyph';
-        glyphSpan.dataset.state = item.state;
-        glyphSpan.textContent = STATE_GLYPH[item.state] || '·';
-
-        const detailSpan = document.createElement('span');
-        detailSpan.className = 'log-detail';
-        detailSpan.textContent = item.detail;
-        detailSpan.title = item.fileTarget?.fullPath
-          ? `open ${item.fileTarget.fullPath}:${item.fileTarget.line || 1}`
-          : item.detail;
-
-        row.append(tsSpan, glyphSpan, detailSpan);
-        if (item.fileTarget?.fullPath) {
-          row.classList.add('is-openable');
-          const cue = document.createElement('span');
-          cue.className = 'open-cue';
-          cue.textContent = '↗';
-          cue.setAttribute('aria-hidden', 'true');
-          row.appendChild(cue);
-          bindOpenAction(row, {
-            filePath: item.fileTarget.fullPath,
-            line: item.fileTarget.line,
-            matchLine: item.fileTarget.matchLine,
-          });
-        }
-        frag.appendChild(row);
-      }
-      el.activityLog.replaceChildren(frag);
-    }
+    renderActivityFeed(rawLog);
   }
 
   const rawWork = Array.isArray(snap.work) ? snap.work : [];
@@ -1478,17 +1566,83 @@ function renderSnapshot(snap: PetSnapshot | undefined) {
   }
 
   const rawCmds = Array.isArray(snap.commands) ? snap.commands : [];
-  const cmdSig = rawCmds
-    .map(
-      (c) =>
-        `${c.id}:${c.status}:${c.exitCode ?? ''}:${c.durationMs ?? ''}:${c.output?.length ?? 0}:${c.error?.length ?? 0}:${c.errorDigest ?? ''}:${c.errorLoc?.line ?? ''}`
-    )
-    .join('|');
+  latestCommandItems = rawCmds;
+  const cmdSig =
+    `${commandsFilterQuery}|` +
+    rawCmds
+      .map(
+        (c) =>
+          `${c.id}:${c.status}:${c.exitCode ?? ''}:${c.durationMs ?? ''}:${c.output?.length ?? 0}:${c.error?.length ?? 0}:${c.errorDigest ?? ''}:${c.errorLoc?.line ?? ''}`
+      )
+      .join('|');
   if (cmdSig !== lastCommandsSignature) {
     lastCommandsSignature = cmdSig;
     const commandItems = [...rawCmds].sort((a, b) => (b.ts || 0) - (a.ts || 0));
     renderCommandsFeed(commandItems);
   }
+}
+
+function renderActivityFeed(rawLog: LogEntry[]) {
+  const q = activityFilterQuery.trim().toLowerCase();
+  const sortedLog = [...rawLog]
+    .filter((item) => {
+      if (!q) return true;
+      return `${item.detail || ''} ${item.tool || ''} ${item.state || ''}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+
+  if (!sortedLog.length) {
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = q && rawLog.length > 0 ? 'no matching activity entries.' : COPY.logEmpty;
+    el.activityLog.replaceChildren(empty);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const item of sortedLog) {
+    const row = document.createElement('div');
+    row.className = 'log-item';
+    if (
+      selectedWorkerLabel &&
+      `${item.detail} ${item.tool}`.toLowerCase().includes(selectedWorkerLabel)
+    ) {
+      row.classList.add('is-worker-match');
+    }
+
+    const tsSpan = document.createElement('span');
+    tsSpan.className = 'log-ts';
+    tsSpan.textContent = formatTime(item.ts);
+
+    const glyphSpan = document.createElement('span');
+    glyphSpan.className = 'log-glyph';
+    glyphSpan.dataset.state = item.state;
+    glyphSpan.textContent = STATE_GLYPH[item.state] || '·';
+
+    const detailSpan = document.createElement('span');
+    detailSpan.className = 'log-detail';
+    detailSpan.textContent = item.detail;
+    detailSpan.title = item.fileTarget?.fullPath
+      ? `open ${item.fileTarget.fullPath}:${item.fileTarget.line || 1}`
+      : item.detail;
+
+    row.append(tsSpan, glyphSpan, detailSpan);
+    if (item.fileTarget?.fullPath) {
+      row.classList.add('is-openable');
+      const cue = document.createElement('span');
+      cue.className = 'open-cue';
+      cue.textContent = '↗';
+      cue.setAttribute('aria-hidden', 'true');
+      row.appendChild(cue);
+      bindOpenAction(row, {
+        filePath: item.fileTarget.fullPath,
+        line: item.fileTarget.line,
+        matchLine: item.fileTarget.matchLine,
+      });
+    }
+    frag.appendChild(row);
+  }
+  el.activityLog.replaceChildren(frag);
 }
 
 function renderWorkFeed(items: WorkItem[], recentFiles: RecentFileEntry[] = []) {
@@ -1673,11 +1827,20 @@ function populateCommandBody(body: HTMLElement, item: CommandItem, expanded: boo
 }
 
 function renderCommandsFeed(items: CommandItem[]) {
-  if (!items.length) {
+  const q = commandsFilterQuery.trim().toLowerCase();
+  const filtered = q
+    ? items.filter((item) =>
+        `${item.command || ''} ${item.output || ''} ${item.error || ''} ${item.status || ''}`
+          .toLowerCase()
+          .includes(q)
+      )
+    : items;
+
+  if (!filtered.length) {
     const empty = document.createElement('div');
     empty.className = 'log-empty';
-    empty.textContent = COPY.commandsEmpty;
-    el.commandsFeed.replaceChildren(empty);
+    empty.textContent = q && items.length > 0 ? 'no matching commands.' : COPY.commandsEmpty;
+    el.commandsList.replaceChildren(empty);
     return;
   }
 
@@ -1687,7 +1850,7 @@ function renderCommandsFeed(items: CommandItem[]) {
   }
 
   const frag = document.createDocumentFragment();
-  for (const item of items) {
+  for (const item of filtered) {
     const statusKey =
       item.status === 'running'
         ? 'running'
@@ -1808,7 +1971,7 @@ function renderCommandsFeed(items: CommandItem[]) {
 
     frag.appendChild(card);
   }
-  el.commandsFeed.replaceChildren(frag);
+  el.commandsList.replaceChildren(frag);
 }
 
 function buildPreviewChips() {
@@ -1985,8 +2148,10 @@ async function handleClearClosetCategory(cat: ClosetCategory) {
     await handleSetPrefs({ paperTheme: 'default' });
     return;
   }
-  if (cat === 'nene') {
-    await handleSetPrefs({ outfit: { head: null, neck: null, outerwear: null, hoodie: null } });
+  if (cat === 'head') {
+    await handleSetPrefs({ outfit: { head: null, face: null } });
+  } else if (cat === 'wear') {
+    await handleSetPrefs({ outfit: { neck: null, outerwear: null, hoodie: null } });
   } else if (cat === 'muka') {
     await handleSetPrefs({ outfit: { muka: null, mukaSkin: null } });
   } else if (cat === 'desk') {
@@ -2312,10 +2477,15 @@ async function loadDiaryTab(date?: string) {
 
     const dayMetrics: string[] = [];
     if (res.day?.activeMinutes) dayMetrics.push(`${res.day.activeMinutes}m`);
+    if (res.day?.wordsWritten) dayMetrics.push(`+${res.day.wordsWritten}w`);
     if (res.day?.commits) dayMetrics.push(`${res.day.commits}c`);
     if (res.day?.sprints) dayMetrics.push(`${res.day.sprints}sp`);
     if (res.day?.testsPassed || res.day?.testsFailed) {
       dayMetrics.push(`${res.day.testsPassed || 0}✓/${res.day.testsFailed || 0}✕`);
+    }
+    if (typeof res.day?.peakHour === 'number' && Number.isFinite(res.day.peakHour)) {
+      const hh = String(Math.max(0, Math.min(23, Math.floor(res.day.peakHour)))).padStart(2, '0');
+      dayMetrics.push(`peak ${hh}:00`);
     }
     if (dayMetrics.length) {
       const metricsEl = document.createElement('span');
@@ -2360,6 +2530,78 @@ async function loadDiaryTab(date?: string) {
   const lines = String(res.markdown || '').trim().split(/\r?\n/).filter((l) => !l.startsWith('# '));
   body.textContent = lines.join('\n').trim() || 'quiet day today.';
   page.appendChild(body);
+
+  // Per-project breakdown from diary day + usage.byProject
+  const diaryProjects = Array.isArray(res.day?.projects) ? res.day.projects : [];
+  const usageProjects = Array.isArray(latestUsage?.byProject) ? latestUsage.byProject : [];
+  if (diaryProjects.length > 0 || usageProjects.length > 0) {
+    const costByProj = new Map<string, number>();
+    for (const up of usageProjects) {
+      if (up?.project) costByProj.set(up.project.toLowerCase(), up.costUsd);
+    }
+    const projBox = document.createElement('div');
+    projBox.className = 'diary-projects';
+    const pHead = document.createElement('div');
+    pHead.className = 'diary-projects-head';
+    const pTitle = document.createElement('span');
+    pTitle.textContent = 'projects today';
+    pHead.appendChild(pTitle);
+    if (typeof res.day?.peakHour === 'number' && Number.isFinite(res.day.peakHour)) {
+      const peakSpan = document.createElement('span');
+      peakSpan.className = 'diary-peak';
+      peakSpan.textContent = `peak ${String(Math.floor(res.day.peakHour)).padStart(2, '0')}:00`;
+      pHead.appendChild(peakSpan);
+    }
+    projBox.appendChild(pHead);
+
+    const seenProj = new Set<string>();
+    for (const dp of diaryProjects.slice(0, 6)) {
+      if (!dp?.name) continue;
+      const key = dp.name.toLowerCase();
+      seenProj.add(key);
+      const row = document.createElement('div');
+      row.className = 'diary-project-row';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'diary-project-name';
+      nameEl.textContent = key;
+      const metaParts: string[] = [];
+      if (dp.edits) metaParts.push(`${dp.edits}ed`);
+      if (dp.commands) metaParts.push(`${dp.commands}cmd`);
+      if (dp.wordsWritten) metaParts.push(`+${dp.wordsWritten}w`);
+      if (dp.activeMinutes) metaParts.push(`${dp.activeMinutes}m`);
+      const projCost = costByProj.get(key);
+      const metaEl = document.createElement('span');
+      metaEl.className = 'diary-project-meta';
+      metaEl.textContent = metaParts.join(' · ') || 'active';
+      if (typeof projCost === 'number' && projCost > 0) {
+        const costSpan = document.createElement('span');
+        costSpan.className = 'diary-project-cost';
+        costSpan.textContent = ` · ${formatUsd(projCost)}`;
+        metaEl.appendChild(costSpan);
+      }
+      row.append(nameEl, metaEl);
+      projBox.appendChild(row);
+    }
+    for (const up of usageProjects.slice(0, 6)) {
+      const key = (up?.project || '').toLowerCase();
+      if (!key || seenProj.has(key)) continue;
+      const row = document.createElement('div');
+      row.className = 'diary-project-row';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'diary-project-name';
+      nameEl.textContent = key;
+      const metaEl = document.createElement('span');
+      metaEl.className = 'diary-project-meta';
+      metaEl.textContent = `${up.calls} calls`;
+      const costSpan = document.createElement('span');
+      costSpan.className = 'diary-project-cost';
+      costSpan.textContent = ` · ${formatUsd(up.costUsd)}`;
+      metaEl.appendChild(costSpan);
+      row.append(nameEl, metaEl);
+      projBox.appendChild(row);
+    }
+    page.appendChild(projBox);
+  }
 
   // API equivalent value breakdown by model when usage metrics exist
   if (latestUsage && (latestUsage.byModel?.length || latestUsage.allTime)) {
@@ -2431,6 +2673,25 @@ async function loadDiaryTab(date?: string) {
 // Wire controls
 el.btnPetNene.addEventListener('click', () => handlePet('nene'));
 el.btnPetMuka.addEventListener('click', () => handlePet('muka'));
+el.btnStretch?.addEventListener('click', () => {
+  stage.triggerReaction('pet');
+  showTemporaryCaption('rolling her shoulders out~', 2400);
+  if (transportMode !== 'none') {
+    void callTool<PetSnapshot>('app_pet', { target: 'nene' }).then((snap) => {
+      if (snap) renderSnapshot(snap);
+    });
+  }
+});
+el.btnTossToy?.addEventListener('click', () => {
+  stage.triggerReaction('snack');
+  stage.triggerReaction('muka');
+  showTemporaryCaption('tossed a yarn ball — muka pounced!', 2400);
+  if (transportMode !== 'none') {
+    void callTool<PetSnapshot>('app_pet', { target: 'muka' }).then((snap) => {
+      if (snap) renderSnapshot(snap);
+    });
+  }
+});
 document.querySelectorAll<HTMLButtonElement>('.snack-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const snackId = btn.dataset.snack;
@@ -2594,12 +2855,55 @@ closetCatButtons.forEach((btn) => {
 
 el.narrationBtn.addEventListener('click', () => {
   const next = currentPrefs.narration === 'cozy' ? 'dev' : 'cozy';
+  const sampleLine =
+    next === 'cozy'
+      ? 'tucking a tidy tweak into the notebook'
+      : 'editing overlay/shimeji.ts · 12 lines';
+  showTemporaryCaption(sampleLine, 2500);
   void handleSetPrefs({ narration: next });
+});
+
+el.scaleBtn?.addEventListener('click', () => {
+  const cur = normalizeAvatarScale(currentPrefs.avatarScale);
+  const next: AvatarScaleValue = cur === 0.75 ? 1 : cur === 1 ? 1.25 : 0.75;
+  void handleSetPrefs({ avatarScale: next });
 });
 
 el.dockBtn?.addEventListener('click', () => {
   const next = currentPrefs.dockEnabled === false;
   void handleSetPrefs({ dockEnabled: next });
+});
+
+el.activityFilter?.addEventListener('input', () => {
+  activityFilterQuery = el.activityFilter?.value || '';
+  if (el.activityFilterClear) el.activityFilterClear.hidden = !activityFilterQuery;
+  lastLogSignature = '';
+  renderActivityFeed(latestLogItems);
+});
+
+el.activityFilterClear?.addEventListener('click', () => {
+  if (el.activityFilter) el.activityFilter.value = '';
+  activityFilterQuery = '';
+  if (el.activityFilterClear) el.activityFilterClear.hidden = true;
+  lastLogSignature = '';
+  renderActivityFeed(latestLogItems);
+  el.activityFilter?.focus();
+});
+
+el.commandsFilter?.addEventListener('input', () => {
+  commandsFilterQuery = el.commandsFilter?.value || '';
+  if (el.commandsFilterClear) el.commandsFilterClear.hidden = !commandsFilterQuery;
+  lastCommandsSignature = '';
+  renderCommandsFeed([...latestCommandItems].sort((a, b) => (b.ts || 0) - (a.ts || 0)));
+});
+
+el.commandsFilterClear?.addEventListener('click', () => {
+  if (el.commandsFilter) el.commandsFilter.value = '';
+  commandsFilterQuery = '';
+  if (el.commandsFilterClear) el.commandsFilterClear.hidden = true;
+  lastCommandsSignature = '';
+  renderCommandsFeed([...latestCommandItems].sort((a, b) => (b.ts || 0) - (a.ts || 0)));
+  el.commandsFilter?.focus();
 });
 
 el.noteForm.addEventListener('submit', (e) => {

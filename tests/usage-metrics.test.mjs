@@ -209,3 +209,102 @@ test('updateUsageMetrics falls back to char estimation when legacy IDE transcrip
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('updateUsageMetrics computes avgStepContextDelta, turnsLeftEst, cacheHitPct, byProject, sinceDate backfill, and readOnly mode', () => {
+  clearTranscriptCache();
+  clearUsageMetricsCache();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-usage-p8-'));
+  try {
+    const dataDir = path.join(dir, 'data');
+    const transcript = path.join(dir, 'transcript.jsonl');
+    const now = Date.parse('2026-12-26T18:00:00Z');
+
+    // Step 1 on 2026-12-25 (backfill day) + steps 2..4 on 2026-12-26 growing by ~20k tokens per step
+    fs.writeFileSync(
+      transcript,
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T20:00:00Z',
+          model: 'gemini-4-neon-xhigh',
+          input_tokens: 10_000,
+          cache_read_tokens: 90_000,
+          output_tokens: 2_000,
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-26T17:50:00Z',
+          model: 'gemini-4-neon-xhigh',
+          input_tokens: 12_000,
+          cache_read_tokens: 108_000,
+          output_tokens: 2_000,
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-26T17:55:00Z',
+          model: 'gemini-4-neon-xhigh',
+          input_tokens: 14_000,
+          cache_read_tokens: 126_000,
+          output_tokens: 2_000,
+        }),
+        JSON.stringify({
+          step_index: 4,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-26T17:58:00Z',
+          model: 'gemini-4-neon-xhigh',
+          input_tokens: 16_000,
+          cache_read_tokens: 144_000,
+          output_tokens: 2_000,
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // readOnly call must NOT create usage-metrics.json on disk
+    const ro = updateUsageMetrics({
+      dataDir,
+      transcriptPath: transcript,
+      activeConv: 'c-burn',
+      projectName: 'nene',
+      readOnly: true,
+      now,
+      forceFlush: true,
+    });
+    assert.equal(fs.existsSync(path.join(dataDir, USAGE_FILE)), false, 'readOnly mode must never write disk');
+    assert.equal(ro.avgStepContextDelta, 20_000);
+    assert.equal(ro.turnsLeftEst, Math.floor((1_048_576 - 162_000) / 20_000));
+    assert.equal(ro.cacheHitPct, 90);
+    assert.equal(ro.allTime.sinceDate, '2026-12-25', 'backfilling an older day must roll sinceDate back');
+    assert.equal(ro.byProject.length, 1);
+    assert.equal(ro.byProject[0].project, 'nene');
+    assert.equal(ro.byProject[0].calls, 4);
+
+    // Writable call persists usage-metrics.json and O(delta) second call stays identical.
+    clearUsageMetricsCache();
+    const rw1 = updateUsageMetrics({
+      dataDir,
+      transcriptPath: transcript,
+      activeConv: 'c-burn',
+      projectName: 'nene',
+      now,
+      forceFlush: true,
+    });
+    assert.equal(fs.existsSync(path.join(dataDir, USAGE_FILE)), true);
+    assert.equal(rw1.allTime.sinceDate, '2026-12-25');
+
+    const rw2 = updateUsageMetrics({
+      dataDir,
+      transcriptPath: transcript,
+      activeConv: 'c-burn',
+      projectName: 'nene',
+      now: now + 1000,
+    });
+    assert.equal(rw2.allTime.calls, rw1.allTime.calls);
+    assert.equal(rw2.allTime.costUsd, rw1.allTime.costUsd);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

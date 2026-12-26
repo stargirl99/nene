@@ -1048,6 +1048,40 @@ test('simultaneous App and IDE conversations in different workspaces are never m
   assert.equal(s.activeConv, 'ide-same-ws');
 });
 
+test('TERMINAL_CUSTOM_HOOK with fullyIdle=true completes task and sanitizePrefsPatch supports avatarScale', async () => {
+  const { pickSafePrefs, sanitizePrefsPatch } = await import('../server/state.mjs');
+  let s = createDefaultState(1000);
+  s = reduce(s, { v: 1, ts: 2000, kind: 'invoke', conv: 'c1', inv: 0, prompt: 'wrap up' });
+  s = reduce(s, {
+    v: 1,
+    ts: 3000,
+    kind: 'stop',
+    conv: 'c1',
+    reason: 'TERMINAL_CUSTOM_HOOK',
+    fullyIdle: true,
+  });
+  assert.equal(s.liveState, 'celebrating');
+  assert.equal(s.parentTurnWaitingTeam, false);
+  assert.equal(s.stats.tasksCompleted, 1);
+
+  assert.equal(pickSafePrefs({ avatarScale: 1.25 }).avatarScale, 1.25);
+  assert.equal(pickSafePrefs({ avatarScale: 0.75 }).avatarScale, 0.75);
+  assert.equal(pickSafePrefs({ avatarScale: 2.5 }).avatarScale, 1);
+  assert.equal(sanitizePrefsPatch({ avatarScale: 0.75 }, s).avatarScale, 0.75);
+  assert.equal(sanitizePrefsPatch({ avatarScale: 99 }, s).avatarScale, undefined);
+
+  // face slot & legacy head:'glasses-round' migration in sanitizePrefsPatch
+  s.stats.level = 12;
+  const migratedPatch = sanitizePrefsPatch({ outfit: { head: 'glasses-round', outerwear: 'flannel-plaid' } }, s);
+  assert.equal(migratedPatch.outfit.face, 'glasses-round');
+  assert.equal(migratedPatch.outfit.head, null);
+  assert.equal(migratedPatch.outfit.outerwear, 'flannel-plaid');
+
+  const layeredPatch = sanitizePrefsPatch({ outfit: { head: 'beret', face: 'glasses-half' } }, s);
+  assert.equal(layeredPatch.outfit.head, 'beret');
+  assert.equal(layeredPatch.outfit.face, 'glasses-half');
+});
+
 
 
 

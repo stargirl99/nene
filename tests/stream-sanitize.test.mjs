@@ -426,7 +426,7 @@ test('stream sanitization strips private project context, usage costs, swarm tit
   assert.equal('layout' in safePrefs, false);
   assert.equal('pinnedNoteId' in safePrefs, false);
 
-  // knownAgents strips private detail while preserving generic status + dismissed/recalled arrays
+  // knownAgents & babies redact worker labels/roles to generic 'copy' / 'copy N' so worker names never leak
   const withKnown = sanitizeSnapshotForStream({
     state: 'coding',
     babies: {
@@ -440,6 +440,15 @@ test('stream sanitization strips private project context, usage costs, swarm tit
         workerStatus: 'working',
         detail: 'secret-worker-detail',
         recalled: true,
+      },
+      w2: {
+        id: 'w2',
+        label: 'overlay-sys',
+        role: 'backend',
+        kind: 'swarm',
+        phase: 'working',
+        state: 'coding',
+        workerStatus: 'working',
       },
     },
     knownAgents: [
@@ -455,6 +464,15 @@ test('stream sanitization strips private project context, usage costs, swarm tit
         resultStatus: 'ok',
         active: true,
       },
+      {
+        id: 'w2',
+        label: 'overlay-sys',
+        role: 'backend',
+        kind: 'swarm',
+        workerStatus: 'done',
+        state: 'idle',
+        active: false,
+      },
     ],
     dismissedBabies: ['w2'],
     recalledBabies: ['w1'],
@@ -463,15 +481,23 @@ test('stream sanitization strips private project context, usage costs, swarm tit
   assert.ok(!knownJson.includes('secret-worker-detail'));
   assert.ok(!knownJson.includes('editing secret-auth.ts'));
   assert.ok(!knownJson.includes('secret-internal-model'));
+  assert.ok(!knownJson.includes('core-arch'), 'worker name core-arch must never leak in stream mode');
+  assert.ok(!knownJson.includes('overlay-sys'), 'worker name overlay-sys must never leak in stream mode');
+  assert.ok(!knownJson.includes('"arch"'), 'worker role must be redacted in stream mode');
+  assert.equal(withKnown.babies.w1.label, 'copy 1');
+  assert.equal(withKnown.babies.w2.label, 'copy 2');
+  assert.equal(withKnown.babies.w1.role, 'copy');
   assert.equal(withKnown.babies.w1.recalled, true);
-  assert.equal(withKnown.knownAgents.length, 1);
-  assert.equal(withKnown.knownAgents[0].label, 'core-arch');
+  assert.equal(withKnown.knownAgents.length, 2);
+  assert.equal(withKnown.knownAgents[0].label, 'copy 1');
+  assert.equal(withKnown.knownAgents[1].label, 'copy 2');
+  assert.equal(withKnown.knownAgents[0].role, 'copy');
   assert.equal(withKnown.knownAgents[0].workerStatus, 'working');
   assert.equal(withKnown.knownAgents[0].active, true);
   assert.deepEqual(withKnown.dismissedBabies, ['w2']);
   assert.deepEqual(withKnown.recalledBabies, ['w1']);
 
-  // lastWorkerEvent replaces label with 'a copy' and preserves turnCompletion / activeWorkersCount
+  // lastWorkerEvent replaces label and role with generic copy and preserves turnCompletion / activeWorkersCount
   const withWorkerEvent = sanitizeSnapshotForStream({
     state: 'thinking',
     turnCompletion: 'waiting_for_team',
@@ -479,7 +505,7 @@ test('stream sanitization strips private project context, usage costs, swarm tit
     lastWorkerEvent: {
       id: 'w9',
       label: 'secret-billing-agent',
-      role: 'arch',
+      role: 'security-auditor',
       kind: 'swarm',
       status: 'done',
       remainingWorkers: 2,
@@ -488,9 +514,42 @@ test('stream sanitization strips private project context, usage costs, swarm tit
   });
   const evJson = JSON.stringify(withWorkerEvent);
   assert.ok(!evJson.includes('secret-billing-agent'));
+  assert.ok(!evJson.includes('security-auditor'));
   assert.equal(withWorkerEvent.turnCompletion, 'waiting_for_team');
   assert.equal(withWorkerEvent.activeWorkersCount, 2);
   assert.equal(withWorkerEvent.lastWorkerEvent.label, 'a copy');
+  assert.equal(withWorkerEvent.lastWorkerEvent.role, 'copy');
   assert.equal(withWorkerEvent.lastWorkerEvent.status, 'done');
   assert.equal(withWorkerEvent.lastWorkerEvent.remainingWorkers, 2);
+
+  // Phase 8: avatarScale & face slot preserved; context.writing & usage.byProject stripped; turnsLeftEst & cacheHitPct preserved
+  const p8Stream = sanitizeSnapshotForStream({
+    state: 'coding',
+    prefs: {
+      avatarScale: 1.25,
+      outfit: { head: 'beret', face: 'glasses-half', hoodie: 'hoodie-matcha' },
+    },
+    context: {
+      project: { name: 'secret-novel', archetype: 'docs-prose', propHint: 'tea-notebook' },
+      activity: { intent: 'writing', fileRole: 'prose' },
+      writing: { fileWords: 4200, wordsWrittenToday: 850, readingMinutes: 21, secretTitle: 'chapter-3' },
+    },
+    usage: {
+      contextLeftPct: 64,
+      contextUsedPct: 36,
+      turnsLeftEst: 12,
+      cacheHitPct: 87.6,
+      byProject: { 'secret-client-repo': { costUsd: 9.12, calls: 44 } },
+    },
+  });
+  const p8Json = JSON.stringify(p8Stream);
+  assert.ok(!p8Json.includes('secret-novel'));
+  assert.ok(!p8Json.includes('chapter-3'));
+  assert.ok(!p8Json.includes('secret-client-repo'));
+  assert.equal('writing' in p8Stream.context, false);
+  assert.equal('byProject' in p8Stream.usage, false);
+  assert.equal(p8Stream.usage.turnsLeftEst, 12);
+  assert.equal(p8Stream.usage.cacheHitPct, 88);
+  assert.equal(p8Stream.prefs.avatarScale, 1.25);
+  assert.equal(p8Stream.prefs.outfit.face, 'glasses-half');
 });

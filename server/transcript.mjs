@@ -7,6 +7,10 @@ const MAX_EXIT_RECORDS = 64;
 const MAX_SPAWN_RECORDS = 64;
 const MAX_REASONING_RECORDS = 24;
 const MAX_PLANNER_HISTORY = 16;
+const MAX_USAGE_RECORDS = 512;
+const MAX_CHILD_REPORTS = 64;
+const MAX_SPAWN_SEEN_IDS = 128;
+const MAX_CONTEXT_DELTAS = 8;
 const FULL_SCAN_MAX_BYTES = 2 * 1024 * 1024;
 const LARGE_TAIL_BYTES = 512 * 1024;
 const WORKER_PEEK_BYTES = 8 * 1024;
@@ -83,6 +87,8 @@ function createTranscriptEntry(stat) {
     reasoningRecords: [],
     recentPlannerCalls: [],
     usageRecords: [],
+    usageSeq: 0,
+    recentContextDeltas: [],
     compactions: 0,
     lastModel: '',
     lastContextUsed: 0,
@@ -112,7 +118,12 @@ function ingestRecord(entry, rec) {
         const prev = entry.childReports.get(senderId);
         const tsVal = Number.isNaN(recMs) ? Date.now() : recMs;
         if (!prev || tsVal >= prev.recMs) {
+          entry.childReports.delete(senderId);
           entry.childReports.set(senderId, { recMs: tsVal, rawCreatedAt });
+          if (entry.childReports.size > MAX_CHILD_REPORTS) {
+            const oldest = entry.childReports.keys().next().value;
+            if (oldest !== undefined) entry.childReports.delete(oldest);
+          }
         }
       }
     }
@@ -120,6 +131,7 @@ function ingestRecord(entry, rec) {
 
   if (type === 'CHECKPOINT') {
     entry.compactions += 1;
+    entry.recentContextDeltas = [];
     entry.estimatedCharsSinceCheckpoint = typeof rec.content === 'string' ? rec.content.length : 0;
     return;
   }
@@ -182,11 +194,23 @@ function ingestRecord(entry, rec) {
       if (entry.lastContextUsed > 40_000 && ctxTotal > 0 && ctxTotal < entry.lastContextUsed * 0.55) {
         // Detect compaction drops even if a CHECKPOINT line wasn't recorded.
         entry.compactions += 1;
+        entry.recentContextDeltas = [];
+      } else if (entry.lastContextUsed > 0 && ctxTotal > entry.lastContextUsed) {
+        entry.recentContextDeltas.push(ctxTotal - entry.lastContextUsed);
+        if (entry.recentContextDeltas.length > MAX_CONTEXT_DELTAS) {
+          entry.recentContextDeltas.shift();
+        }
       }
       if (ctxTotal > 0) entry.lastContextUsed = ctxTotal;
       entry.hasExactTokens = true;
+      const seq = ++entry.usageSeq;
+      const fallbackStep =
+        !Number.isNaN(recMs) && recMs > 0
+          ? Math.floor(recMs) * 1000 + (seq % 1000)
+          : entry.readOffset + seq;
       entry.usageRecords.push({
-        stepIndex: stepIdx >= 0 ? stepIdx : entry.usageRecords.length,
+        seq,
+        stepIndex: stepIdx >= 0 ? stepIdx : fallbackStep,
         createdAt: rawCreatedAt,
         recMs: Number.isNaN(recMs) ? Date.now() : recMs,
         model: model || entry.lastModel,
@@ -194,9 +218,18 @@ function ingestRecord(entry, rec) {
         cacheReadTokens,
         outputTokens,
       });
+      if (entry.usageRecords.length > MAX_USAGE_RECORDS) {
+        entry.usageRecords.shift();
+      }
     } else if (model) {
+      const seq = ++entry.usageSeq;
+      const fallbackStep =
+        !Number.isNaN(recMs) && recMs > 0
+          ? Math.floor(recMs) * 1000 + (seq % 1000)
+          : entry.readOffset + seq;
       entry.usageRecords.push({
-        stepIndex: stepIdx >= 0 ? stepIdx : entry.usageRecords.length,
+        seq,
+        stepIndex: stepIdx >= 0 ? stepIdx : fallbackStep,
         createdAt: rawCreatedAt,
         recMs: Number.isNaN(recMs) ? Date.now() : recMs,
         model,
@@ -205,6 +238,9 @@ function ingestRecord(entry, rec) {
         outputTokens: 0,
         estimated: true,
       });
+      if (entry.usageRecords.length > MAX_USAGE_RECORDS) {
+        entry.usageRecords.shift();
+      }
     }
     return;
   }
@@ -260,7 +296,12 @@ function ingestRecord(entry, rec) {
             conversationId: item.id,
             role: cleanRole,
           });
+          entry.spawnSeenIds.delete(item.id);
           entry.spawnSeenIds.add(item.id);
+          if (entry.spawnSeenIds.size > MAX_SPAWN_SEEN_IDS) {
+            const oldestId = entry.spawnSeenIds.values().next().value;
+            if (oldestId !== undefined) entry.spawnSeenIds.delete(oldestId);
+          }
           if (entry.spawnRecords.length > MAX_SPAWN_RECORDS) entry.spawnRecords.shift();
         }
       }

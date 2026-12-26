@@ -6,7 +6,13 @@ import {
 import type { BabyActor } from '../actor/babies.ts';
 import type { ActorFrame, PetSnapshot, Vec } from '../actor/types.ts';
 
-export type DeskPropId = 'desk-cushion' | 'desk-lamp' | 'desk-fern' | 'desk-kettle' | 'desk-cat';
+export type DeskPropId =
+  | 'desk-cushion'
+  | 'desk-lamp'
+  | 'desk-fern'
+  | 'desk-kettle'
+  | 'desk-cat'
+  | 'desk-vinyl';
 export type MukaSkinId =
   | 'default'
   | 'muka-jade'
@@ -58,6 +64,7 @@ export function pickBabyAccentColor(seed: string): string {
 
 export interface RendererOutfit {
   head?: string | null;
+  face?: string | null;
   neck?: string | null;
   outerwear?: string | null;
   muka?: string | null;
@@ -85,4 +92,6 @@ export interface Renderer {
   setScoreboard?(text: string | null): void;
   setMukaOverride?(o: { wrench?: boolean; scoreboard?: string | null } | null): void;
   setBabies?(babies: BabyActor[], overflow: number): void;
+  setSpeaking?(speaking: boolean): void;
+  setScale?(scale: number): void;
 }

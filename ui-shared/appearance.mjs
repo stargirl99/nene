@@ -5,7 +5,7 @@ import {
   WARDROBE_PALETTES,
 } from './wardrobe-palettes.mjs';
 
-const OUTFIT_KEYS = ['head', 'neck', 'outerwear', 'hoodie', 'muka', 'desk', 'mukaSkin'];
+const OUTFIT_KEYS = ['head', 'face', 'neck', 'outerwear', 'hoodie', 'muka', 'desk', 'mukaSkin'];
 
 const PAPER_BADGE_THEMES = {
   default: { bgTop: '#24222A', bgBot: '#17161C', border: '#D9A45B', glow: '#D9A45B' },
@@ -23,6 +23,7 @@ function normalizeOutfitForAppearance(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const out = {
     head: cleanSlot(src.head),
+    face: cleanSlot(src.face),
     neck: cleanSlot(src.neck),
     outerwear: cleanSlot(src.outerwear),
     hoodie: cleanSlot(src.hoodie),
@@ -35,6 +36,10 @@ function normalizeOutfitForAppearance(raw) {
     out.neck = null;
   } else if (!out.outerwear && src.coat === true) {
     out.outerwear = 'winter-coat';
+  }
+  if (out.head === 'glasses-round') {
+    if (!out.face) out.face = 'glasses-round';
+    out.head = null;
   }
   return out;
 }
@@ -100,11 +105,13 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
   const hoodiePal = resolveHoodiePalette(o);
   const coatPal = WARDROBE_PALETTES['winter-coat'];
   const cardiPal = WARDROBE_PALETTES['cardigan-knit'];
+  const flannelPal = WARDROBE_PALETTES['flannel-plaid'];
   const mukaPal = resolveMukaSkinPalette(o);
   const acc = ACCESSORY_PALETTES;
 
   const coatOn = o.outerwear === 'winter-coat';
   const cardiganOn = o.outerwear === 'cardigan-knit';
+  const flannelOn = o.outerwear === 'flannel-plaid';
   const scarfOn = o.neck === 'scarf';
   const blanketOn = Boolean(ap.blanket);
   const hpOn = Boolean(ap.headphones || safeMood === 'approval');
@@ -115,13 +122,16 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
   const beretOn = o.head === 'beret';
   const ribbonOn = o.head === 'hair-ribbon';
   const starPinOn = o.head === 'star-pin' || o.head === 'star-clip';
-  const glassesOn = o.head === 'glasses-round';
+  const glassesRoundOn = o.face === 'glasses-round';
+  const glassesHalfOn = o.face === 'glasses-half';
+  const bandaidOn = o.face === 'blush-bandaid';
   const showAhoge = !beanieOn && !beretOn;
   const showDefaultPin = !starPinOn && !beanieOn && !beretOn && !ribbonOn;
 
   const mukaBowtieOn = o.muka === 'muka-bowtie' || o.muka === 'bowtie';
   const mukaCrownOn = o.muka === 'muka-crown';
   const mukaBeanieOn = o.muka === 'muka-beanie';
+  const mukaScarfOn = o.muka === 'muka-scarf';
 
   const isHappy = safeMood === 'done' || safeMood === 'unlock';
   const isError = safeMood === 'error';
@@ -174,6 +184,14 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
           ? `<path d="M57 77 Q61 76 65 78" fill="none" stroke="#5A3932" stroke-width="1.8" stroke-linecap="round"/>`
           : `<path d="M56 76 Q61 80 66 76" fill="none" stroke="#5A3932" stroke-width="1.8" stroke-linecap="round"/>`;
 
+  const outerOverlaySvg = cardiganOn
+    ? `<path d="M32 91 C24 99, 23 113, 26 122 L50 122 L53 96 L42 90 Z M90 91 C98 99, 99 113, 96 122 L72 122 L69 96 L80 90 Z" fill="${cardiPal.main}" stroke="#141620" stroke-width="2" stroke-linejoin="round"/>`
+    : flannelOn
+      ? `<path d="M32 91 C24 99, 23 113, 26 122 L50 122 L53 96 L42 90 Z M90 91 C98 99, 99 113, 96 122 L72 122 L69 96 L80 90 Z" fill="${flannelPal.main}" stroke="#141620" stroke-width="2" stroke-linejoin="round"/>
+         <path d="M29 106 L51 106 M71 106 L93 106 M39 93 L37 121 M83 93 L85 121" stroke="${flannelPal.trim || flannelPal.dark}" stroke-width="2.1" opacity="0.82"/>
+         <path d="M29 109 L51 109 M71 109 L93 109" stroke="${flannelPal.stripe}" stroke-width="0.9" opacity="0.8"/>`
+      : '';
+
   const torsoSvg = coatOn
     ? `<path d="M31 90 C22 98, 20 112, 23 122 L99 122 C102 112, 100 98, 91 90 C80 86, 42 86, 31 90 Z" fill="${coatPal.main}" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
        <path d="M47 90 L57 104 L61 95 L65 104 L75 90" fill="${coatPal.dark}" stroke="#141620" stroke-width="1.4" stroke-linejoin="round"/>
@@ -182,7 +200,7 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
     : `<path d="M35 91 C27 99, 25 113, 28 122 L94 122 C97 113, 95 99, 87 91 C77 87, 45 87, 35 91 Z" fill="url(#ta-hoodie)" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
        <path d="M52 91 Q61 100 70 91 Z" fill="${hoodiePal.innerTee || '#EAE0D0'}" stroke="#141620" stroke-width="1.3"/>
        <path d="M39 92 Q50 102 61 100 Q72 102 83 92 C80 87, 42 87, 39 92 Z" fill="${hoodiePal.collar}" stroke="#141620" stroke-width="1.4"/>
-       ${cardiganOn ? `<path d="M32 91 C24 99, 23 113, 26 122 L50 122 L53 96 L42 90 Z M90 91 C98 99, 99 113, 96 122 L72 122 L69 96 L80 90 Z" fill="${cardiPal.main}" stroke="#141620" stroke-width="2" stroke-linejoin="round"/>` : ''}`;
+       ${outerOverlaySvg}`;
 
   const blanketSvg = blanketOn
     ? `<path d="M28 91 C21 101, 22 114, 29 121 Q61 126 93 121 C100 114, 101 101, 94 91 Q77 99 61 99 Q45 99 28 91 Z" fill="#3C445C" stroke="#141620" stroke-width="2" stroke-linejoin="round"/>
@@ -231,11 +249,23 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
       ? `<g transform="rotate(-14 80 40)"><rect x="75" y="38" width="10" height="2.2" rx="1.1" fill="#D9A45B" stroke="#181620" stroke-width="0.9"/><rect x="77" y="42" width="8.5" height="1.9" rx="0.9" fill="#C97A5C" stroke="#181620" stroke-width="0.9"/></g>`
       : '';
 
-  const glassesSvg = glassesOn
-    ? `<circle cx="47" cy="61.5" r="9.6" fill="#E9DEC9" fill-opacity="0.1" stroke="#C89E60" stroke-width="1.5"/>
-       <circle cx="75" cy="61.5" r="9.6" fill="#E9DEC9" fill-opacity="0.1" stroke="#C89E60" stroke-width="1.5"/>
-       <path d="M56.6 61 Q61 59 65.4 61" fill="none" stroke="#C89E60" stroke-width="1.5"/>`
-    : '';
+  const glassesHalfPal = acc['glasses-half'];
+  const bandaidPal = acc['blush-bandaid'];
+  const faceAccSvg = glassesRoundOn
+    ? `<circle cx="47" cy="61.5" r="9.6" fill="#E9DEC9" fill-opacity="0.1" stroke="${acc['glasses-round'].bridge}" stroke-width="1.5"/>
+       <circle cx="75" cy="61.5" r="9.6" fill="#E9DEC9" fill-opacity="0.1" stroke="${acc['glasses-round'].bridge}" stroke-width="1.5"/>
+       <path d="M56.6 61 Q61 59 65.4 61" fill="none" stroke="${acc['glasses-round'].bridge}" stroke-width="1.5"/>`
+    : glassesHalfOn
+      ? `<rect x="37.5" y="55" width="19" height="12" rx="4" fill="${glassesHalfPal.lens}" fill-opacity="0.1"/>
+         <rect x="65.5" y="55" width="19" height="12" rx="4" fill="${glassesHalfPal.lens}" fill-opacity="0.1"/>
+         <path d="M37 56.5 Q47 54 56.5 56.5 M65.5 56.5 Q75 54 85 56.5" fill="none" stroke="${glassesHalfPal.frame}" stroke-width="2.1" stroke-linecap="round"/>
+         <path d="M56.5 58 Q61 56.5 65.5 58" fill="none" stroke="${glassesHalfPal.bridge}" stroke-width="1.4"/>`
+      : bandaidOn
+        ? `<g transform="translate(61 68) rotate(-6)">
+             <rect x="-8.5" y="-2.6" width="17" height="5.2" rx="2.4" fill="${bandaidPal.base}" stroke="#7A5A46" stroke-width="1"/>
+             <rect x="-3" y="-2.1" width="6" height="4.2" rx="0.8" fill="${bandaidPal.pad}"/>
+           </g>`
+        : '';
 
   const hpOnSvg = hpOn
     ? `<path d="M26 55 C26 17, 96 17, 96 55" fill="none" stroke="#3F4457" stroke-width="5.2" stroke-linecap="round"/>
@@ -258,9 +288,12 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
       ? `<path d="M-9 -2 C-8 -9, 3 -9, 4 -2 Z" fill="${acc['muka-beanie'].dome}" stroke="#141620" stroke-width="1.2"/><rect x="-9.5" y="-3.5" width="14" height="3" rx="1.4" fill="${acc['muka-beanie'].brim}" stroke="#141620" stroke-width="1"/>`
       : '';
 
-  const mukaBowtieSvg = mukaBowtieOn
+  const mukaScarfPal = acc['muka-scarf'] || { main: '#C97A5C', stripe: '#E7B973' };
+  const mukaNeckSvg = mukaBowtieOn
     ? `<g transform="translate(-2.7, 8.8)"><polygon points="0,0 -4.8,-2.5 -4.8,2.5" fill="#C97A5C" stroke="#16141A" stroke-width="0.9"/><polygon points="0,0 4.8,-2.5 4.8,2.5" fill="#C97A5C" stroke="#16141A" stroke-width="0.9"/><circle cx="0" cy="0" r="1.4" fill="#D9A45B" stroke="#16141A" stroke-width="0.8"/></g>`
-    : '';
+    : mukaScarfOn
+      ? `<g transform="translate(-2.7, 8.2)"><rect x="-6.4" y="-1.8" width="12.8" height="3.6" rx="1.8" fill="${mukaScarfPal.main}" stroke="#16141A" stroke-width="0.9"/><path d="M2.2 1 L5.4 1.2 L4.6 6.2 L1.6 5.8 Z" fill="${mukaScarfPal.stripe}" stroke="#16141A" stroke-width="0.8"/></g>`
+      : '';
 
   const moodAccentSvg = isApproval
     ? `<circle cx="105" cy="23" r="9.5" fill="#D9A45B" stroke="#141620" stroke-width="2"/><rect x="103.6" y="17.5" width="2.8" height="6.8" rx="1.2" fill="#141620"/><circle cx="105" cy="27.2" r="1.5" fill="#141620"/>`
@@ -300,12 +333,12 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
     ${hpNeckSvg}
     <path d="M32 53 C32 30, 90 30, 90 53 C90 74, 81 87, 61 88 C41 87, 32 74, 32 53 Z" fill="#FDECE1" stroke="#141620" stroke-width="2.2"/>
     <path d="M36 51 Q61 56 86 51 L84 42 Q61 35 38 42 Z" fill="#F0D1C0" opacity="0.5"/>
-    <g opacity="${isHappy || isError ? '0.88' : '0.65'}">
+    <g opacity="${isHappy || isError || bandaidOn ? '0.88' : '0.65'}">
       <ellipse cx="42" cy="71" rx="6" ry="3" fill="#DF887C"/>
       <ellipse cx="80" cy="71" rx="6" ry="3" fill="#DF887C"/>
     </g>
     ${eyesSvg}
-    ${glassesSvg}
+    ${faceAccSvg}
     <circle cx="61" cy="68.5" r="0.8" fill="#BA8E7B"/>
     ${mouthSvg}
     <path d="M27 58 C25 25, 44 17, 61 17 C78 17, 97 25, 95 58 C91 45, 84 38, 75 36 C70 47, 67 53, 64 54 C62 45, 60 39, 58 35 C55 46, 52 53, 47 55 C45 46, 43 40, 39 37 C34 45, 30 51, 27 57 Z" fill="url(#ta-hair)" stroke="#141620" stroke-width="2.1" stroke-linejoin="round"/>
@@ -331,7 +364,7 @@ export function renderToastAvatarSvg(appearance, mood = 'idle') {
       <ellipse cx="1.2" cy="4" rx="1.4" ry="0.8" fill="#E08478" opacity="0.75"/>
       ${mukaFaceSvg}
       ${mukaHatSvg}
-      ${mukaBowtieSvg}
+      ${mukaNeckSvg}
     </g>
     ${moodAccentSvg}
   </g>

@@ -45,15 +45,22 @@ test('SNACK_ICONS, WARDROBE_ICONS, STICKER_ICONS, and UI_ICONS are inline SVGs w
   for (const expected of [
     'beret',
     'glasses-round',
+    'glasses-half',
+    'blush-bandaid',
     'hair-ribbon',
     'hoodie-midnight',
+    'hoodie-matcha',
     'cardigan-knit',
+    'flannel-plaid',
     'muka-crown',
     'muka-beanie',
+    'muka-scarf',
     'muka-espresso',
     'desk-cushion',
     'desk-lamp',
     'desk-fern',
+    'desk-cat',
+    'desk-vinyl',
     'desk-kettle',
     'muka-jade',
     'muka-indigo',
@@ -93,6 +100,8 @@ test('SNACK_ICONS, WARDROBE_ICONS, STICKER_ICONS, and UI_ICONS are inline SVGs w
     'heart',
     'muka',
     'reset',
+    'inspect',
+    'close',
   ]) {
     const svg = UI_ICONS[key];
     assert.ok(typeof svg === 'string' && svg.trim().startsWith('<svg'), `UI_ICONS.${key} must be an <svg>`);

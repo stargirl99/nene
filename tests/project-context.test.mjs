@@ -6,6 +6,8 @@ import path from 'node:path';
 import {
   classifyFileRole,
   clearProjectContextCache,
+  computeProseWordDelta,
+  countWords,
   resolveProjectContext,
 } from '../server/project-context.mjs';
 
@@ -147,4 +149,60 @@ test('classifyFileRole categorizes tests, styles, shaders, docs, and configs acc
   assert.equal(classifyFileRole('README.md'), 'docs');
   assert.equal(classifyFileRole('package.json'), 'config');
   assert.equal(classifyFileRole('scripts/build-ui.mjs'), 'script-build');
+});
+
+test('countWords, computeProseWordDelta, and resolveProjectContext writing telemetry work for prose and stay null for code', () => {
+  clearProjectContextCache();
+  assert.equal(countWords('Hello world!\n```js\nconst ignored = 123;\n```\nThree more words.'), 5);
+
+  const editDelta = computeProseWordDelta({
+    kind: 'tool_pre',
+    tool: 'edit_file',
+    args: { Path: 'chapters/ch02.md', Target: 'One two.', Replacement: 'One two three four five.' },
+  });
+  assert.deepEqual(editDelta, { wordsAdded: 3, wordsNet: 3 });
+
+  // Non-prose files return null
+  assert.equal(
+    computeProseWordDelta({
+      kind: 'tool_pre',
+      tool: 'edit_file',
+      args: { Path: 'server/state.mjs', Target: 'a', Replacement: 'a b c' },
+    }),
+    null
+  );
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-prose-ctx-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'chapters'), { recursive: true });
+    const chFile = path.join(dir, 'chapters', 'ch01.md');
+    fs.writeFileSync(chFile, '# Chapter One\n\nLate night rain drummed against the glass window.\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'index.ts'), 'export const ok = true;\n', 'utf8');
+
+    const proseCtx = resolveProjectContext(
+      dir,
+      {
+        liveState: 'coding',
+        liveFile: { file: 'chapters/ch01.md', fullPath: chFile },
+      },
+      { diaryToday: { wordsWritten: 340, wordsNet: 295 } }
+    );
+    assert.deepEqual(proseCtx.writing, {
+      activeFileWords: 10,
+      wordsWrittenToday: 340,
+      wordsNetToday: 295,
+    });
+
+    const codeCtx = resolveProjectContext(
+      dir,
+      {
+        liveState: 'coding',
+        liveFile: { file: 'index.ts', fullPath: path.join(dir, 'index.ts') },
+      },
+      { diaryToday: { wordsWritten: 0, wordsNet: 0 } }
+    );
+    assert.equal(codeCtx.writing, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

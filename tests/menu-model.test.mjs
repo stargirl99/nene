@@ -12,9 +12,10 @@ import {
 function sampleState(overrides = {}) {
   return {
     level: 5,
-    outfit: { head: 'beanie', neck: 'scarf', outerwear: null, muka: null, hoodie: null, desk: null, mukaSkin: null },
+    outfit: { head: 'beanie', face: null, neck: 'scarf', outerwear: null, muka: null, hoodie: null, desk: null, mukaSkin: null },
     paperTheme: 'default',
     renderer: 'svg',
+    avatarScale: 1,
     webglUnavailable: false,
     volume: 0.25,
     voice: true,
@@ -45,12 +46,12 @@ test('buildMenuModel produces care, closet, and settings tabs with lowercase lab
   assert.deepEqual(Object.keys(model), ['care', 'closet', 'settings']);
 
   assert.equal(model.care.length, 12);
-  assert.equal(model.closet.length, 30);
+  assert.equal(model.closet.length, 36);
 
   const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss', 'close-stream']);
   const settingsControls = model.settings.filter((i) => !footerIds.has(i.id));
   const settingsFooter = model.settings.filter((i) => footerIds.has(i.id));
-  assert.equal(settingsControls.length, 14);
+  assert.equal(settingsControls.length, 15);
   assert.deepEqual(
     settingsFooter.map((i) => i.id),
     ['calibrate', 'drop-floor', 'dismiss']
@@ -89,6 +90,15 @@ test('buildMenuModel produces care, closet, and settings tabs with lowercase lab
     ['dev', 'cozy']
   );
 
+  const scaleItem = settingsControls.find((i) => i.id === 'avatarScale');
+  assert.equal(scaleItem?.kind, 'segmented');
+  assert.equal(scaleItem?.label, 'size');
+  assert.equal(scaleItem?.value, '1');
+  assert.deepEqual(
+    scaleItem?.options.map((o) => o.label),
+    ['0.75x', '1x', '1.25x']
+  );
+
   const seasonalItem = settingsControls.find((i) => i.id === 'seasonal');
   assert.deepEqual(seasonalItem, { kind: 'toggle', id: 'seasonal', label: 'seasonal fx', on: true, section: 'companion' });
 
@@ -113,10 +123,15 @@ test('buildMenuModel reflects wardrobe locks, outerwear migration, stream contro
   assert.equal(catEars?.locked, false);
 
   const lv12Legacy = buildMenuModel(
-    sampleState({ level: 12, outfit: { head: 'beanie', neck: 'winter-coat', muka: null } })
+    sampleState({ level: 12, outfit: { head: 'beanie', face: 'glasses-round', neck: 'winter-coat', muka: null } })
   );
   assert.equal(lv12Legacy.closet.find((i) => i.id === 'beanie')?.equipped, true);
+  assert.equal(lv12Legacy.closet.find((i) => i.id === 'glasses-round')?.equipped, true);
   assert.equal(lv12Legacy.closet.find((i) => i.id === 'winter-coat')?.equipped, true);
+
+  // Legacy head:'glasses-round' auto-migrates to face slot
+  const legacyGlasses = buildMenuModel(sampleState({ level: 6, outfit: { head: 'glasses-round' } }));
+  assert.equal(legacyGlasses.closet.find((i) => i.id === 'glasses-round')?.equipped, true);
 
   const streamOff = lv12Legacy.settings.find((i) => i.id === 'stream');
   assert.equal(streamOff?.kind, 'segmented');
@@ -170,11 +185,12 @@ test('menu care tab includes toss toy, timeline, 15/25/50m sprint preset, pause,
   assert.equal(activeBreak.care.find((i) => i.id === 'sprint')?.label, 'end break');
 });
 
-test('closet category, visibleMenuItems filtering, and paper theme mapping handle all slots cleanly', () => {
-  assert.equal(closetCategoryForSlot('head'), 'nene');
-  assert.equal(closetCategoryForSlot('neck'), 'nene');
-  assert.equal(closetCategoryForSlot('outerwear'), 'nene');
-  assert.equal(closetCategoryForSlot('hoodie'), 'nene');
+test('closet category, visibleMenuItems filtering, and paper theme mapping handle all 8 slots cleanly', () => {
+  assert.equal(closetCategoryForSlot('head'), 'head');
+  assert.equal(closetCategoryForSlot('face'), 'head');
+  assert.equal(closetCategoryForSlot('neck'), 'wear');
+  assert.equal(closetCategoryForSlot('outerwear'), 'wear');
+  assert.equal(closetCategoryForSlot('hoodie'), 'wear');
   assert.equal(closetCategoryForSlot('desk'), 'desk');
   assert.equal(closetCategoryForSlot('muka'), 'muka');
   assert.equal(closetCategoryForSlot('mukaSkin'), 'muka');
@@ -183,17 +199,32 @@ test('closet category, visibleMenuItems filtering, and paper theme mapping handl
   assert.equal(paperThemeForItem('theme-sakura', 'sakura'), 'sakura');
 
   const model = buildMenuModel(sampleState({ level: 15, stars: 500 }));
+  const headItems = visibleMenuItems(model.closet, 'closet', 'head');
+  assert.equal(headItems.length, 8);
+  assert.ok(headItems.some((i) => i.id === 'beret'));
+  assert.ok(headItems.some((i) => i.id === 'glasses-half'));
+  assert.ok(headItems.some((i) => i.id === 'blush-bandaid'));
+  assert.equal(headItems.every((i) => i.kind === 'swatch' && i.category === 'head'), true);
+
+  const wearItems = visibleMenuItems(model.closet, 'closet', 'wear');
+  assert.equal(wearItems.length, 9);
+  assert.ok(wearItems.some((i) => i.id === 'cardigan-knit'));
+  assert.ok(wearItems.some((i) => i.id === 'flannel-plaid'));
+  assert.ok(wearItems.some((i) => i.id === 'hoodie-matcha'));
+  assert.equal(wearItems.some((i) => i.id === 'muka-bowtie'), false);
+
   const mukaItems = visibleMenuItems(model.closet, 'closet', 'muka');
+  assert.equal(mukaItems.length, 9);
   assert.ok(mukaItems.some((i) => i.id === 'muka-bowtie'));
+  assert.ok(mukaItems.some((i) => i.id === 'muka-scarf'));
   assert.ok(mukaItems.some((i) => i.id === 'muka-crown'));
   assert.ok(mukaItems.some((i) => i.id === 'muka-beanie'));
   assert.ok(mukaItems.some((i) => i.id === 'muka-espresso'));
   assert.equal(mukaItems.every((i) => i.kind === 'swatch' && i.category === 'muka'), true);
 
-  const neneItems = visibleMenuItems(model.closet, 'closet', 'nene');
-  assert.ok(neneItems.some((i) => i.id === 'beret'));
-  assert.ok(neneItems.some((i) => i.id === 'cardigan-knit'));
-  assert.equal(neneItems.some((i) => i.id === 'muka-bowtie'), false);
+  const deskItems = visibleMenuItems(model.closet, 'closet', 'desk');
+  assert.equal(deskItems.length, 6);
+  assert.ok(deskItems.some((i) => i.id === 'desk-vinyl'));
 });
 
 test('stars balance controls snack affordability and early closet purchases', () => {
@@ -220,15 +251,17 @@ test('stars balance controls snack affordability and early closet purchases', ()
   assert.equal(sageOwned?.hint, 'hoodie');
 });
 
-test('buildMenuModel renders all 16 shopOnly items with icons and swatch colors', () => {
+test('buildMenuModel renders all 18 shopOnly items with icons and swatch colors', () => {
   const highLvBroke = buildMenuModel(sampleState({ level: 20, stars: 0, ownedItems: [] }));
   const shopIds = [
     'desk-cushion',
     'desk-lamp',
     'desk-fern',
-    'desk-kettle',
     'desk-cat',
+    'desk-vinyl',
+    'desk-kettle',
     'muka-beanie',
+    'muka-scarf',
     'muka-crown',
     'muka-jade',
     'muka-indigo',
@@ -240,14 +273,16 @@ test('buildMenuModel renders all 16 shopOnly items with icons and swatch colors'
     'theme-midnight',
     'theme-sakura',
   ];
-  assert.equal(highLvBroke.closet.length, 30);
+  assert.equal(highLvBroke.closet.length, 36);
+  for (const sw of highLvBroke.closet) {
+    assert.ok(sw.icon.length > 0, `${sw.id} must have a wardrobe SVG icon`);
+    assert.ok(Array.isArray(sw.colors) && sw.colors.length >= 2, `${sw.id} must have swatch preview colors`);
+  }
   for (const id of shopIds) {
     const sw = highLvBroke.closet.find((i) => i.id === id);
     assert.ok(sw, `missing shop item ${id}`);
     assert.equal(sw.locked, true, `${id} must stay locked even at level 20 when unowned and stars=0`);
     assert.equal(sw.buyable, false);
-    assert.ok(sw.icon.length > 0, `${id} must have a wardrobe SVG icon`);
-    assert.ok(Array.isArray(sw.colors) && sw.colors.length >= 2, `${id} must have swatch preview colors`);
   }
 
   const rich = buildMenuModel(sampleState({ level: 1, stars: 400, ownedItems: [] }));

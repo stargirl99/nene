@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatHeaderMeta, trimCardIds } from '../overlay/work-card-helpers.ts';
+import {
+  formatHeaderMeta,
+  formatWorkCardCopyPayload,
+  streamSafeActionLabel,
+  trimCardIds,
+} from '../overlay/work-card-helpers.ts';
 
 test('formatHeaderMeta formats edit, write, and command headers cleanly', () => {
   assert.deepEqual(
@@ -51,5 +56,47 @@ test('formatHeaderMeta handles failed command items with error digest and locati
   });
   assert.equal(cmd.label, '$ npm test');
   assert.equal(cmd.badge, 'exit 1');
+});
+
+test('streamSafeActionLabel redacts all filenames and commands to generic action verbs', () => {
+  assert.equal(streamSafeActionLabel('edit'), 'editing');
+  assert.equal(streamSafeActionLabel('write'), 'writing');
+  assert.equal(streamSafeActionLabel('read'), 'reading');
+  assert.equal(streamSafeActionLabel('command'), 'running');
+});
+
+test('formatWorkCardCopyPayload formats edit diffs, write previews, and commands for universal copy', () => {
+  const editText = formatWorkCardCopyPayload({
+    id: 'e1',
+    ts: 1,
+    conv: 'c',
+    kind: 'edit',
+    file: 'ui/main.ts',
+    diff: [
+      { op: '-', text: 'old()' },
+      { op: '+', text: 'new()' },
+    ],
+  });
+  assert.equal(editText, 'ui/main.ts\n- old()\n+ new()');
+
+  const writeText = formatWorkCardCopyPayload({
+    id: 'w1',
+    ts: 1,
+    conv: 'c',
+    kind: 'write',
+    file: 'notes.md',
+    preview: 'line 1\nline 2',
+  });
+  assert.equal(writeText, 'line 1\nline 2');
+
+  const cmdText = formatWorkCardCopyPayload({
+    id: 'c1',
+    ts: 1,
+    conv: 'c',
+    kind: 'command',
+    command: 'npm test',
+    output: 'ok 10/10',
+  });
+  assert.equal(cmdText, '$ npm test\nok 10/10');
 });
 

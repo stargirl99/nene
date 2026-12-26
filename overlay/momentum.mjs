@@ -303,12 +303,19 @@ export function createMomentum({ now = Date.now, hour = () => new Date().getHour
         }
       }
     } else if (ev.kind === 'stop') {
-      struggling = false;
       const reason = String(ev.reason || '');
       const isCanceled = reason === 'USER_CANCELED';
       const isError = Boolean(
         (typeof ev.error === 'string' ? ev.error.trim() : ev.error) || reason === 'ERROR'
       );
+      const isIntermediateStop =
+        !isError &&
+        !isCanceled &&
+        (ev.fullyIdle === false || (reason === 'TERMINAL_CUSTOM_HOOK' && ev.fullyIdle !== true));
+      if (isIntermediateStop) {
+        return [];
+      }
+      struggling = false;
       if (
         !bigTurnFired &&
         !isCanceled &&

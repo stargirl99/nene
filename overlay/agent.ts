@@ -68,11 +68,66 @@ const costEl = document.getElementById('agent-cost') as HTMLElement;
 const focusBtn = document.getElementById('btn-focus-ide') as HTMLButtonElement;
 const toggleCopyBtn = document.getElementById('btn-toggle-copy') as HTMLButtonElement;
 const stepCountEl = document.getElementById('agent-step-count') as HTMLElement;
+const filtersEl = document.getElementById('agent-filters') as HTMLElement | null;
+const jumpNewBtn = document.getElementById('agent-jump-new') as HTMLButtonElement | null;
 const stepsEl = document.getElementById('agent-steps') as HTMLElement;
 
+type StepFilter = 'all' | 'tool' | 'thought' | 'board' | 'error';
+
 let latestDetail: AgentDetailPayload | null = null;
+let activeFilter: StepFilter = 'all';
+let lastAgentId = '';
 let lastStepsSig = '';
+let seenStepCount = 0;
+let unseenNewCount = 0;
 let elapsedTimer: number | null = null;
+
+function fireIpc<T>(p: Promise<T> | void | undefined): void {
+  if (p && typeof (p as Promise<T>).catch === 'function') {
+    (p as Promise<T>).catch(() => {});
+  }
+}
+
+function copyText(text: string, btn?: HTMLButtonElement): void {
+  if (!text) return;
+  const finish = () => {
+    if (!btn) return;
+    btn.textContent = 'copied';
+    btn.classList.add('is-copied');
+    window.setTimeout(() => {
+      btn.textContent = 'copy';
+      btn.classList.remove('is-copied');
+    }, 1200);
+  };
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(finish).catch(() => {});
+    return;
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    finish();
+  } catch {
+    // ignore clipboard fallback failure
+  }
+}
+
+function syncJumpButton() {
+  if (!jumpNewBtn) return;
+  if (stepsEl.scrollTop <= 24) {
+    unseenNewCount = 0;
+    jumpNewBtn.hidden = true;
+    return;
+  }
+  jumpNewBtn.hidden = false;
+  jumpNewBtn.textContent = unseenNewCount > 0 ? `↑ ${unseenNewCount} new` : '↑ latest';
+}
 
 function applyPaperTheme(theme?: string) {
   const clean = typeof theme === 'string' && theme.trim() ? theme.trim() : 'default';
@@ -217,23 +272,43 @@ function renderDetail(detail: AgentDetailPayload | null | undefined) {
     ? 'place this copy back onto the desk'
     : 'dismiss this copy from the desk';
 
-  const steps = Array.isArray(detail.recentSteps) ? detail.recentSteps : [];
-  stepCountEl.textContent = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`;
+  const allSteps = Array.isArray(detail.recentSteps) ? detail.recentSteps : [];
+  const filteredSteps =
+    activeFilter === 'all' ? allSteps : allSteps.filter((s) => (s.kind || 'tool') === activeFilter);
 
-  const stepsSig = `${detail.id}|${steps.map((s) => `${s.ts}:${s.kind}:${s.title}:${s.detail || ''}:${s.filePath || ''}`).join('|')}`;
+  stepCountEl.textContent =
+    activeFilter === 'all'
+      ? `${allSteps.length} ${allSteps.length === 1 ? 'step' : 'steps'}`
+      : `${filteredSteps.length}/${allSteps.length} ${activeFilter}`;
+
+  const stepsSig = `${detail.id}|${activeFilter}|${filteredSteps.map((s) => `${s.ts}:${s.kind}:${s.title}:${s.detail || ''}:${s.filePath || ''}`).join('|')}`;
   if (stepsSig === lastStepsSig) return;
+
+  const sameAgent = detail.id === lastAgentId;
+  const deltaNew = sameAgent ? Math.max(0, allSteps.length - seenStepCount) : 0;
+  lastAgentId = detail.id;
+  seenStepCount = allSteps.length;
   lastStepsSig = stepsSig;
 
-  if (steps.length === 0) {
+  const wasScrolledDown = sameAgent && stepsEl.scrollTop > 24;
+  const prevScrollHeight = stepsEl.scrollHeight;
+  const prevScrollTop = stepsEl.scrollTop;
+
+  if (filteredSteps.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'agent-empty';
-    empty.textContent = 'waiting for the first step from this copy.';
+    empty.textContent =
+      allSteps.length === 0
+        ? 'waiting for the first step from this copy.'
+        : `no ${activeFilter} steps recorded yet.`;
     stepsEl.replaceChildren(empty);
+    unseenNewCount = 0;
+    syncJumpButton();
     return;
   }
 
   const frag = document.createDocumentFragment();
-  for (const step of [...steps].reverse()) {
+  for (const step of [...filteredSteps].reverse()) {
     const row = document.createElement('article');
     row.className = 'step-row';
     row.dataset.kind = step.kind || 'tool';
@@ -254,7 +329,24 @@ function renderDetail(detail: AgentDetailPayload | null | undefined) {
     title.textContent = String(step.title || step.kind || 'step').toLowerCase();
     title.title = step.title || '';
 
-    head.append(ts, kind, title);
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'step-copy-btn';
+    copyBtn.textContent = 'copy';
+    copyBtn.title = 'copy step details';
+    copyBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const payload = [
+        `[${formatTime(step.ts)}] [${step.kind || 'tool'}] ${step.title || ''}`.trim(),
+        step.detail || '',
+        step.filePath || '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      copyText(payload, copyBtn);
+    });
+
+    head.append(ts, kind, title, copyBtn);
     row.appendChild(head);
 
     if (step.detail) {
@@ -266,14 +358,21 @@ function renderDetail(detail: AgentDetailPayload | null | undefined) {
 
     if (step.filePath) {
       const fp = step.filePath;
+      const baseLabel = `${fileBasename(fp)} ↗`;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'step-file-btn';
-      btn.textContent = `${fileBasename(fp)} ↗`;
+      btn.textContent = baseLabel;
       btn.title = `open ${fp}`;
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        void api?.openFile?.({ filePath: fp });
+        fireIpc(api?.openFile?.({ filePath: fp }));
+        btn.classList.add('is-opened');
+        btn.textContent = 'opened';
+        window.setTimeout(() => {
+          btn.classList.remove('is-opened');
+          btn.textContent = baseLabel;
+        }, 900);
       });
       row.appendChild(btn);
     }
@@ -281,19 +380,55 @@ function renderDetail(detail: AgentDetailPayload | null | undefined) {
     frag.appendChild(row);
   }
   stepsEl.replaceChildren(frag);
+
+  if (wasScrolledDown) {
+    const heightDelta = Math.max(0, stepsEl.scrollHeight - prevScrollHeight);
+    stepsEl.scrollTop = prevScrollTop + heightDelta;
+    if (deltaNew > 0) unseenNewCount += deltaNew;
+  } else if (!sameAgent) {
+    stepsEl.scrollTop = 0;
+    unseenNewCount = 0;
+  }
+  syncJumpButton();
 }
 
+filtersEl?.addEventListener('click', (e) => {
+  const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.agent-filter-pill') : null;
+  const next = target?.dataset.filter as StepFilter | undefined;
+  if (!next || next === activeFilter) return;
+  activeFilter = next;
+  filtersEl.querySelectorAll<HTMLButtonElement>('.agent-filter-pill').forEach((btn) => {
+    const isAct = btn.dataset.filter === activeFilter;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-pressed', String(isAct));
+  });
+  lastStepsSig = '';
+  stepsEl.scrollTop = 0;
+  unseenNewCount = 0;
+  if (latestDetail) renderDetail(latestDetail);
+});
+
+stepsEl.addEventListener('scroll', () => {
+  syncJumpButton();
+});
+
+jumpNewBtn?.addEventListener('click', () => {
+  stepsEl.scrollTop = 0;
+  unseenNewCount = 0;
+  syncJumpButton();
+});
+
 focusBtn.addEventListener('click', () => {
-  void api?.focusAntigravity?.();
+  fireIpc(api?.focusAntigravity?.());
 });
 
 toggleCopyBtn.addEventListener('click', () => {
   if (!latestDetail?.id) return;
   const canRespawn = Boolean(latestDetail.dismissed) || !latestDetail.active;
   if (canRespawn) {
-    void api?.respawnBaby?.(latestDetail.id);
+    fireIpc(api?.respawnBaby?.(latestDetail.id));
   } else {
-    void api?.dismissBaby?.(latestDetail.id);
+    fireIpc(api?.dismissBaby?.(latestDetail.id));
   }
 });
 

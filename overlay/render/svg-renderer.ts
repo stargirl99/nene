@@ -1,6 +1,8 @@
 import {
   ACCESSORY_PALETTES,
   resolveCollarColor,
+  resolveCuffColor,
+  resolveFaceAccessory,
   resolveHoodiePalette,
   resolveOuterwear,
   resolveSleepSleeveColor,
@@ -85,6 +87,7 @@ export class SvgRenderer implements Renderer {
   private mukaTR!: SVGCircleElement;
   private mukaWrench!: SVGGElement;
   private mukaBowtie!: SVGGElement;
+  private mukaScarf!: SVGGElement;
   private mukaCrown!: SVGGElement;
   private mukaBeanie!: SVGGElement;
   private mukaScoreGroup!: SVGGElement;
@@ -120,6 +123,8 @@ export class SvgRenderer implements Renderer {
   private ovHpOn!: SVGGElement;
   private ovHpNeck!: SVGGElement;
   private ovGlasses!: SVGGElement;
+  private ovGlassesHalf!: SVGGElement;
+  private ovBlushBandaid!: SVGGElement;
   private ovGlL!: SVGCircleElement;
   private ovGlR!: SVGCircleElement;
   private ovGlB!: SVGPathElement;
@@ -150,8 +155,10 @@ export class SvgRenderer implements Renderer {
   private ovDrawstringTipL!: SVGCircleElement;
   private ovDrawstringTipR!: SVGCircleElement;
   private ovOutfitScarf!: SVGGElement;
+  private ovScarfTail!: SVGGElement;
   private ovOutfitCoat!: SVGGElement;
   private ovOutfitCardigan!: SVGGElement;
+  private ovOutfitFlannel!: SVGGElement;
   private ovOutfitBlanket!: SVGGElement;
   private ovOutfitCatEars!: SVGGElement;
   private ovOutfitBeanie!: SVGGElement;
@@ -159,6 +166,7 @@ export class SvgRenderer implements Renderer {
   private ovOutfitStarPin!: SVGGElement;
   private ovOutfitHairRibbon!: SVGGElement;
   private ovDeskGroup!: SVGGElement;
+  private ovDeskVinylDisc!: SVGGElement;
   private ovDeskPropList: Array<[string, SVGGElement]> = [];
   private ovProps: Record<string, SVGGElement> = {};
   private ovPropList: Array<[string, SVGGElement]> = [];
@@ -174,6 +182,9 @@ export class SvgRenderer implements Renderer {
   private ovTerminalScreen!: SVGGElement;
 
   private outfit: RendererOutfit | null = null;
+  private speaking = false;
+  private avatarScale = 1;
+  private vinylAngle = 0;
   private scoreboardText: string | null = null;
   private mukaOverride: { wrench?: boolean; scoreboard?: string | null } | null = null;
   private babies: BabyActor[] = [];
@@ -250,10 +261,15 @@ export class SvgRenderer implements Renderer {
     this.neneEl.innerHTML = `
       <svg viewBox="0 0 150 165" xmlns="http://www.w3.org/2000/svg">
         <defs>
+          <linearGradient id="ov-skin" x1="0" y1="0" x2="0.15" y2="1">
+            <stop offset="0%" stop-color="#FFF2E8"/>
+            <stop offset="62%" stop-color="#FDECE1"/>
+            <stop offset="100%" stop-color="#F3D6C4"/>
+          </linearGradient>
           <linearGradient id="ov-hair" x1="0" y1="0" x2="0.2" y2="1">
-            <stop offset="0%" stop-color="#363B50"/>
-            <stop offset="55%" stop-color="#252837"/>
-            <stop offset="100%" stop-color="#1A1D29"/>
+            <stop offset="0%" stop-color="#3B4058"/>
+            <stop offset="52%" stop-color="#252837"/>
+            <stop offset="100%" stop-color="#191C28"/>
           </linearGradient>
           <linearGradient id="ov-hoodie" x1="0" y1="0" x2="0" y2="1">
             <stop id="ov-hoodie-top" offset="0%" stop-color="#3A3E50"/>
@@ -299,6 +315,18 @@ export class SvgRenderer implements Renderer {
             <path d="M19 11 L19 5 L23 9 Z M25 9 L29 5 L29 11 Z" fill="#E5D8C3" stroke="#141620" stroke-width="1.5" stroke-linejoin="round"/>
             <path d="M21.5 15 Q24 16.8 26.5 15" fill="none" stroke="#18151C" stroke-width="1.3" stroke-linecap="round"/>
           </g>
+          <g id="ov-desk-vinyl" visibility="hidden" transform="translate(4, 131)">
+            <rect x="2" y="13" width="28" height="12" rx="2.4" fill="#6E4C3E" stroke="#141620" stroke-width="1.8"/>
+            <rect x="4" y="10.5" width="24" height="4" rx="1.4" fill="#4A332A" stroke="#141620" stroke-width="1.4"/>
+            <g id="ov-desk-vinyl-disc" transform="translate(14, 11)">
+              <ellipse cx="0" cy="0" rx="9.5" ry="4.2" fill="#1C1F2A" stroke="#141620" stroke-width="1.4"/>
+              <path d="M-6.2 -0.6 A6.2 2.6 0 0 1 5.6 -1.1" fill="none" stroke="#454B63" stroke-width="1" stroke-linecap="round"/>
+              <ellipse cx="0" cy="0" rx="3.4" ry="1.5" fill="#C97A5C"/>
+              <circle cx="0" cy="0" r="0.8" fill="#EAE0D0"/>
+            </g>
+            <path d="M26 11 L24 14.5 L19 12.5" fill="none" stroke="#D9A45B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="26" cy="11" r="1.4" fill="#D9A45B" stroke="#141620" stroke-width="0.9"/>
+          </g>
         </g>
         <g id="ov-flip">
           <g id="ov-body-root">
@@ -332,6 +360,18 @@ export class SvgRenderer implements Renderer {
               <circle cx="62" cy="112" r="2.1" fill="#5E4230"/>
               <circle cx="61.5" cy="122" r="2.1" fill="#5E4230"/>
             </g>
+            <g id="ov-outfit-flannel" visibility="hidden">
+              <path d="M47 94 C39 103, 37 123, 42 136 L67 136 L69 99 Q58 95 47 94 Z"
+                    fill="#8D423A" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M103 94 C111 103, 113 123, 108 136 L83 136 L81 99 Q92 95 103 94 Z"
+                    fill="#8D423A" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M41 111 H68 M40 123 H67 M82 111 H109 M83 123 H110" fill="none" stroke="#323A4E" stroke-width="2.2"/>
+              <path d="M41 116 H68 M82 116 H109 M53 96 V135 M97 96 V135" fill="none" stroke="#D9A45B" stroke-width="1.3" opacity="0.9"/>
+              <path d="M67 99 L65 135 M83 99 L85 135" fill="none" stroke="#5E2B27" stroke-width="2.0" stroke-linecap="round"/>
+              <circle cx="62" cy="109" r="1.7" fill="#EAE0D0"/>
+              <circle cx="61.5" cy="119" r="1.7" fill="#EAE0D0"/>
+              <circle cx="61" cy="129" r="1.7" fill="#EAE0D0"/>
+            </g>
             <g id="ov-outfit-coat" visibility="hidden">
               <path d="M45 94 C36 104, 34 126, 40 140 L110 140 C116 126, 114 104, 105 94 C94 89, 56 89, 45 94 Z"
                     fill="#4B3A3F" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
@@ -361,9 +401,11 @@ export class SvgRenderer implements Renderer {
               <path d="M50 93 Q75 106 100 93 C102 102, 95 109, 75 109 C55 109, 48 102, 50 93 Z"
                     fill="#D9A45B" stroke="#141620" stroke-width="1.8" stroke-linejoin="round"/>
               <path d="M53 99 Q75 107 97 99" fill="none" stroke="#9D5340" stroke-width="2.0" stroke-linecap="round"/>
-              <path d="M84 103 L94 104 L91 124 L82 122 Z" fill="#C48A42" stroke="#141620" stroke-width="1.6" stroke-linejoin="round"/>
-              <line x1="83.5" y1="118" x2="91.5" y2="119.5" stroke="#9D5340" stroke-width="1.8"/>
-              <path d="M83 123 L82 126 M86.5 123.5 L86 127 M90 124 L90 127" stroke="#EAE0D0" stroke-width="1.3" stroke-linecap="round"/>
+              <g id="ov-scarf-tail">
+                <path d="M84 103 L94 104 L91 124 L82 122 Z" fill="#C48A42" stroke="#141620" stroke-width="1.6" stroke-linejoin="round"/>
+                <line x1="83.5" y1="118" x2="91.5" y2="119.5" stroke="#9D5340" stroke-width="1.8"/>
+                <path d="M83 123 L82 126 M86.5 123.5 L86 127 M90 124 L90 127" stroke="#EAE0D0" stroke-width="1.3" stroke-linecap="round"/>
+              </g>
             </g>
             <g id="ov-hp-neck">
               <path d="M56 98 Q75 110 94 98" fill="none" stroke="#484D60" stroke-width="3.6" stroke-linecap="round"/>
@@ -372,7 +414,7 @@ export class SvgRenderer implements Renderer {
             </g>
             <g id="ov-head">
               <path d="M43 56 C43 32, 107 32, 107 56 C107 78, 98 92, 75 93 C52 92, 43 78, 43 56 Z"
-                    fill="#FDECE1" stroke="#141620" stroke-width="2.3"/>
+                    fill="url(#ov-skin)" stroke="#141620" stroke-width="2.3"/>
               <path d="M47 54 Q75 59 103 54 L101 44 Q75 37 49 44 Z" fill="#F0D1C0" opacity="0.52"/>
               <g id="ov-blush" opacity="0.65">
                 <ellipse cx="54" cy="75" rx="6.5" ry="3.4" fill="#DF887C"/>
@@ -462,6 +504,21 @@ export class SvgRenderer implements Renderer {
                 <circle id="ov-gl-l" cx="60" cy="66" r="10.8" fill="#E9DEC9" fill-opacity="0.08" stroke="#C89E60" stroke-width="1.6"/>
                 <circle id="ov-gl-r" cx="90" cy="66" r="10.8" fill="#E9DEC9" fill-opacity="0.08" stroke="#C89E60" stroke-width="1.6"/>
                 <path id="ov-gl-b" d="M70.8 65 Q75 63 79.2 65" fill="none" stroke="#C89E60" stroke-width="1.5"/>
+              </g>
+              <g id="ov-glasses-half" visibility="hidden">
+                <path d="M49.5 64 Q60 55 70.5 64" fill="none" stroke="#3C465E" stroke-width="2.4" stroke-linecap="round"/>
+                <path d="M79.5 64 Q90 55 100.5 64" fill="none" stroke="#3C465E" stroke-width="2.4" stroke-linecap="round"/>
+                <path d="M51 66 Q60 75 69 66" fill="#E9DEC9" fill-opacity="0.06" stroke="#D9A45B" stroke-width="0.9" opacity="0.65"/>
+                <path d="M81 66 Q90 75 99 66" fill="#E9DEC9" fill-opacity="0.06" stroke="#D9A45B" stroke-width="0.9" opacity="0.65"/>
+                <path d="M70.5 64 Q75 62 79.5 64" fill="none" stroke="#D9A45B" stroke-width="1.6"/>
+              </g>
+              <g id="ov-blush-bandaid" visibility="hidden" transform="translate(95 76) rotate(-14)">
+                <rect x="-7.2" y="-2.7" width="14.4" height="5.4" rx="2.4" fill="#EED6BE" stroke="#141620" stroke-width="1.1"/>
+                <rect x="-2.7" y="-2.2" width="5.4" height="4.4" rx="0.9" fill="#F7E7D5"/>
+                <circle cx="-4.8" cy="-0.8" r="0.55" fill="#C49A78"/>
+                <circle cx="-4.8" cy="0.8" r="0.55" fill="#C49A78"/>
+                <circle cx="4.8" cy="-0.8" r="0.55" fill="#C49A78"/>
+                <circle cx="4.8" cy="0.8" r="0.55" fill="#C49A78"/>
               </g>
               <path d="M38 61 C36 26, 56 17, 75 17 C94 17, 114 26, 112 61 C108 48, 100 40, 91 38 C86 50, 83 56, 80 57 C78 48, 76 41, 74 37 C71 49, 68 56, 63 58 C61 49, 59 42, 55 39 C49 47, 45 54, 41 60 Z"
                     fill="url(#ov-hair)" stroke="#141620" stroke-width="2.3" stroke-linejoin="round"/>
@@ -824,6 +881,11 @@ export class SvgRenderer implements Renderer {
             <polygon points="0,0 6,-3.5 6,3.5" fill="#C97A5C" stroke="#16141A" stroke-width="1"/>
             <circle cx="0" cy="0" r="1.8" fill="#D9A45B" stroke="#16141A" stroke-width="0.9"/>
           </g>
+          <g id="ov-muka-scarf" visibility="hidden" transform="translate(0, 8.2)">
+            <path d="M-8 -1.5 Q0 2.5 8 -1.5 C8.5 1.5, 5.5 3.5, 0 3.5 C-5.5 3.5, -8.5 1.5, -8 -1.5 Z" fill="#C97A5C" stroke="#16141A" stroke-width="1.1"/>
+            <path d="M3 1 L7.2 1.8 L6.2 9 L2.5 8.2 Z" fill="#A65D44" stroke="#16141A" stroke-width="1"/>
+            <line x1="2.8" y1="6" x2="6.4" y2="6.6" stroke="#E7B973" stroke-width="1.4"/>
+          </g>
           <g id="ov-muka-crown" visibility="hidden" transform="translate(0, -10.5)">
             <polygon points="-5.5,3 -6.5,-3 -2.5,0 0,-5 2.5,0 6.5,-3 5.5,3" fill="#E7B973" stroke="#16141A" stroke-width="1.2" stroke-linejoin="round"/>
             <circle cx="0" cy="0.6" r="1.3" fill="#C97A5C"/>
@@ -863,6 +925,8 @@ export class SvgRenderer implements Renderer {
     this.ovHpOn = this.neneSvg.querySelector('#ov-hp-on') as SVGGElement;
     this.ovHpNeck = this.neneSvg.querySelector('#ov-hp-neck') as SVGGElement;
     this.ovGlasses = this.neneSvg.querySelector('#ov-glasses') as SVGGElement;
+    this.ovGlassesHalf = this.neneSvg.querySelector('#ov-glasses-half') as SVGGElement;
+    this.ovBlushBandaid = this.neneSvg.querySelector('#ov-blush-bandaid') as SVGGElement;
     this.ovGlL = this.neneSvg.querySelector('#ov-gl-l') as SVGCircleElement;
     this.ovGlR = this.neneSvg.querySelector('#ov-gl-r') as SVGCircleElement;
     this.ovGlB = this.neneSvg.querySelector('#ov-gl-b') as SVGPathElement;
@@ -893,8 +957,10 @@ export class SvgRenderer implements Renderer {
     this.ovDrawstringTipL = this.neneSvg.querySelector('#ov-ds-tip-l') as SVGCircleElement;
     this.ovDrawstringTipR = this.neneSvg.querySelector('#ov-ds-tip-r') as SVGCircleElement;
     this.ovOutfitScarf = this.neneSvg.querySelector('#ov-outfit-scarf') as SVGGElement;
+    this.ovScarfTail = this.neneSvg.querySelector('#ov-scarf-tail') as SVGGElement;
     this.ovOutfitCoat = this.neneSvg.querySelector('#ov-outfit-coat') as SVGGElement;
     this.ovOutfitCardigan = this.neneSvg.querySelector('#ov-outfit-cardigan') as SVGGElement;
+    this.ovOutfitFlannel = this.neneSvg.querySelector('#ov-outfit-flannel') as SVGGElement;
     this.ovOutfitBlanket = this.neneSvg.querySelector('#ov-outfit-blanket') as SVGGElement;
     this.ovOutfitCatEars = this.neneSvg.querySelector('#ov-outfit-cat-ears') as SVGGElement;
     this.ovOutfitBeanie = this.neneSvg.querySelector('#ov-outfit-beanie') as SVGGElement;
@@ -902,6 +968,7 @@ export class SvgRenderer implements Renderer {
     this.ovOutfitStarPin = this.neneSvg.querySelector('#ov-outfit-star-pin') as SVGGElement;
     this.ovOutfitHairRibbon = this.neneSvg.querySelector('#ov-outfit-hair-ribbon') as SVGGElement;
     this.ovDeskGroup = this.neneSvg.querySelector('#ov-desk-props') as SVGGElement;
+    this.ovDeskVinylDisc = this.neneSvg.querySelector('#ov-desk-vinyl-disc') as SVGGElement;
     this.ovTypeL = this.neneSvg.querySelector('#ov-type-l') as SVGGElement;
     this.ovTypeR = this.neneSvg.querySelector('#ov-type-r') as SVGGElement;
     this.ovKnockArm = this.neneSvg.querySelector('#ov-knock-arm') as SVGGElement;
@@ -915,7 +982,7 @@ export class SvgRenderer implements Renderer {
     this.ovCuffs = Array.from(this.neneSvg.querySelectorAll('.ov-cuff'));
 
     this.ovDeskPropList = [];
-    for (const dk of ['desk-cushion', 'desk-lamp', 'desk-fern', 'desk-kettle', 'desk-cat']) {
+    for (const dk of ['desk-cushion', 'desk-lamp', 'desk-fern', 'desk-kettle', 'desk-cat', 'desk-vinyl']) {
       const node = this.neneSvg.querySelector(`#ov-${dk}`) as SVGGElement;
       if (node) this.ovDeskPropList.push([dk, node]);
     }
@@ -944,6 +1011,7 @@ export class SvgRenderer implements Renderer {
     this.mukaTR = this.mukaSvg.querySelector('#ov-muka-tr') as SVGCircleElement;
     this.mukaWrench = this.mukaSvg.querySelector('#ov-muka-wrench') as SVGGElement;
     this.mukaBowtie = this.mukaSvg.querySelector('#ov-muka-bowtie') as SVGGElement;
+    this.mukaScarf = this.mukaSvg.querySelector('#ov-muka-scarf') as SVGGElement;
     this.mukaCrown = this.mukaSvg.querySelector('#ov-muka-crown') as SVGGElement;
     this.mukaBeanie = this.mukaSvg.querySelector('#ov-muka-beanie') as SVGGElement;
     this.mukaScoreGroup = this.mukaSvg.querySelector('#ov-muka-scoreboard') as SVGGElement;
@@ -1029,6 +1097,24 @@ export class SvgRenderer implements Renderer {
     this.applyOutfitDom();
   }
 
+  public setSpeaking(speaking: boolean): void {
+    const next = Boolean(speaking);
+    if (next === this.speaking) return;
+    this.speaking = next;
+    this.lastMouthKey = '';
+  }
+
+  public setScale(scale: number): void {
+    const clamped = Number.isFinite(scale) ? Math.max(0.75, Math.min(1.25, scale)) : 1;
+    if (Math.abs(clamped - this.avatarScale) < 1e-4) return;
+    this.avatarScale = clamped;
+    for (let idx = 0; idx < this.mukaSegs.length; idx++) {
+      const ptIdx = 6 - idx;
+      const r = (7.8 - (ptIdx - 1) * 0.45) * clamped;
+      this.mukaSegs[idx].setAttribute('r', r.toFixed(2));
+    }
+  }
+
   public setScoreboard(text: string | null): void {
     this.scoreboardText = text || null;
   }
@@ -1048,16 +1134,19 @@ export class SvgRenderer implements Renderer {
     const outer = resolveOuterwear(o);
     const coatOn = outer === 'winter-coat';
     const cardiganOn = outer === 'cardigan-knit';
+    const flannelOn = outer === 'flannel-plaid';
     const blanketOn = Boolean(o?.blanket);
     const scarfOn = o?.neck === 'scarf';
     const beanieOn = o?.head === 'beanie';
     const beretOn = o?.head === 'beret';
     const hasStarPin = o?.head === 'star-pin' || o?.head === 'star-clip';
     const hasRibbon = o?.head === 'hair-ribbon';
+    const faceItem = resolveFaceAccessory(o);
 
     this.ovOutfitScarf.setAttribute('visibility', scarfOn ? 'visible' : 'hidden');
     this.ovOutfitCoat.setAttribute('visibility', coatOn ? 'visible' : 'hidden');
     this.ovOutfitCardigan.setAttribute('visibility', cardiganOn ? 'visible' : 'hidden');
+    this.ovOutfitFlannel?.setAttribute('visibility', flannelOn ? 'visible' : 'hidden');
     this.ovHoodieBase.setAttribute('visibility', coatOn ? 'hidden' : 'visible');
     this.ovHoodieDetails.setAttribute('visibility', coatOn || blanketOn ? 'hidden' : 'visible');
     this.ovOutfitBlanket.setAttribute('visibility', blanketOn ? 'visible' : 'hidden');
@@ -1071,15 +1160,17 @@ export class SvgRenderer implements Renderer {
       'visibility',
       hasStarPin || hasRibbon || beanieOn || beretOn ? 'hidden' : 'visible'
     );
+    this.ovBlushBandaid?.setAttribute('visibility', faceItem === 'blush-bandaid' ? 'visible' : 'hidden');
+    // Lift headphone headband slightly when worn over beanie so earcups never clip the cuff.
+    this.ovHpOn?.setAttribute(
+      'transform',
+      beanieOn ? 'translate(75 58) scale(1.05 1.04) translate(-75 -60)' : ''
+    );
 
     const pal = resolveHoodiePalette(o);
     const sleeveColor = resolveSleeveColor(o);
     const sleepSleeveColor = resolveSleepSleeveColor(o);
-    const cuffColor = coatOn
-      ? WARDROBE_PALETTES['winter-coat'].trim
-      : cardiganOn
-        ? WARDROBE_PALETTES['cardigan-knit'].trim
-        : '#C47B5E';
+    const cuffColor = resolveCuffColor(o);
 
     this.ovHoodieTop?.setAttribute('stop-color', pal.top);
     this.ovHoodieBot?.setAttribute('stop-color', pal.bot);
@@ -1104,6 +1195,7 @@ export class SvgRenderer implements Renderer {
 
     const hasBowtie = o?.muka === 'muka-bowtie' || o?.muka === 'bowtie';
     this.mukaBowtie?.setAttribute('visibility', hasBowtie ? 'visible' : 'hidden');
+    this.mukaScarf?.setAttribute('visibility', o?.muka === 'muka-scarf' ? 'visible' : 'hidden');
     this.mukaCrown?.setAttribute('visibility', o?.muka === 'muka-crown' ? 'visible' : 'hidden');
     this.mukaBeanie?.setAttribute('visibility', o?.muka === 'muka-beanie' ? 'visible' : 'hidden');
 
@@ -1214,12 +1306,18 @@ export class SvgRenderer implements Renderer {
       this.lastHpNeck = hpNeckVis;
     }
 
-    const outfitGlasses = this.outfit?.head === 'glasses-round';
+    const faceItem = resolveFaceAccessory(this.outfit);
+    const outfitHalf = faceItem === 'glasses-half';
+    const outfitGlasses = faceItem === 'glasses-round';
     const poseGlasses = pose === 'read' || pose === 'inspect';
-    const glassesMode = outfitGlasses ? 'outfit' : poseGlasses ? 'pose' : 'none';
+    const glassesMode = outfitHalf ? 'half' : outfitGlasses ? 'outfit' : poseGlasses ? 'pose' : 'none';
     if (this.lastGlassesMode !== glassesMode) {
-      this.ovGlasses.setAttribute('visibility', glassesMode === 'none' ? 'hidden' : 'visible');
-      if (glassesMode !== 'none') {
+      this.ovGlassesHalf?.setAttribute('visibility', glassesMode === 'half' ? 'visible' : 'hidden');
+      this.ovGlasses.setAttribute(
+        'visibility',
+        glassesMode === 'outfit' || glassesMode === 'pose' ? 'visible' : 'hidden'
+      );
+      if (glassesMode === 'outfit' || glassesMode === 'pose') {
         const stroke = glassesMode === 'outfit' ? ACCESSORY_PALETTES['glasses-round'].frame : '#C89E60';
         this.ovGlL.setAttribute('stroke', stroke);
         this.ovGlR.setAttribute('stroke', stroke);
@@ -1275,56 +1373,68 @@ export class SvgRenderer implements Renderer {
       this.lastEyeMode = eyeMode;
     }
 
-    const mouthKey =
+    const baseMouthKey =
       frame.expr === 'yawn' || pose === 'stretch'
         ? 'yawn'
         : frame.expr === 'surprised' || pose === 'held' || pose === 'fall'
           ? 'surprised'
           : frame.expr;
+    let talkSuffix = '';
+    if (this.speaking && baseMouthKey !== 'yawn' && baseMouthKey !== 'sleep') {
+      const talkWave = Math.sin(t * 22) + 0.5 * Math.sin(t * 37);
+      talkSuffix = talkWave > 0.35 ? ':talk-a' : talkWave < -0.25 ? ':talk-o' : '';
+    }
+    const mouthKey = baseMouthKey + talkSuffix;
     if (this.lastMouthKey !== mouthKey) {
       this.ovMouth.setAttribute('fill', 'none');
-      if (mouthKey === 'yawn') {
+      if (talkSuffix === ':talk-a') {
+        this.ovMouth.setAttribute('d', 'M71 79.5 Q75 85.5 79 79.5 Q75 78.2 71 79.5 Z');
+        this.ovMouth.setAttribute('fill', '#D67C76');
+      } else if (talkSuffix === ':talk-o') {
+        this.ovMouth.setAttribute('d', 'M75 78.6 A2.4 2.7 0 1 0 75 84 A2.4 2.7 0 1 0 75 78.6 Z');
+        this.ovMouth.setAttribute('fill', '#D67C76');
+      } else if (baseMouthKey === 'yawn') {
         this.ovMouth.setAttribute('d', 'M75 76 A3.5 5 0 1 0 75 86 A3.5 5 0 1 0 75 76 Z');
         this.ovMouth.setAttribute('fill', '#D67C76');
         this.ovBlush.setAttribute('opacity', '0.72');
         this.ovBrowL.setAttribute('d', 'M53 54 Q60 51.5 67 54.5');
         this.ovBrowR.setAttribute('d', 'M83 54.5 Q90 51.5 97 54');
-      } else if (mouthKey === 'happy' || mouthKey === 'sparkle') {
+      } else if (baseMouthKey === 'happy' || baseMouthKey === 'sparkle') {
         this.ovMouth.setAttribute('d', 'M69 79 Q75 86 81 79');
-        this.ovBlush.setAttribute('opacity', mouthKey === 'sparkle' ? '0.94' : '0.9');
+        this.ovBlush.setAttribute('opacity', baseMouthKey === 'sparkle' ? '0.94' : '0.9');
         this.ovBrowL.setAttribute('d', 'M53 52.5 Q60 49.5 67 52.5');
         this.ovBrowR.setAttribute('d', 'M83 52.5 Q90 49.5 97 52.5');
-      } else if (mouthKey === 'error') {
+      } else if (baseMouthKey === 'error') {
         this.ovMouth.setAttribute('d', 'M69 82 Q72 79 75 81 Q78 83 81 80');
         this.ovBlush.setAttribute('opacity', '0.88');
         this.ovBrowL.setAttribute('d', 'M53 55.5 L67 51.5');
         this.ovBrowR.setAttribute('d', 'M97 55.5 L83 51.5');
-      } else if (mouthKey === 'surprised') {
+      } else if (baseMouthKey === 'surprised') {
         this.ovMouth.setAttribute('d', 'M73 81 Q75 85 77 81');
         this.ovBlush.setAttribute('opacity', '0.82');
         this.ovBrowL.setAttribute('d', 'M53 51.5 Q60 48.5 67 51.5');
         this.ovBrowR.setAttribute('d', 'M83 51.5 Q90 48.5 97 51.5');
-      } else if (mouthKey === 'smug') {
+      } else if (baseMouthKey === 'smug') {
         this.ovMouth.setAttribute('d', 'M70 81 Q76 83 82 78.5');
         this.ovBlush.setAttribute('opacity', '0.68');
         this.ovBrowL.setAttribute('d', 'M53 54.5 L67 56');
         this.ovBrowR.setAttribute('d', 'M83 55 Q90 51 97 52.5');
-      } else if (mouthKey === 'curious') {
+      } else if (baseMouthKey === 'curious') {
         this.ovMouth.setAttribute('d', 'M73 80.5 Q75 83.2 77 80.5');
         this.ovBlush.setAttribute('opacity', '0.6');
         this.ovBrowL.setAttribute('d', 'M53 55 Q60 53.5 67 55');
         this.ovBrowR.setAttribute('d', 'M83 53 Q90 49.5 97 52');
-      } else if (mouthKey === 'drowsy') {
+      } else if (baseMouthKey === 'drowsy') {
         this.ovMouth.setAttribute('d', 'M72 80.5 Q75 82.5 78 80.5');
         this.ovBlush.setAttribute('opacity', '0.68');
         this.ovBrowL.setAttribute('d', 'M53 55.5 Q60 55 67 56');
         this.ovBrowR.setAttribute('d', 'M83 56 Q90 55 97 55.5');
-      } else if (mouthKey === 'sleep') {
+      } else if (baseMouthKey === 'sleep') {
         this.ovMouth.setAttribute('d', 'M72 80 Q75 83 78 80');
         this.ovBlush.setAttribute('opacity', '0.72');
         this.ovBrowL.setAttribute('d', 'M53 55.5 Q60 54.5 67 55.5');
         this.ovBrowR.setAttribute('d', 'M83 55.5 Q90 54.5 97 55.5');
-      } else if (mouthKey === 'focused') {
+      } else if (baseMouthKey === 'focused') {
         this.ovMouth.setAttribute('d', 'M71 80.5 Q75 82 79 80.5');
         this.ovBlush.setAttribute('opacity', '0.58');
         this.ovBrowL.setAttribute('d', 'M53 53.5 L67 55.5');
@@ -1428,6 +1538,13 @@ export class SvgRenderer implements Renderer {
       'transform',
       `translate(75 18) rotate(${this.ahogeLag.toFixed(2)}) translate(-75 -18)`
     );
+    if (scarfOn && this.ovScarfTail) {
+      const scarfSway = Math.max(-14, Math.min(14, this.hairLag * 0.9 + Math.sin(t * 2.3) * 1.8));
+      this.ovScarfTail.setAttribute(
+        'transform',
+        `translate(89 104) rotate(${scarfSway.toFixed(1)}) translate(-89 -104)`
+      );
+    }
 
     // Smooth target limb angles to avoid abrupt pose-change pops
     let tLegL = 0;
@@ -1514,8 +1631,11 @@ export class SvgRenderer implements Renderer {
     );
 
     if (propKey === 'type') {
-      this.ovTypeL.setAttribute('transform', `translate(0 ${(Math.sin(t * 16) * 2).toFixed(1)})`);
-      this.ovTypeR.setAttribute('transform', `translate(0 ${(Math.sin(t * 16 + Math.PI) * 2).toFixed(1)})`);
+      const burst = 0.55 + 0.45 * Math.sin(t * 2.7 + Math.sin(t * 1.1));
+      const yl = Math.sin(t * 17) * 2.2 * burst;
+      const yr = Math.sin(t * 17 + Math.PI * 0.92) * 2.2 * burst;
+      this.ovTypeL.setAttribute('transform', `translate(0 ${yl.toFixed(1)})`);
+      this.ovTypeR.setAttribute('transform', `translate(0 ${yr.toFixed(1)})`);
     } else if (propKey === 'knock') {
       const tap = Math.sin(t * Math.PI * 8) * 14;
       this.ovKnockArm.setAttribute('transform', `translate(102 104) rotate(${tap.toFixed(1)}) translate(-102 -104)`);
@@ -1526,7 +1646,7 @@ export class SvgRenderer implements Renderer {
     }
 
     const activeLook = this.lookTarget ?? this.cursor;
-    const look = headLook(frame, activeLook);
+    const look = headLook(frame, activeLook, { scale: this.avatarScale });
     let headRot = Math.sin(t * 1.2) * 1.8;
     if (pose === 'peek') headRot = 20;
     else if (pose === 'think') headRot = -7 + Math.sin(t * 1.5) * 1.5;
@@ -1548,7 +1668,7 @@ export class SvgRenderer implements Renderer {
       py = -1.4;
     } else if (activeLook) {
       const dx = (activeLook.x - frame.pos.x) * flipSign;
-      const dy = activeLook.y - (frame.pos.y - 82);
+      const dy = activeLook.y - (frame.pos.y - 82 * this.avatarScale);
       px = Math.max(-2.2, Math.min(2.2, dx / 120));
       py = Math.max(-1.6, Math.min(1.6, dy / 140));
     }
@@ -1563,12 +1683,16 @@ export class SvgRenderer implements Renderer {
 
     this.neneEl.classList.toggle('dragging', pose === 'held');
     const FOOT_INSET = 9.6;
-    const offsetY = pose === 'hang' ? -11 : -ACTOR_BOX.height;
+    const s = this.avatarScale;
+    const offsetY =
+      pose === 'hang'
+        ? -11 - ACTOR_BOX.height * (1 - s) * 0.5
+        : -ACTOR_BOX.height * (1 + s) * 0.5;
     const targetClimbShift =
       pose === 'climb'
         ? frame.rotation > 0
-          ? -(ACTOR_BOX.halfW + FOOT_INSET)
-          : ACTOR_BOX.halfW + FOOT_INSET
+          ? -(ACTOR_BOX.halfW + FOOT_INSET) * s
+          : (ACTOR_BOX.halfW + FOOT_INSET) * s
         : 0;
     this.smoothClimbShiftX =
       this.hasDrawn && !isTransfer
@@ -1588,11 +1712,12 @@ export class SvgRenderer implements Renderer {
     this.lastRot = this.smoothRot;
     this.hasDrawn = true;
 
-    const knockScale = frame.behavior === 'tap-glass' && frame.pose === 'knock' ? ' scale(1.15)' : '';
+    const totalScale = (frame.behavior === 'tap-glass' && frame.pose === 'knock' ? 1.15 : 1) * s;
+    const scaleSuffix = Math.abs(totalScale - 1) > 0.002 ? ` scale(${totalScale.toFixed(3)})` : '';
     this.neneEl.style.transform =
       Math.abs(this.smoothRot) > 0.1
-        ? `translate3d(${nx}px, ${ny}px, 0) rotate(${this.smoothRot.toFixed(1)}deg)${knockScale}`
-        : `translate3d(${nx}px, ${ny}px, 0)${knockScale}`;
+        ? `translate3d(${nx}px, ${ny}px, 0) rotate(${this.smoothRot.toFixed(1)}deg)${scaleSuffix}`
+        : `translate3d(${nx}px, ${ny}px, 0)${scaleSuffix}`;
 
     // Desk props only appear while grounded and stationary (never skate along during walk/drag/transfer).
     const deskVis = grounded && !MOVING_POSES.has(pose) && !isTransfer;
@@ -1600,6 +1725,10 @@ export class SvgRenderer implements Renderer {
       this.ovDeskGroup.setAttribute('visibility', deskVis ? 'visible' : 'hidden');
       this.ovDeskGroup.style.display = deskVis ? '' : 'none';
       this.lastDeskVis = deskVis;
+    }
+    if (deskVis && this.outfit?.desk === 'desk-vinyl' && this.ovDeskVinylDisc) {
+      this.vinylAngle = (this.vinylAngle + safeDt * 110) % 360;
+      this.ovDeskVinylDisc.setAttribute('transform', `translate(14 11) rotate(${this.vinylAngle.toFixed(1)})`);
     }
 
     this.drawMuka(frame, snap, t, safeDt);
@@ -1954,10 +2083,10 @@ export class SvgRenderer implements Renderer {
     if (!pts || pts.length < 7) return;
     this.lastMukaPoints = pts;
 
-    const headSpeed =
-      this.prevMukaHead && dt > 1e-4
-        ? Math.hypot(pts[0].x - this.prevMukaHead.x, pts[0].y - this.prevMukaHead.y) / dt
-        : 0;
+    const headDs = this.prevMukaHead
+      ? Math.hypot(pts[0].x - this.prevMukaHead.x, pts[0].y - this.prevMukaHead.y)
+      : 0;
+    const headSpeed = dt > 1e-4 ? headDs / dt : 0;
     if (!this.prevMukaHead) {
       this.prevMukaHead = { x: pts[0].x, y: pts[0].y };
     } else {
@@ -2001,11 +2130,18 @@ export class SvgRenderer implements Renderer {
       this.lastScoreText = score;
     }
 
+    const s = this.avatarScale;
     const speedNorm = Math.max(0, Math.min(1, (headSpeed - 4) / 70));
     const legSpeed = mMode === 'curl' ? 1.5 : mMode === 'scurry' ? 14 : 3 + speedNorm * 10;
-    const legAmp = mMode === 'curl' ? 1.1 : 1.4 + speedNorm * 2.4;
-    this.mukaLegPhase += dt * legSpeed;
-    const segLen = mMode === 'curl' ? 4.2 : 6.4;
+    const legAmp = (mMode === 'curl' ? 1.1 : 1.4 + speedNorm * 2.5) * s;
+    if (mMode === 'curl') {
+      this.mukaLegPhase += dt * 1.5;
+    } else if (headDs > 0.15) {
+      this.mukaLegPhase += headDs / (5.6 * s);
+    } else {
+      this.mukaLegPhase += dt * legSpeed;
+    }
+    const segLen = (mMode === 'curl' ? 4.2 : 6.4) * s;
 
     // Twin rear tail cerci anchored to tail segment (pts[6])
     const tail = pts[6];
@@ -2042,35 +2178,38 @@ export class SvgRenderer implements Renderer {
       const sinA = Math.sin(ang);
       const perpX = -sinA;
       const perpY = cosA;
-      const r = 7.8 - (ptIdx - 1) * 0.45;
+      const r = (7.8 - (ptIdx - 1) * 0.45) * s;
 
       this.mukaSegs[idx].setAttribute('cx', p.x.toFixed(1));
       this.mukaSegs[idx].setAttribute('cy', p.y.toFixed(1));
 
-      const sx1 = p.x - cosA * 2.1 - perpX * (r * 0.45);
-      const sy1 = p.y - sinA * 2.1 - perpY * (r * 0.45);
+      const sx1 = p.x - cosA * 2.1 * s - perpX * (r * 0.45);
+      const sy1 = p.y - sinA * 2.1 * s - perpY * (r * 0.45);
       const scx = p.x - perpX * (r * 0.65);
       const scy = p.y - perpY * (r * 0.65);
-      const sx2 = p.x + cosA * 2.1 - perpX * (r * 0.45);
-      const sy2 = p.y + sinA * 2.1 - perpY * (r * 0.45);
+      const sx2 = p.x + cosA * 2.1 * s - perpX * (r * 0.45);
+      const sy2 = p.y + sinA * 2.1 * s - perpY * (r * 0.45);
       this.mukaStripes[idx].setAttribute(
         'd',
         `M${sx1.toFixed(1)} ${sy1.toFixed(1)} Q${scx.toFixed(1)} ${scy.toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)}`
       );
 
       this.mukaSpecs[idx].setAttribute('cx', (p.x - perpX * (r * 0.35)).toFixed(1));
-      this.mukaSpecs[idx].setAttribute('cy', (p.y - perpY * (r * 0.35) - 1.2).toFixed(1));
+      this.mukaSpecs[idx].setAttribute('cy', (p.y - perpY * (r * 0.35) - 1.2 * s).toFixed(1));
 
-      const swing = Math.sin(this.mukaLegPhase - ptIdx * 0.9) * legAmp;
+      const wave = this.mukaLegPhase - ptIdx * 0.72;
+      const swing = Math.sin(wave) * legAmp;
+      const liftL = mMode === 'curl' ? 0 : Math.max(0, Math.cos(wave)) * 1.1 * s;
+      const liftR = mMode === 'curl' ? 0 : Math.max(0, Math.cos(wave + Math.PI)) * 1.1 * s;
       const ll = this.mukaLegs[idx * 2];
       const lr = this.mukaLegs[idx * 2 + 1];
 
       const hipLX = p.x + perpX * (r * 0.65);
       const hipLY = p.y + perpY * (r * 0.65);
-      const kneeLX = hipLX + perpX * (segLen * 0.62) + cosA * (swing * 0.7 + 1.4);
-      const kneeLY = hipLY + perpY * (segLen * 0.62) + sinA * (swing * 0.7 + 1.4);
-      const footLX = kneeLX + perpX * (segLen * 0.55) + cosA * (swing - 1.2);
-      const footLY = kneeLY + perpY * (segLen * 0.55) + sinA * (swing - 1.2);
+      const kneeLX = hipLX + perpX * (segLen * 0.62) + cosA * (swing * 0.7 + 1.4 * s);
+      const kneeLY = hipLY + perpY * (segLen * 0.62) + sinA * (swing * 0.7 + 1.4 * s) - liftL * 0.5;
+      const footLX = kneeLX + perpX * (segLen * 0.55) + cosA * (swing - 1.2 * s);
+      const footLY = kneeLY + perpY * (segLen * 0.55) + sinA * (swing - 1.2 * s) - liftL;
       ll.setAttribute(
         'd',
         `M${hipLX.toFixed(1)} ${hipLY.toFixed(1)} L${kneeLX.toFixed(1)} ${kneeLY.toFixed(1)} L${footLX.toFixed(1)} ${footLY.toFixed(1)}`
@@ -2078,10 +2217,10 @@ export class SvgRenderer implements Renderer {
 
       const hipRX = p.x - perpX * (r * 0.65);
       const hipRY = p.y - perpY * (r * 0.65);
-      const kneeRX = hipRX - perpX * (segLen * 0.62) - cosA * (swing * 0.7 - 1.4);
-      const kneeRY = hipRY - perpY * (segLen * 0.62) - sinA * (swing * 0.7 - 1.4);
-      const footRX = kneeRX - perpX * (segLen * 0.55) - cosA * (swing + 1.2);
-      const footRY = kneeRY - perpY * (segLen * 0.55) - sinA * (swing + 1.2);
+      const kneeRX = hipRX - perpX * (segLen * 0.62) - cosA * (swing * 0.7 - 1.4 * s);
+      const kneeRY = hipRY - perpY * (segLen * 0.62) - sinA * (swing * 0.7 - 1.4 * s) - liftR * 0.5;
+      const footRX = kneeRX - perpX * (segLen * 0.55) - cosA * (swing + 1.2 * s);
+      const footRY = kneeRY - perpY * (segLen * 0.55) - sinA * (swing + 1.2 * s) - liftR;
       lr.setAttribute(
         'd',
         `M${hipRX.toFixed(1)} ${hipRY.toFixed(1)} L${kneeRX.toFixed(1)} ${kneeRY.toFixed(1)} L${footRX.toFixed(1)} ${footRY.toFixed(1)}`
@@ -2090,7 +2229,11 @@ export class SvgRenderer implements Renderer {
 
     const head = pts[0];
     const tilt = Math.sin(t * 3) * 5;
-    this.mukaHead.setAttribute('transform', `translate(${head.x.toFixed(1)} ${head.y.toFixed(1)}) rotate(${tilt.toFixed(1)})`);
+    const headScale = Math.abs(s - 1) > 0.002 ? ` scale(${s.toFixed(2)})` : '';
+    this.mukaHead.setAttribute(
+      'transform',
+      `translate(${head.x.toFixed(1)} ${head.y.toFixed(1)}) rotate(${tilt.toFixed(1)})${headScale}`
+    );
 
     const aw = Math.sin(t * 4.5) * 2.2;
     this.mukaAL.setAttribute('d', `M-3 -7 C-6 -13, ${(-9 + aw).toFixed(1)} -14, ${(-9 + aw).toFixed(1)} -14`);
@@ -2106,10 +2249,11 @@ export class SvgRenderer implements Renderer {
   }
 
   public hitTest(p: Vec): 'nene' | 'muka' | null {
+    const s = this.avatarScale;
     // Per-segment radial hit-test avoids full-chain AABB click-swallowing when stretched diagonally.
     for (let i = 0; i < this.lastMukaPoints.length; i++) {
       const pt = this.lastMukaPoints[i];
-      const radius = i === 0 ? 14 : 12;
+      const radius = (i === 0 ? 14 : 12) * s;
       if (Math.hypot(p.x - pt.x, p.y - pt.y) <= radius) {
         return 'muka';
       }
@@ -2127,7 +2271,7 @@ export class SvgRenderer implements Renderer {
       const dy = p.y - cy;
       const lx = dx * cosR - dy * sinR;
       const ly = dx * sinR + dy * cosR;
-      if (Math.abs(lx) <= w * 0.5 && Math.abs(ly) <= h * 0.5) {
+      if (Math.abs(lx) <= w * 0.5 * s && Math.abs(ly) <= h * 0.5 * s) {
         return 'nene';
       }
     }

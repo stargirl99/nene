@@ -59,6 +59,18 @@ export const WARDROBE_PALETTES = {
     tip: '#E2AE68',
     innerTee: '#E6E0F0',
   },
+  'hoodie-matcha': {
+    main: '#4A6652',
+    dark: '#334A3A',
+    top: '#5A7B63',
+    bot: '#364E3D',
+    collar: '#2E4334',
+    sleeve: '#425C49',
+    sleepSleeve: '#3D5544',
+    drawstring: '#EFE6D4',
+    tip: '#E2AE68',
+    innerTee: '#EFE6D4',
+  },
   'winter-coat': {
     main: '#4B3A3F',
     dark: '#35282C',
@@ -83,6 +95,19 @@ export const WARDROBE_PALETTES = {
     seam: '#7C6550',
     button: '#5E4230',
   },
+  'flannel-plaid': {
+    main: '#8D423A',
+    dark: '#5E2B27',
+    top: '#9E4B42',
+    bot: '#6B302B',
+    collar: '#5E2B27',
+    sleeve: '#7F3B34',
+    sleepSleeve: '#70332D',
+    trim: '#323A4E',
+    stripe: '#D9A45B',
+    seam: '#242938',
+    button: '#EAE0D0',
+  },
 };
 
 export const ACCESSORY_PALETTES = {
@@ -92,10 +117,13 @@ export const ACCESSORY_PALETTES = {
   'star-pin': { main: '#E7B973', glint: '#FFF6DE' },
   beret: { main: '#7B4750', dark: '#5A3139', stem: '#42232A' },
   'glasses-round': { frame: '#8A5D3B', bridge: '#C89E60', lens: '#E9DEC9' },
+  'glasses-half': { frame: '#3C465E', bridge: '#D9A45B', lens: '#E9DEC9' },
+  'blush-bandaid': { base: '#EED6BE', pad: '#F7E7D5', dot: '#C49A78' },
   'hair-ribbon': { main: '#C97A5C', dark: '#A65D44', knot: '#E7B973' },
   'muka-bowtie': { main: '#C97A5C', knot: '#D9A45B' },
   'muka-crown': { main: '#E7B973', gem: '#C97A5C' },
   'muka-beanie': { dome: '#7EA88C', brim: '#EAE0D0', pom: '#D9A45B' },
+  'muka-scarf': { main: '#C97A5C', dark: '#A65D44', stripe: '#E7B973', fringe: '#EAE0D0' },
 };
 
 export const MUKA_SKIN_PALETTES = {
@@ -174,21 +202,27 @@ export const SWATCH_COLORS = {
   'star-pin': ['#E7B973', '#FFF6DE'],
   beret: ['#7B4750', '#5A3139'],
   'glasses-round': ['#8A5D3B', '#C89E60'],
+  'glasses-half': ['#3C465E', '#D9A45B'],
+  'blush-bandaid': ['#EED6BE', '#DF887C'],
   'hair-ribbon': ['#C97A5C', '#E7B973'],
   'hoodie-sage': ['#3E5549', '#7EA88C'],
   'hoodie-cream': ['#D9CEBC', '#6F5F50'],
   'hoodie-berry': ['#59384D', '#D4747C'],
   'hoodie-midnight': ['#2E2B4A', '#C7B8EA'],
+  'hoodie-matcha': ['#4A6652', '#EFE6D4'],
   'winter-coat': ['#4B3A3F', '#EAE0D0'],
   'cardigan-knit': ['#C8B498', '#8A6B52'],
+  'flannel-plaid': ['#8D423A', '#323A4E'],
   'muka-bowtie': ['#C97A5C', '#D9A45B'],
   'muka-crown': ['#E7B973', '#C97A5C'],
   'muka-beanie': ['#7EA88C', '#EAE0D0'],
+  'muka-scarf': ['#C97A5C', '#E7B973'],
   'desk-cushion': ['#C97A5C', '#D9A45B'],
   'desk-lamp': ['#D9A45B', '#FFE8B6'],
   'desk-fern': ['#7EA88C', '#C97A5C'],
   'desk-kettle': ['#89A3C7', '#D9A45B'],
   'desk-cat': ['#E5D8C3', '#D9A45B'],
+  'desk-vinyl': ['#7E5238', '#D9A45B'],
   'muka-jade': ['#5E8E72', '#E4C680'],
   'muka-matcha': ['#5E8E72', '#E4C680'],
   'muka-indigo': ['#505E8C', '#B8C9EB'],
@@ -209,6 +243,24 @@ export function resolveOuterwear(outfit) {
   if (outfit.outerwear === 'cardigan-knit') {
     return 'cardigan-knit';
   }
+  if (outfit.outerwear === 'flannel-plaid') {
+    return 'flannel-plaid';
+  }
+  return null;
+}
+
+export function resolveFaceAccessory(outfit) {
+  if (!outfit) return null;
+  if (
+    outfit.face === 'glasses-round' ||
+    outfit.face === 'glasses-half' ||
+    outfit.face === 'blush-bandaid'
+  ) {
+    return outfit.face;
+  }
+  if (outfit.head === 'glasses-round') {
+    return 'glasses-round';
+  }
   return null;
 }
 
@@ -218,9 +270,9 @@ export function resolveHoodiePalette(outfit) {
 }
 
 export function resolveCollarColor(outfit) {
-  if (resolveOuterwear(outfit) === 'winter-coat') {
-    return WARDROBE_PALETTES['winter-coat'].collar;
-  }
+  const outer = resolveOuterwear(outfit);
+  if (outer === 'winter-coat') return WARDROBE_PALETTES['winter-coat'].collar;
+  if (outer === 'flannel-plaid') return WARDROBE_PALETTES['flannel-plaid'].collar;
   return resolveHoodiePalette(outfit).collar;
 }
 
@@ -228,6 +280,7 @@ export function resolveSleeveColor(outfit) {
   const outer = resolveOuterwear(outfit);
   if (outer === 'winter-coat') return WARDROBE_PALETTES['winter-coat'].sleeve;
   if (outer === 'cardigan-knit') return WARDROBE_PALETTES['cardigan-knit'].sleeve;
+  if (outer === 'flannel-plaid') return WARDROBE_PALETTES['flannel-plaid'].sleeve;
   return resolveHoodiePalette(outfit).sleeve;
 }
 
@@ -235,7 +288,16 @@ export function resolveSleepSleeveColor(outfit) {
   const outer = resolveOuterwear(outfit);
   if (outer === 'winter-coat') return WARDROBE_PALETTES['winter-coat'].sleepSleeve;
   if (outer === 'cardigan-knit') return WARDROBE_PALETTES['cardigan-knit'].sleepSleeve;
+  if (outer === 'flannel-plaid') return WARDROBE_PALETTES['flannel-plaid'].sleepSleeve;
   return resolveHoodiePalette(outfit).sleepSleeve;
+}
+
+export function resolveCuffColor(outfit) {
+  const outer = resolveOuterwear(outfit);
+  if (outer === 'winter-coat') return WARDROBE_PALETTES['winter-coat'].trim;
+  if (outer === 'cardigan-knit') return WARDROBE_PALETTES['cardigan-knit'].trim;
+  if (outer === 'flannel-plaid') return WARDROBE_PALETTES['flannel-plaid'].trim;
+  return '#C47B5E';
 }
 
 export function resolveMukaSkinPalette(outfit) {

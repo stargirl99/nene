@@ -63,7 +63,9 @@ function makeFakeAudioContext() {
       nodes.push(f);
       return f;
     },
+    createBufferCalls: 0,
     createBuffer(ch, len) {
+      this.createBufferCalls += 1;
       const data = new Float32Array(len);
       return { getChannelData: () => data };
     },
@@ -144,5 +146,11 @@ test('createVoice disconnects filter and gain nodes on cancel/onended and knock 
   for (const n of knockNodes) {
     assert.equal(n.disconnected, true, 'knock filter/gain/source must disconnect onended');
   }
+
+  // Repeated knocks reuse the cached AudioBuffer
+  const beforeSecondKnock = ctx.createBufferCalls;
+  voice.playDoubleKnock();
+  voice.playDoubleKnock();
+  assert.equal(ctx.createBufferCalls, beforeSecondKnock, 'double knock must reuse cached noise buffer');
 });
 

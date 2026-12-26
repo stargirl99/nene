@@ -111,17 +111,17 @@ export const POSES: Record<PoseId, PoseDef> = {
 
   sit: {
     base: {
-      thighL: [-85, 10, 0],
-      thighR: [-85, -10, 0],
-      shinL: [80, 0, 0],
-      shinR: [80, 0, 0],
+      thighL: [-66, 12, -6],
+      thighR: [-66, -12, 6],
+      shinL: [60, 0, 0],
+      shinR: [60, 0, 0],
       upperArmL: [-28, 0, -14],
       upperArmR: [-28, 0, 14],
       forearmL: [-24, 0, 0],
       forearmR: [-24, 0, 0],
     },
     hz: 0.45,
-    hipsY: -14,
+    hipsY: -13,
     cycle: (p) => ({
       head: [Math.sin(p * 0.7) * 1.8, Math.sin(p * 0.4) * 3, Math.sin(p) * 1.8],
     }),
@@ -129,20 +129,20 @@ export const POSES: Record<PoseId, PoseDef> = {
 
   'sit-ledge': {
     base: {
-      thighL: [-85, 8, 0],
-      thighR: [-85, -8, 0],
+      thighL: [-68, 10, -6],
+      thighR: [-68, -10, 6],
       upperArmL: [-25, 0, -16],
       upperArmR: [-25, 0, 16],
       forearmL: [-20, 0, 0],
       forearmR: [-20, 0, 0],
     },
-    hipsY: -14,
+    hipsY: -13,
     hz: 1.1,
     cycle: (p) => {
       const swing = Math.sin(p) * 12;
       return {
-        shinL: [78 + swing, 0, 0],
-        shinR: [78 - swing, 0, 0],
+        shinL: [62 + swing, 0, 0],
+        shinR: [62 - swing, 0, 0],
         footL: [swing * 0.4, 0, 0],
         footR: [-swing * 0.4, 0, 0],
       };
@@ -161,12 +161,17 @@ export const POSES: Record<PoseId, PoseDef> = {
     hz: 8.0,
     prop: 'keyboard',
     headphones: true,
-    cycle: (p) => ({
-      handL: [Math.sin(p) * 8, 0, 0],
-      handR: [Math.sin(p + Math.PI) * 8, 0, 0],
-      forearmL: [-40 + Math.sin(p) * 4, 0, 0],
-      forearmR: [-40 + Math.sin(p + Math.PI) * 4, 0, 0],
-    }),
+    cycle: (p) => {
+      // Variable typing burst envelope avoids mechanical metronome oscillation.
+      const wave = Math.sin(p * 0.19) + 0.42 * Math.sin(p * 0.47 + 0.9);
+      const burst = 0.25 + 0.75 * Math.max(0, Math.min(1, wave * 0.65 + 0.55));
+      return {
+        handL: [Math.sin(p) * 9 * burst, 0, 0],
+        handR: [Math.sin(p + Math.PI * 0.85) * 9 * burst, 0, 0],
+        forearmL: [-40 + Math.sin(p) * 4.5 * burst, 0, 0],
+        forearmR: [-40 + Math.sin(p + Math.PI * 0.85) * 4.5 * burst, 0, 0],
+      };
+    },
   },
 
   think: {
@@ -262,111 +267,113 @@ export const POSES: Record<PoseId, PoseDef> = {
 
   flustered: {
     base: {
-      upperArmL: [-76, 18, -24],
-      upperArmR: [-76, -18, 24],
-      forearmL: [-54, 0, 14],
-      forearmR: [-54, 0, -14],
+      upperArmL: [-72, 16, -32],
+      upperArmR: [-72, -16, 32],
+      forearmL: [-52, 0, 14],
+      forearmR: [-52, 0, -14],
+      head: [-4, 0, 0],
     },
     hz: 8.5,
     expr: 'error',
     cycle: (p) => {
       const s = Math.sin(p);
       return {
-        head: [4, 0, s * 3.5],
-        forearmL: [-54 + s * 8, 0, 14],
-        forearmR: [-54 - s * 8, 0, -14],
+        head: [-4, 0, s * 3.5],
+        forearmL: [-52 + s * 8, 0, 14],
+        forearmR: [-52 - s * 8, 0, -14],
       };
     },
   },
 
   sleep: {
     base: {
-      chest: [14, 0, 0],
-      head: [26, 0, -9],
+      chest: [12, 0, 0],
+      head: [11, 0, -9],
       upperArmL: [-42, 34, -8],
       upperArmR: [-42, -34, 8],
       forearmL: [-62, 0, 0],
       forearmR: [-62, 0, 0],
-      thighL: [-80, 12, 0],
-      thighR: [-80, -12, 0],
-      shinL: [78, 0, 0],
-      shinR: [78, 0, 0],
+      thighL: [-68, 12, 0],
+      thighR: [-68, -12, 0],
+      shinL: [66, 0, 0],
+      shinR: [66, 0, 0],
     },
-    hipsY: -16,
+    hipsY: -15,
     hz: 0.4,
     expr: 'sleep',
     cycle: (p) => ({
-      head: [26 + Math.sin(p) * 2.5, 0, -9],
+      head: [11 + Math.sin(p) * 2.2, 0, -9],
     }),
   },
 
   climb: {
     base: {
-      chest: [4, 0, 0],
-      upperArmL: [-152, 0, -14],
-      upperArmR: [-152, 0, 14],
-      forearmL: [-18, 0, 0],
-      forearmR: [-18, 0, 0],
-      thighL: [-22, 0, 0],
-      thighR: [-22, 0, 0],
-      shinL: [28, 0, 0],
-      shinR: [28, 0, 0],
+      chest: [6, 0, 0],
+      upperArmL: [-134, 0, -44],
+      upperArmR: [-134, 0, 44],
+      forearmL: [-20, 0, 14],
+      forearmR: [-20, 0, -14],
+      thighL: [-38, 0, 0],
+      thighR: [-38, 0, 0],
+      shinL: [52, 0, 0],
+      shinR: [52, 0, 0],
     },
     hz: 3.4,
     cycle: (p) => {
       const s = Math.sin(p);
       return {
-        upperArmL: [-152 + s * 22, 0, -14],
-        upperArmR: [-152 - s * 22, 0, 14],
-        forearmL: [-18 - Math.max(0, s) * 14, 0, 0],
-        forearmR: [-18 - Math.max(0, -s) * 14, 0, 0],
-        thighL: [-22 - s * 20, 0, 0],
-        thighR: [-22 + s * 20, 0, 0],
-        shinL: [28 + Math.max(0, s) * 18, 0, 0],
-        shinR: [28 + Math.max(0, -s) * 18, 0, 0],
+        upperArmL: [-134 + s * 22, 0, -44],
+        upperArmR: [-134 - s * 22, 0, 44],
+        forearmL: [-20 - Math.max(0, s) * 14, 0, 14],
+        forearmR: [-20 - Math.max(0, -s) * 14, 0, -14],
+        thighL: [-38 - s * 22, 0, 0],
+        thighR: [-38 + s * 22, 0, 0],
+        shinL: [52 + Math.max(0, s) * 18, 0, 0],
+        shinR: [52 + Math.max(0, -s) * 18, 0, 0],
       };
     },
   },
 
   hang: {
     base: {
-      upperArmL: [-168, 0, -24],
-      upperArmR: [-168, 0, 24],
-      forearmL: [-6, 0, 0],
-      forearmR: [-6, 0, 0],
-      head: [-10, 0, 0],
+      upperArmL: [-144, 0, -50],
+      upperArmR: [-144, 0, 50],
+      forearmL: [-14, 0, 22],
+      forearmR: [-14, 0, -22],
+      head: [-8, 0, 0],
     },
+    hipsY: -8,
     hz: 1.8,
     cycle: (p) => {
       const swing = Math.sin(p) * 12;
       return {
         thighL: [swing, 0, 0],
         thighR: [swing * 0.85, 0, 0],
-        shinL: [Math.max(0, swing) * 0.9 + 8, 0, 0],
-        shinR: [Math.max(0, swing) * 0.9 + 8, 0, 0],
+        shinL: [Math.max(0, swing) * 0.9 + 10, 0, 0],
+        shinR: [Math.max(0, swing) * 0.9 + 10, 0, 0],
       };
     },
   },
 
   fall: {
     base: {
-      upperArmL: [-144, 0, -26],
-      upperArmR: [-144, 0, 26],
-      forearmL: [-18, 0, 0],
-      forearmR: [-18, 0, 0],
+      upperArmL: [-132, 0, -46],
+      upperArmR: [-132, 0, 46],
+      forearmL: [-22, 0, 0],
+      forearmR: [-22, 0, 0],
       thighL: [-22, 0, -8],
       thighR: [-10, 0, 8],
       shinL: [26, 0, 0],
       shinR: [20, 0, 0],
-      head: [-8, 0, 0],
+      head: [-6, 0, 0],
     },
     hz: 5.5,
     expr: 'surprised',
     cycle: (p) => {
       const s = Math.sin(p);
       return {
-        upperArmL: [-144 + s * 10, 0, -26 - s * 6],
-        upperArmR: [-144 - s * 10, 0, 26 - s * 6],
+        upperArmL: [-132 + s * 10, 0, -46 - s * 6],
+        upperArmR: [-132 - s * 10, 0, 46 - s * 6],
         thighL: [-20 + s * 10, 0, -8],
         thighR: [-12 - s * 10, 0, 8],
         shinL: [26 + Math.max(0, s) * 14, 0, 0],
@@ -413,7 +420,8 @@ export const POSES: Record<PoseId, PoseDef> = {
 
   peek: {
     base: {
-      head: [0, 18, 16],
+      spine: [0, 0, 6],
+      head: [0, 20, 20],
       upperArmL: [-68, -16, -24],
       forearmL: [-32, 0, 0],
       upperArmR: [-10, 0, 12],
@@ -438,34 +446,37 @@ export const POSES: Record<PoseId, PoseDef> = {
   knock: {
     base: {
       upperArmL: [-12, 0, -10],
-      upperArmR: [-80, -10, 8],
+      upperArmR: [-112, -16, 12],
+      forearmR: [-36, 0, -14],
     },
     hz: 4.0,
     cycle: (p) => ({
-      forearmR: [-36 + Math.sin(p) * 18, 0, 0],
+      forearmR: [-36 + Math.sin(p) * 18, 0, -14],
     }),
   },
 
   stretch: {
     base: {
-      upperArmL: [-170, 0, -18],
-      upperArmR: [-170, 0, 18],
-      forearmL: [-8, 0, 0],
-      forearmR: [-8, 0, 0],
+      upperArmL: [-156, 0, -44],
+      upperArmR: [-156, 0, 44],
+      forearmL: [-12, 0, 16],
+      forearmR: [-12, 0, -16],
       chest: [-8, 0, 0],
-      head: [-12, 0, 0],
+      head: [-10, 0, 0],
     },
-    hipsY: 2,
+    hipsY: 3,
     expr: 'yawn',
   },
 
   lean: {
     base: {
-      chest: [10, 0, 0],
-      head: [6, 0, 8],
-      upperArmR: [-70, 0, 10],
-      forearmR: [-30, 0, 0],
+      spine: [5, 0, 9],
+      chest: [7, 0, 9],
+      head: [4, -8, 12],
+      upperArmR: [-74, 0, 22],
+      forearmR: [-34, 0, 0],
       upperArmL: [-8, 0, -10],
+      thighL: [-6, 0, -5],
     },
   },
 };

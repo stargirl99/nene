@@ -388,4 +388,33 @@ test('ThreeRenderer.hitTestBaby hits visible babies within generous radius witho
   assert.equal(r.hitTestBaby(260, 740), null);
 });
 
+test('Phase 8B: ThreeRenderer supports setScale (0.75/1/1.25) and setSpeaking (30fps lip-sync wake)', () => {
+  const { host } = makeFakeHost();
+  const fake = makeFakeSceneFactory();
+  const r = new ThreeRenderer({ createSceneFn: fake.createSceneFn });
+  r.mount(host);
+  r.resize(1280, 800);
+  r.setVisible(true);
+
+  r.setScale(0.75);
+  r.draw(makeFrame(500, 650), makeSnap(), 1 / 30);
+  assert.equal(r.hitTest({ x: 500, y: 605 }), 'nene');
+  assert.equal(r.hitTest({ x: 590, y: 646 }), 'muka');
+
+  r.setScale(1.25);
+  r.draw(makeFrame(500, 650), makeSnap(), 1 / 30);
+  assert.equal(r.hitTest({ x: 500, y: 560 }), 'nene');
+  assert.equal(r.hitTest({ x: 590, y: 646 }), 'muka');
+
+  // Settle idle, then setSpeaking(true) -> wakes 30fps lip-sync
+  for (let i = 0; i < 20; i++) r.draw(makeFrame(500, 650), makeSnap({ lockedIn: false }), 1 / 30);
+  const beforeSpeak = fake.getRenderCalls();
+  r.setSpeaking(true);
+  for (let i = 0; i < 30; i++) r.draw(makeFrame(500, 650), makeSnap({ lockedIn: false }), 1 / 60);
+  assert.ok(fake.getRenderCalls() - beforeSpeak >= 12, 'setSpeaking(true) should drive 30fps lip-sync');
+
+  r.setSpeaking(false);
+  r.destroy();
+});
+
 

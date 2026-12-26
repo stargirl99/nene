@@ -59,16 +59,16 @@ export function createScene(
   camera.position.set(0, 0, 500);
   camera.lookAt(0, 0, 0);
 
-  // Physical toon lighting accounts for Three's 1/PI Lambert factor so skin/hoodie hit full albedo.
-  const hemi = new THREE.HemisphereLight(0xfff7ec, 0x262b3d, 1.65);
+  // Sculpted 3-point studio cel lighting: restrained hemi, warm key, cool silhouette rim.
+  const hemi = new THREE.HemisphereLight(0xfff5e8, 0x20263a, 1.22);
   scene.add(hemi);
 
-  const key = new THREE.DirectionalLight(0xffe9c8, 2.45);
-  key.position.set(-0.45, 0.9, 1.3);
+  const key = new THREE.DirectionalLight(0xffe7c2, 2.32);
+  key.position.set(-0.68, 1.0, 1.15);
   scene.add(key);
 
-  const rim = new THREE.DirectionalLight(0x89a3c7, 1.0);
-  rim.position.set(0.3, 0.4, -1);
+  const rim = new THREE.DirectionalLight(0x89a8d4, 1.38);
+  rim.position.set(1.05, 0.72, -0.35);
   scene.add(rim);
 
   return {

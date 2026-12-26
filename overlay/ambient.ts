@@ -196,7 +196,12 @@ export function createAmbient(ctx: AudioContext): AmbientHandle {
     }
     if (masterGain && activeMode) {
       const t = ctx.currentTime;
-      masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, targetGain(activeMode)), t + RAMP_SEC);
+      const g = masterGain.gain;
+      const currentVal = Number.isFinite(g.value) && g.value > 0.0001 ? g.value : 0.0001;
+      // Anchor ramp at current gain so slider drags never click or jump.
+      g.cancelScheduledValues?.(t);
+      g.setValueAtTime(currentVal, t);
+      g.linearRampToValueAtTime(Math.max(0.0001, targetGain(activeMode)), t + RAMP_SEC);
     }
   }
 

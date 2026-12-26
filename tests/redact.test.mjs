@@ -152,4 +152,33 @@ test('detects extended sensitive basenames via isSensitiveFile and redact', () =
   assert.equal(isSensitiveFile('package.json'), false);
 });
 
+test('masks HTTP URL credentials, AWS STS, Stripe live, SendGrid, Slack/Discord webhooks, Basic auth, and extra sensitive files', () => {
+  assert.equal(
+    redact('git clone https://alice:ghp_secretPass123@github.com/org/repo.git').text,
+    'git clone https://alice:••••@github.com/org/repo.git'
+  );
+  assert.equal(redact('https://github.com/stargirl99/nene').text, 'https://github.com/stargirl99/nene');
+
+  const asia = 'ASIA' + '0123456789ABCDEF';
+  assert.equal(redact(`key=${asia}`).text, 'key=••••');
+
+  const stripe = 'rk_live_' + 'AbCdEf0123456789GhIj';
+  assert.ok(!redact(`stripe=${stripe}`).text.includes('AbCdEf0123456789'));
+
+  const sg = 'SG.' + 'a'.repeat(20) + '.' + 'b'.repeat(24);
+  assert.ok(!redact(`sendgrid=${sg}`).text.includes('b'.repeat(24)));
+
+  const slackHook = 'https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXX';
+  assert.ok(!redact(`curl ${slackHook}`).text.includes('XXXXXXXXXXXXXXXXXXXX'));
+
+  const discordHook = 'https://discord.com/api/webhooks/123456789012345678/AbCdEfGhIjKlMnOpQrStUvWx';
+  assert.ok(!redact(`curl ${discordHook}`).text.includes('AbCdEfGhIjKlMnOpQrStUvWx'));
+
+  assert.ok(!redact('Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==').text.includes('dXNlcjpzdXBlcnNlY3JldA=='));
+
+  for (const f of ['.envrc', 'gcp/service-account-prod.json', 'nginx/.htpasswd']) {
+    assert.equal(isSensitiveFile(f), true, `expected ${f} to be sensitive`);
+  }
+});
+
 

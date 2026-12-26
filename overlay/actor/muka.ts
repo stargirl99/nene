@@ -84,7 +84,7 @@ function steerToward(cur: Vec, target: Vec, gain: number, maxSpeed: number, dt: 
 
 export function mukaStep(
   prev: Vec[],
-  nene: { pos: Vec; facing: 1 | -1; pose: PoseId; rotation: number },
+  nene: { pos: Vec; facing: 1 | -1; pose: PoseId; rotation: number; scale?: number },
   mode: MukaMode,
   t: number,
   dt: number,
@@ -93,10 +93,13 @@ export function mukaStep(
 ): Vec[] {
   const cur = Array.isArray(prev) && prev.length === SEGMENT_COUNT ? prev : createInitialMuka(nene.pos);
   const lerp = Math.min(1, dt * 8);
+  const scale = typeof nene.scale === 'number' && Number.isFinite(nene.scale) ? nene.scale : 1;
 
   if (mode === 'curl') {
     const center = clampToBounds(
-      target ? { x: target.x, y: target.y } : { x: nene.pos.x + nene.facing * 44, y: nene.pos.y - 8 },
+      target
+        ? { x: target.x, y: target.y }
+        : { x: nene.pos.x + 58 * scale, y: nene.pos.y - 8 },
       bounds
     );
     const distToCenter = Math.hypot(center.x - cur[0].x, center.y - cur[0].y);
@@ -134,18 +137,19 @@ export function mukaStep(
   let maxSpeed: number;
 
   if (mode === 'head') {
-    // Perched on Nene's hair crown instead of obscuring eyes/bangs.
+    // Perched cleanly on Nene's hair crown (calibrated to 2D + 0.84x 3D height) instead of obscuring eyes.
     targetX = nene.pos.x;
-    targetY = nene.pos.y - 122;
+    targetY = nene.pos.y - Math.round(120 * scale);
     headSpeed = 8;
     maxSpeed = 320;
   } else if (mode === 'beside') {
-    targetX = nene.pos.x + nene.facing * 52;
+    // Stay clear of Nene's slippers and left-mounted desk props (desk-cat/desk-vinyl).
+    targetX = nene.pos.x + Math.round(62 * scale);
     targetY = nene.pos.y - 4;
     headSpeed = 6;
     maxSpeed = 280;
   } else if (mode === 'scurry') {
-    targetX = nene.pos.x + Math.sin(t * 3.4) * 48;
+    targetX = nene.pos.x + Math.sin(t * 3.4) * 52 * scale;
     targetY = nene.pos.y - 6 - Math.abs(Math.sin(t * 6.8)) * 10;
     headSpeed = 12;
     maxSpeed = 380;
@@ -162,8 +166,8 @@ export function mukaStep(
     headSpeed = 20;
     maxSpeed = 480;
   } else if (mode === 'nudge') {
-    targetX = nene.pos.x + nene.facing * 30;
-    targetY = nene.pos.y - 22 + Math.sin(t * 9) * 6;
+    targetX = nene.pos.x + nene.facing * 32 * scale;
+    targetY = nene.pos.y - 22 * scale + Math.sin(t * 9) * 6;
     headSpeed = 10;
     maxSpeed = 320;
   } else {
@@ -172,10 +176,10 @@ export function mukaStep(
       targetY = nene.pos.y + 52;
     } else if (nene.pose === 'hang') {
       // Trail neatly beside her ceiling hands without overlapping them.
-      targetX = nene.pos.x - nene.facing * 54;
+      targetX = nene.pos.x - nene.facing * 56 * scale;
       targetY = nene.pos.y + 6;
     } else {
-      targetX = nene.pos.x - nene.facing * 56;
+      targetX = nene.pos.x - nene.facing * 62 * scale;
       targetY = nene.pos.y - 4;
     }
     headSpeed = 6;

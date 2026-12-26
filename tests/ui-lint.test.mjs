@@ -142,3 +142,14 @@ test('no all-caps copy', () => {
     }
   }
 });
+
+test('electron window html templates declare Content-Security-Policy meta tags', () => {
+  for (const rel of ['overlay/overlay.html', 'overlay/dock.html', 'overlay/agent.html']) {
+    const html = readRel(rel);
+    assert.match(
+      html,
+      /<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*default-src\s+'self'[^"]*"\s*\/>/i,
+      `${rel}: missing local Content-Security-Policy meta tag`
+    );
+  }
+});

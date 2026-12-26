@@ -1,6 +1,8 @@
 import {
   ACCESSORY_PALETTES,
   resolveCollarColor,
+  resolveCuffColor,
+  resolveFaceAccessory,
   resolveHoodiePalette,
   resolveOuterwear,
   resolveSleepSleeveColor,
@@ -25,6 +27,7 @@ export type MascotState =
 
 export interface MascotOutfit {
   head?: string | null;
+  face?: string | null;
   neck?: string | null;
   outerwear?: string | null;
   muka?: string | null;
@@ -288,6 +291,8 @@ export class MascotStage {
   private headphonesOn!: SVGGElement;
   private headphonesNeck!: SVGGElement;
   private glassesGroup!: SVGGElement;
+  private glassesHalf!: SVGGElement;
+  private blushBandaid!: SVGGElement;
   private glassesStrokes: SVGElement[] = [];
   private eyesDefault!: SVGGElement;
   private eyesBlinkHalf!: SVGGElement;
@@ -308,6 +313,7 @@ export class MascotStage {
   private outfitScarf!: SVGGElement;
   private outfitCoat!: SVGGElement;
   private outfitCardigan!: SVGGElement;
+  private outfitFlannel!: SVGGElement;
   private outfitBlanket!: SVGGElement;
   private outfitCatEars!: SVGGElement;
   private outfitBeanie!: SVGGElement;
@@ -316,8 +322,11 @@ export class MascotStage {
   private outfitHairRibbon!: SVGGElement;
   private sleeveEls: SVGElement[] = [];
   private sleepSleeveEls: SVGElement[] = [];
+  private cuffEls: SVGElement[] = [];
   private handTypeL: SVGGElement | null = null;
   private handTypeR: SVGGElement | null = null;
+  private deskVinylDisc: SVGGElement | null = null;
+  private vinylAngle = 0;
   private deskProps: Record<string, SVGGElement> = {};
   private propGroups: Record<string, SVGGElement> = {};
   private propGroupEntries: Array<[string, SVGGElement]> = [];
@@ -335,6 +344,7 @@ export class MascotStage {
   private mukaTipR!: SVGCircleElement;
   private mukaWrench!: SVGGElement;
   private mukaBowtie!: SVGGElement;
+  private mukaScarf!: SVGGElement;
   private mukaCrown!: SVGGElement;
   private mukaBeanie!: SVGGElement;
   private mukaFaceDefault!: SVGGElement;
@@ -546,6 +556,18 @@ export class MascotStage {
             <path d="M28 18 Q31 20.5 34 18" fill="none" stroke="#18151C" stroke-width="1.4" stroke-linecap="round"/>
             <path d="M25 25 Q31 27.5 36 25" fill="none" stroke="#D9A45B" stroke-width="2" stroke-linecap="round"/>
           </g>
+          <g id="ms-desk-vinyl" visibility="hidden" transform="translate(22, 186)">
+            <rect x="2" y="16" width="42" height="15" rx="3" fill="#6E4C3E" stroke="#141620" stroke-width="2"/>
+            <rect x="5" y="12.5" width="36" height="5" rx="1.6" fill="#4A332A" stroke="#141620" stroke-width="1.5"/>
+            <g id="ms-desk-vinyl-disc" transform="translate(20, 13)">
+              <ellipse cx="0" cy="0" rx="13.5" ry="5.6" fill="#1C1F2A" stroke="#141620" stroke-width="1.6"/>
+              <path d="M-8.8 -0.8 A8.8 3.6 0 0 1 7.8 -1.4" fill="none" stroke="#454B63" stroke-width="1.2" stroke-linecap="round"/>
+              <ellipse cx="0" cy="0" rx="4.6" ry="2.0" fill="#C97A5C"/>
+              <circle cx="0" cy="0" r="1.1" fill="#EAE0D0"/>
+            </g>
+            <path d="M38 13 L35 18 L28 15" fill="none" stroke="#D9A45B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="38" cy="13" r="1.9" fill="#D9A45B" stroke="#141620" stroke-width="1.1"/>
+          </g>
         </g>
 
         <g id="nene-clip-wrap">
@@ -570,6 +592,20 @@ export class MascotStage {
               <line x1="178" y1="163" x2="180" y2="215" stroke="#8A6B52" stroke-width="2.2"/>
               <circle cx="136" cy="182" r="2.6" fill="#5E4230"/>
               <circle cx="135" cy="197" r="2.6" fill="#5E4230"/>
+            </g>
+            <!-- Open-front plaid flannel overshirt -->
+            <g id="ms-outfit-flannel" visibility="hidden">
+              <path d="M118 158 C105 166, 99 188, 102 216 L142 216 L144 160 Z"
+                    fill="#8D423A" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M202 158 C215 166, 221 188, 218 216 L178 216 L176 160 Z"
+                    fill="#8D423A" stroke="#141620" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M104 182 H142 M102 198 H141 M178 182 H216 M179 198 H218" fill="none" stroke="#323A4E" stroke-width="2.6"/>
+              <path d="M103 189 H142 M178 189 H217 M122 161 V215 M198 161 V215" fill="none" stroke="#D9A45B" stroke-width="1.6" opacity="0.9"/>
+              <line x1="142" y1="163" x2="140" y2="215" stroke="#5E2B27" stroke-width="2.2"/>
+              <line x1="178" y1="163" x2="180" y2="215" stroke="#5E2B27" stroke-width="2.2"/>
+              <circle cx="136" cy="179" r="2.3" fill="#EAE0D0"/>
+              <circle cx="135" cy="194" r="2.3" fill="#EAE0D0"/>
+              <circle cx="134" cy="208" r="2.3" fill="#EAE0D0"/>
             </g>
             <!-- Winter duffle coat with lapels & toggles -->
             <g id="ms-outfit-coat" visibility="hidden">
@@ -703,6 +739,23 @@ export class MascotStage {
               <path class="ms-gl-stroke" d="M154.5 115 Q160 112 165.5 115" fill="none" stroke="#C89E60" stroke-width="1.5"/>
               <line class="ms-gl-stroke" x1="125.5" y1="115" x2="117" y2="113" stroke="#C89E60" stroke-width="1.5"/>
               <line class="ms-gl-stroke" x1="194.5" y1="115" x2="203" y2="113" stroke="#C89E60" stroke-width="1.5"/>
+            </g>
+            <g id="ms-glasses-half" visibility="hidden">
+              <path d="M126 114 Q140 102 154 114" fill="none" stroke="#3C465E" stroke-width="3.0" stroke-linecap="round"/>
+              <path d="M166 114 Q180 102 194 114" fill="none" stroke="#3C465E" stroke-width="3.0" stroke-linecap="round"/>
+              <path d="M128 117 Q140 128 152 117" fill="#E9DEC9" fill-opacity="0.06" stroke="#D9A45B" stroke-width="1.0" opacity="0.65"/>
+              <path d="M168 117 Q180 128 192 117" fill="#E9DEC9" fill-opacity="0.06" stroke="#D9A45B" stroke-width="1.0" opacity="0.65"/>
+              <path d="M154 114 Q160 111 166 114" fill="none" stroke="#D9A45B" stroke-width="1.8"/>
+              <line x1="126" y1="114" x2="117" y2="112" stroke="#3C465E" stroke-width="1.8"/>
+              <line x1="194" y1="114" x2="203" y2="112" stroke="#3C465E" stroke-width="1.8"/>
+            </g>
+            <g id="ms-blush-bandaid" visibility="hidden" transform="translate(188 128) rotate(-14)">
+              <rect x="-9.5" y="-3.6" width="19" height="7.2" rx="3.2" fill="#EED6BE" stroke="#141620" stroke-width="1.3"/>
+              <rect x="-3.6" y="-2.9" width="7.2" height="5.8" rx="1.1" fill="#F7E7D5"/>
+              <circle cx="-6.3" cy="-1.1" r="0.7" fill="#C49A78"/>
+              <circle cx="-6.3" cy="1.1" r="0.7" fill="#C49A78"/>
+              <circle cx="6.3" cy="-1.1" r="0.7" fill="#C49A78"/>
+              <circle cx="6.3" cy="1.1" r="0.7" fill="#C49A78"/>
             </g>
 
             <g id="hair-front">
@@ -998,6 +1051,11 @@ export class MascotStage {
               <polygon points="0,0 7,-4 7,4" fill="#C97A5C" stroke="#16141A" stroke-width="1.1"/>
               <circle cx="0" cy="0" r="2.1" fill="#D9A45B" stroke="#16141A" stroke-width="1"/>
             </g>
+            <g id="ms-muka-scarf" visibility="hidden" transform="translate(0, 9.6)">
+              <path d="M-9.5 -2 Q0 3 9.5 -2 C10 1.8, 6.5 4.2, 0 4.2 C-6.5 4.2, -10 1.8, -9.5 -2 Z" fill="#C97A5C" stroke="#16141A" stroke-width="1.2"/>
+              <path d="M3.5 1.2 L8.5 2.2 L7.4 10.6 L3 9.6 Z" fill="#A65D44" stroke="#16141A" stroke-width="1.1"/>
+              <line x1="3.4" y1="7" x2="7.6" y2="7.8" stroke="#E7B973" stroke-width="1.6"/>
+            </g>
             <g id="ms-muka-crown" visibility="hidden" transform="translate(0, -10.5)">
               <path d="M-6 2.5 L-6 -4 L-2.5 -0.8 L0 -5.5 L2.5 -0.8 L6 -4 L6 2.5 Z" fill="#E7B973" stroke="#16141A" stroke-width="1.2" stroke-linejoin="round"/>
               <circle cx="0" cy="0.2" r="1.4" fill="#C97A5C"/>
@@ -1020,6 +1078,8 @@ export class MascotStage {
     this.headphonesOn = this.svg.querySelector('#headphones-on') as SVGGElement;
     this.headphonesNeck = this.svg.querySelector('#headphones-neck') as SVGGElement;
     this.glassesGroup = this.svg.querySelector('#glasses-group') as SVGGElement;
+    this.glassesHalf = this.svg.querySelector('#ms-glasses-half') as SVGGElement;
+    this.blushBandaid = this.svg.querySelector('#ms-blush-bandaid') as SVGGElement;
     this.glassesStrokes = Array.from(this.svg.querySelectorAll('.ms-gl-stroke'));
     this.eyesDefault = this.svg.querySelector('#eyes-default') as SVGGElement;
     this.eyesBlinkHalf = this.svg.querySelector('#eyes-blink-half') as SVGGElement;
@@ -1040,6 +1100,7 @@ export class MascotStage {
     this.outfitScarf = this.svg.querySelector('#ms-outfit-scarf') as SVGGElement;
     this.outfitCoat = this.svg.querySelector('#ms-outfit-coat') as SVGGElement;
     this.outfitCardigan = this.svg.querySelector('#ms-outfit-cardigan') as SVGGElement;
+    this.outfitFlannel = this.svg.querySelector('#ms-outfit-flannel') as SVGGElement;
     this.outfitBlanket = this.svg.querySelector('#ms-outfit-blanket') as SVGGElement;
     this.outfitCatEars = this.svg.querySelector('#ms-outfit-cat-ears') as SVGGElement;
     this.outfitBeanie = this.svg.querySelector('#ms-outfit-beanie') as SVGGElement;
@@ -1048,10 +1109,12 @@ export class MascotStage {
     this.outfitHairRibbon = this.svg.querySelector('#ms-outfit-hair-ribbon') as SVGGElement;
     this.sleeveEls = Array.from(this.svg.querySelectorAll('.ms-sleeve'));
     this.sleepSleeveEls = Array.from(this.svg.querySelectorAll('.ms-sleep-sleeve'));
+    this.cuffEls = Array.from(this.svg.querySelectorAll('#nene-root ellipse[fill="#C47B5E"], #prop-sleeping rect[fill="#C47B5E"]'));
     this.handTypeL = this.svg.querySelector('#hand-type-l');
     this.handTypeR = this.svg.querySelector('#hand-type-r');
+    this.deskVinylDisc = this.svg.querySelector('#ms-desk-vinyl-disc');
 
-    for (const dk of ['desk-cushion', 'desk-lamp', 'desk-fern', 'desk-kettle', 'desk-cat']) {
+    for (const dk of ['desk-cushion', 'desk-lamp', 'desk-fern', 'desk-kettle', 'desk-cat', 'desk-vinyl']) {
       this.deskProps[dk] = this.svg.querySelector(`#ms-${dk}`) as SVGGElement;
     }
 
@@ -1084,6 +1147,7 @@ export class MascotStage {
     this.mukaTipR = this.svg.querySelector('#muka-tip-r') as SVGCircleElement;
     this.mukaWrench = this.svg.querySelector('#muka-wrench') as SVGGElement;
     this.mukaBowtie = this.svg.querySelector('#ms-muka-bowtie') as SVGGElement;
+    this.mukaScarf = this.svg.querySelector('#ms-muka-scarf') as SVGGElement;
     this.mukaCrown = this.svg.querySelector('#ms-muka-crown') as SVGGElement;
     this.mukaBeanie = this.svg.querySelector('#ms-muka-beanie') as SVGGElement;
     this.mukaFaceDefault = this.svg.querySelector('#muka-face-default') as SVGGElement;
@@ -1146,15 +1210,18 @@ export class MascotStage {
     const outer = resolveOuterwear(o);
     const coatOn = outer === 'winter-coat';
     const cardiganOn = outer === 'cardigan-knit';
+    const flannelOn = outer === 'flannel-plaid';
     const blanketOn = Boolean(o?.blanket);
     const beanieOn = o?.head === 'beanie';
     const beretOn = o?.head === 'beret';
     const hasStarPin = o?.head === 'star-pin' || o?.head === 'star-clip';
     const hasRibbon = o?.head === 'hair-ribbon';
+    const faceItem = resolveFaceAccessory(o);
 
     this.outfitScarf.setAttribute('visibility', o?.neck === 'scarf' ? 'visible' : 'hidden');
     this.outfitCoat.setAttribute('visibility', coatOn ? 'visible' : 'hidden');
     this.outfitCardigan.setAttribute('visibility', cardiganOn ? 'visible' : 'hidden');
+    this.outfitFlannel?.setAttribute('visibility', flannelOn ? 'visible' : 'hidden');
     this.torsoHoodieBase.setAttribute('visibility', coatOn ? 'hidden' : 'visible');
     this.hoodieDetails.setAttribute('visibility', coatOn || blanketOn ? 'hidden' : 'visible');
     this.outfitBlanket.setAttribute('visibility', blanketOn ? 'visible' : 'hidden');
@@ -1165,10 +1232,16 @@ export class MascotStage {
     this.outfitStarPin.setAttribute('visibility', hasStarPin && !beanieOn ? 'visible' : 'hidden');
     this.outfitHairRibbon.setAttribute('visibility', hasRibbon && !beanieOn ? 'visible' : 'hidden');
     this.hairpinDefault.setAttribute('visibility', hasStarPin || hasRibbon || beanieOn || beretOn ? 'hidden' : 'visible');
+    this.blushBandaid?.setAttribute('visibility', faceItem === 'blush-bandaid' ? 'visible' : 'hidden');
+    this.headphonesOn?.setAttribute(
+      'transform',
+      beanieOn ? 'translate(160 104) scale(1.05 1.04) translate(-160 -108)' : ''
+    );
 
     const pal = resolveHoodiePalette(o);
     const sleeveColor = resolveSleeveColor(o);
     const sleepSleeveColor = resolveSleepSleeveColor(o);
+    const cuffColor = resolveCuffColor(o);
 
     this.svg.querySelector('#ms-hoodie-top')?.setAttribute('stop-color', pal.top);
     this.svg.querySelector('#ms-hoodie-bot')?.setAttribute('stop-color', pal.bot);
@@ -1179,9 +1252,11 @@ export class MascotStage {
 
     for (const s of this.sleeveEls) s.setAttribute('stroke', sleeveColor);
     for (const s of this.sleepSleeveEls) s.setAttribute('fill', sleepSleeveColor);
+    for (const c of this.cuffEls) c.setAttribute('fill', cuffColor);
 
     const hasBowtie = o?.muka === 'muka-bowtie' || o?.muka === 'bowtie';
     this.mukaBowtie.setAttribute('visibility', hasBowtie ? 'visible' : 'hidden');
+    this.mukaScarf?.setAttribute('visibility', o?.muka === 'muka-scarf' ? 'visible' : 'hidden');
     this.mukaCrown.setAttribute('visibility', o?.muka === 'muka-crown' ? 'visible' : 'hidden');
     this.mukaBeanie.setAttribute('visibility', o?.muka === 'muka-beanie' ? 'visible' : 'hidden');
 
@@ -1240,9 +1315,12 @@ export class MascotStage {
     this.headphonesOn.setAttribute('visibility', wearsHeadphones ? 'visible' : 'hidden');
     this.headphonesNeck.setAttribute('visibility', !wearsHeadphones && !hasScarf ? 'visible' : 'hidden');
 
-    const equipGlasses = this.outfit?.head === 'glasses-round';
-    const wearsGlasses = equipGlasses || s === 'reading' || s === 'analyzing';
-    this.glassesGroup.setAttribute('visibility', wearsGlasses ? 'visible' : 'hidden');
+    const faceItem = resolveFaceAccessory(this.outfit);
+    const equipHalf = faceItem === 'glasses-half';
+    const equipGlasses = faceItem === 'glasses-round';
+    const wearsRound = !equipHalf && (equipGlasses || s === 'reading' || s === 'analyzing');
+    this.glassesHalf?.setAttribute('visibility', equipHalf ? 'visible' : 'hidden');
+    this.glassesGroup.setAttribute('visibility', wearsRound ? 'visible' : 'hidden');
     const glColor = equipGlasses ? ACCESSORY_PALETTES['glasses-round'].frame : '#C89E60';
     for (const gs of this.glassesStrokes) gs.setAttribute('stroke', glColor);
 
@@ -1601,10 +1679,15 @@ export class MascotStage {
     this.pupilsGroup.setAttribute('transform', `translate(${px.toFixed(2)} ${py.toFixed(2)})`);
 
     if (s === 'coding' && this.propHint !== 'notebook-pen') {
-      const yl = Math.sin(t * 16) * 2.4;
-      const yr = Math.sin(t * 16 + Math.PI) * 2.4;
+      const burst = 0.55 + 0.45 * Math.sin(t * 2.7 + Math.sin(t * 1.1));
+      const yl = Math.sin(t * 17) * 2.5 * burst;
+      const yr = Math.sin(t * 17 + Math.PI * 0.92) * 2.5 * burst;
       this.handTypeL?.setAttribute('transform', `translate(0 ${yl.toFixed(2)})`);
       this.handTypeR?.setAttribute('transform', `translate(0 ${yr.toFixed(2)})`);
+    }
+    if (this.outfit?.desk === 'desk-vinyl' && this.deskVinylDisc) {
+      this.vinylAngle = (this.vinylAngle + dt * 110) % 360;
+      this.deskVinylDisc.setAttribute('transform', `translate(20 13) rotate(${this.vinylAngle.toFixed(1)})`);
     }
   }
 

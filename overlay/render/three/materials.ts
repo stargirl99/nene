@@ -36,10 +36,11 @@ const outlineMaterialCache = new Map<string, THREE.MeshBasicMaterial>();
 
 function getToonGradient(): THREE.DataTexture {
   if (sharedGradient) return sharedGradient;
+  // Deeper 4-band studio ramp gives dark fabrics clear cel-step separation.
   const data = new Uint8Array([
-    122, 118, 134, 255,
-    176, 174, 184, 255,
-    224, 222, 224, 255,
+    92, 90, 112, 255,
+    154, 152, 170, 255,
+    216, 214, 220, 255,
     255, 252, 246, 255,
   ]);
   const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
@@ -69,7 +70,7 @@ function getSkinToonGradient(): THREE.DataTexture {
   return tex;
 }
 
-function attachFresnelRim(mat: THREE.MeshToonMaterial, strength = 0.28): void {
+function attachFresnelRim(mat: THREE.MeshToonMaterial, strength = 0.34): void {
   const key = `muka-toon-fresnel-${strength.toFixed(2)}`;
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (shader) => {
@@ -86,7 +87,7 @@ function attachFresnelRim(mat: THREE.MeshToonMaterial, strength = 0.28): void {
           '#include <opaque_fragment>',
           `vec3 rimN = normalize( normal );
 vec3 rimV = geometryViewDir;
-float rimFresnel = pow( 1.0 - max( dot( rimN, rimV ), 0.0 ), 3.0 );
+float rimFresnel = pow( 1.0 - max( dot( rimN, rimV ), 0.0 ), 2.6 );
 vec3 rimCol = mix( uRimFillColor, uRimKeyColor, smoothstep( -0.25, 0.75, rimN.y * 0.7 - rimN.x * 0.5 ) );
 outgoingLight += rimCol * rimFresnel * uRimStrength;
 #include <opaque_fragment>`
@@ -102,7 +103,7 @@ export function toon(
     const cached = toonCache.get(color);
     if (cached) return cached;
   }
-  const { rimStrength = 0.28, warmSkin = false, ...matParams } = extra ?? {};
+  const { rimStrength = 0.34, warmSkin = false, ...matParams } = extra ?? {};
   const mat = new THREE.MeshToonMaterial({
     color: new THREE.Color(color),
     gradientMap: warmSkin ? getSkinToonGradient() : getToonGradient(),

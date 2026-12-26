@@ -117,4 +117,36 @@ test('renderToastAvatarSvg produces valid 128x128 SVG reflecting clothes, Muka a
     const svg = renderToastAvatarSvg(ap, 'idle');
     assert.ok(svg.includes('</svg>'), `valid svg for head=${head}`);
   }
+
+  // Legacy head:glasses-round migrates to face:glasses-round and hashes identically
+  const legacyGlasses = resolveEffectiveAppearance({ outfit: { head: 'glasses-round' } }, null, dayMs);
+  const modernGlasses = resolveEffectiveAppearance({ outfit: { face: 'glasses-round' } }, null, dayMs);
+  assert.equal(legacyGlasses.outfit.head, null);
+  assert.equal(legacyGlasses.outfit.face, 'glasses-round');
+  assert.equal(legacyGlasses.outfitHash, modernGlasses.outfitHash);
+
+  // New Phase 8 wardrobe items render distinct SVG accents and affect outfitHash
+  const p8Ap = resolveEffectiveAppearance(
+    {
+      outfit: {
+        head: 'beret',
+        face: 'glasses-half',
+        outerwear: 'flannel-plaid',
+        hoodie: 'hoodie-matcha',
+        muka: 'muka-scarf',
+      },
+    },
+    null,
+    dayMs
+  );
+  const p8Svg = renderToastAvatarSvg(p8Ap, 'idle');
+  assert.ok(p8Svg.includes(WARDROBE_PALETTES['hoodie-matcha'].top), 'expected matcha hoodie');
+  assert.ok(p8Svg.includes(WARDROBE_PALETTES['flannel-plaid'].main), 'expected plaid flannel');
+  assert.ok(p8Svg.includes(ACCESSORY_PALETTES['glasses-half'].frame), 'expected half-rim glasses');
+  assert.ok(p8Svg.includes(ACCESSORY_PALETTES['muka-scarf'].main), 'expected muka scarf');
+
+  const bandaidAp = resolveEffectiveAppearance({ outfit: { face: 'blush-bandaid' } }, null, dayMs);
+  const bandaidSvg = renderToastAvatarSvg(bandaidAp, 'idle');
+  assert.ok(bandaidSvg.includes(ACCESSORY_PALETTES['blush-bandaid'].base), 'expected cheek bandaid');
+  assert.notEqual(bandaidAp.outfitHash, modernGlasses.outfitHash);
 });

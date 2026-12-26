@@ -25,6 +25,7 @@ function makeMockCtx() {
     moveTo: noop,
     lineTo: noop,
     quadraticCurveTo: noop,
+    closePath: noop,
     ellipse: noop,
     arc: noop,
     fill: noop,
@@ -122,4 +123,28 @@ test('yawn and blink-half expressions draw cleanly and cache in createFaceDecal'
   for (const mExpr of ['default', 'happy', 'dizzy', 'sleep']) {
     drawMukaFace(ctx, mExpr);
   }
+});
+
+test('SpeechMouthMode formats cache key, keeps normal key unchanged, and draws talk-a / talk-o cleanly', () => {
+  assert.equal(faceCacheKey('default', 0, 0, 'normal'), 'default:0');
+  assert.equal(faceCacheKey('default', 1, 0, 'talk-a'), 'default:1:talk-a');
+  assert.equal(faceCacheKey('happy', -1, 1, 'talk-o'), 'happy:-1:1:talk-o');
+
+  let created = 0;
+  const decal = createFaceDecal({
+    createTexture: () => {
+      created++;
+      return new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    },
+  });
+  decal.set('default', 0, 0, 'normal');
+  decal.set('default', 0, 0, 'talk-a');
+  decal.set('default', 0, 0, 'talk-o');
+  decal.set('default', 0, 0, 'talk-a');
+  assert.equal(created, 3);
+  decal.dispose();
+
+  const ctx = makeMockCtx();
+  drawFace(ctx, 'default', 0, 0, 'talk-a');
+  drawFace(ctx, 'focused', 1, -1, 'talk-o');
 });

@@ -12,6 +12,8 @@ import plaintext from 'highlight.js/lib/languages/plaintext';
 import { collapseDiff } from '../server/work-items.mjs';
 import {
   formatHeaderMeta,
+  formatWorkCardCopyPayload,
+  streamSafeActionLabel,
   trimCardIds,
   type DiffLine,
   type ErrorLocation,
@@ -108,7 +110,7 @@ function copyToClipboard(text: string): void {
   }
 }
 
-function buildBody(item: WorkItem, expanded: boolean): HTMLElement {
+function buildBody(item: WorkItem, expanded: boolean, animate = true): HTMLElement {
   const body = document.createElement('div');
   body.className = 'wc-body';
 
@@ -140,7 +142,7 @@ function buildBody(item: WorkItem, expanded: boolean): HTMLElement {
         code.innerHTML = highlightLine(line.text, lang);
         row.append(prefix, code);
 
-        if (line.op === '+' && !expanded) {
+        if (animate && line.op === '+' && !expanded) {
           row.classList.add('wc-reveal');
           row.style.animationDelay = `${addIdx * 40}ms`;
           addIdx++;
@@ -166,7 +168,7 @@ function buildBody(item: WorkItem, expanded: boolean): HTMLElement {
       code.className = 'wc-code';
       code.innerHTML = highlightLine(line, item.hidden ? 'plaintext' : lang);
       row.append(prefix, code);
-      if (!item.hidden && !expanded) {
+      if (animate && !item.hidden && !expanded) {
         row.classList.add('wc-reveal');
         row.style.animationDelay = `${idx * 40}ms`;
       }
@@ -193,10 +195,9 @@ function buildBody(item: WorkItem, expanded: boolean): HTMLElement {
       body.appendChild(digest);
     }
 
-    const actions = document.createElement('div');
-    actions.className = 'wc-err-actions';
-
     if (errLoc && errLoc.file && openFileHandler) {
+      const actions = document.createElement('div');
+      actions.className = 'wc-err-actions';
       const jumpBtn = document.createElement('button');
       jumpBtn.type = 'button';
       jumpBtn.className = 'wc-err-btn wc-jump-btn';
@@ -207,24 +208,8 @@ function buildBody(item: WorkItem, expanded: boolean): HTMLElement {
         openFileHandler?.({ filePath: errLoc.file, line: errLoc.line });
       });
       actions.appendChild(jumpBtn);
+      body.appendChild(actions);
     }
-
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'wc-err-btn wc-copy-btn';
-    copyBtn.textContent = 'copy';
-    copyBtn.title = 'copy command error output';
-    copyBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const payload = [item.command ? `$ ${item.command}` : '', item.output || ''].filter(Boolean).join('\n');
-      copyToClipboard(payload);
-      copyBtn.textContent = 'copied';
-      window.setTimeout(() => {
-        copyBtn.textContent = 'copy';
-      }, 1400);
-    });
-    actions.appendChild(copyBtn);
-    body.appendChild(actions);
   }
 
   const out = item.output || '';
@@ -252,10 +237,11 @@ function buildHeader(item: WorkItem, expanded = false): HTMLElement {
   head.className = 'wc-head';
 
   const openable = canOpenItem(item);
+  const displayLabel = streamSafeMode ? streamSafeActionLabel(item.kind) : meta.label;
   const label = document.createElement('span');
   label.className = 'wc-file';
-  label.textContent = meta.label;
-  label.title = openable ? `open ${meta.label} in editor` : meta.label;
+  label.textContent = displayLabel;
+  label.title = openable ? `open ${displayLabel} in editor` : displayLabel;
   head.appendChild(label);
 
   if (openable) {
@@ -286,8 +272,30 @@ function buildHeader(item: WorkItem, expanded = false): HTMLElement {
     if (item.kind === 'command' && typeof item.exitCode === 'number') {
       b.dataset.exit = item.exitCode === 0 ? 'ok' : 'err';
     }
-    b.textContent = meta.badge;
+    b.textContent = streamSafeMode && item.kind === 'read' ? 'read' : meta.badge;
     right.appendChild(b);
+  }
+  if (!streamSafeMode && item.kind !== 'read') {
+    const payload = formatWorkCardCopyPayload(item);
+    if (payload) {
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'wc-head-btn wc-copy-btn';
+      copyBtn.textContent = 'copy';
+      copyBtn.title = `copy ${item.kind} snippet`;
+      copyBtn.setAttribute('aria-label', copyBtn.title);
+      copyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        copyToClipboard(payload);
+        copyBtn.textContent = 'copied';
+        copyBtn.classList.add('is-copied');
+        window.setTimeout(() => {
+          copyBtn.textContent = 'copy';
+          copyBtn.classList.remove('is-copied');
+        }, 1400);
+      });
+      right.appendChild(copyBtn);
+    }
   }
   if (openable && item.kind !== 'read') {
     const toggle = document.createElement('button');
@@ -316,7 +324,7 @@ export function renderWorkCard(item: WorkItem, expanded = false): HTMLElement {
   if (streamSafeMode || item.kind === 'read') {
     card.append(buildHeader(item, false));
   } else {
-    card.append(buildHeader(item, expanded), buildBody(item, expanded));
+    card.append(buildHeader(item, expanded), buildBody(item, expanded, true));
   }
   return card;
 }
@@ -360,7 +368,7 @@ function repopulateCard(entry: CardEntry) {
   if (streamSafeMode || entry.item.kind === 'read') {
     entry.el.replaceChildren(buildHeader(entry.item, false));
   } else {
-    entry.el.replaceChildren(buildHeader(entry.item, entry.expanded), buildBody(entry.item, entry.expanded));
+    entry.el.replaceChildren(buildHeader(entry.item, entry.expanded), buildBody(entry.item, entry.expanded, false));
   }
 }
 
@@ -411,8 +419,8 @@ export function pushWorkCard(item: WorkItem) {
 
   el.addEventListener('click', (e) => {
     e.stopPropagation();
-    const targetEl = e.target as HTMLElement | null;
-    if (targetEl?.closest('.wc-err-btn')) return;
+    const targetEl = e.target instanceof Element ? e.target : null;
+    if (targetEl?.closest('.wc-err-btn, .wc-copy-btn')) return;
     const isToggle = Boolean(targetEl?.closest('.wc-toggle'));
     if (!isToggle && canOpenItem(entry.item) && openFileHandler && entry.item.fullPath) {
       openFileHandler({
@@ -421,11 +429,15 @@ export function pushWorkCard(item: WorkItem) {
         matchLine: entry.item.matchLine,
       });
       entry.el.classList.add('wc-opened');
+      const cue = entry.el.querySelector('.wc-open-cue');
+      if (cue) cue.textContent = 'opened';
       if (entry.openedTimerId !== null) window.clearTimeout(entry.openedTimerId);
       entry.openedTimerId = window.setTimeout(() => {
         entry.openedTimerId = null;
         entry.el.classList.remove('wc-opened');
-      }, 650);
+        const c = entry.el.querySelector('.wc-open-cue');
+        if (c) c.textContent = '↗';
+      }, 900);
       return;
     }
     if (streamSafeMode || entry.item.kind === 'read') return;

@@ -9,12 +9,15 @@ import * as wardrobe from './wardrobe.mjs';
 const { isItemUnlocked, migrateOutfit } = wardrobe;
 
 export type MenuTab = 'care' | 'closet' | 'settings';
-export type ClosetCategory = 'nene' | 'muka' | 'desk' | 'paper';
+export type ClosetCategory = 'head' | 'wear' | 'muka' | 'desk' | 'paper';
 export type SettingsSection = 'audio' | 'companion' | 'stream';
+export type AvatarScale = 0.75 | 1 | 1.25;
+
+type OutfitWithFace = RendererOutfit & { face?: string | null };
 
 export interface OutfitPreset {
   name: string;
-  outfit: RendererOutfit;
+  outfit: OutfitWithFace;
   paperTheme?: string;
 }
 
@@ -79,9 +82,10 @@ export interface MenuState {
   level: number;
   stars?: number;
   ownedItems?: string[];
-  outfit: RendererOutfit | null;
+  outfit: OutfitWithFace | null;
   paperTheme?: string;
   renderer: 'svg' | '3d';
+  avatarScale?: AvatarScale;
   webglUnavailable: boolean;
   volume?: number;
   voice: boolean;
@@ -128,13 +132,18 @@ const SNACK_META: Array<{ id: SnackId; label: string; cost: number; energy: numb
 ];
 
 export const MENU_TABS: MenuTab[] = ['care', 'closet', 'settings'];
-export const CLOSET_CATEGORY_ORDER: ClosetCategory[] = ['nene', 'muka', 'desk', 'paper'];
+export const CLOSET_CATEGORY_ORDER: ClosetCategory[] = ['head', 'wear', 'muka', 'desk', 'paper'];
 
 export function closetCategoryForSlot(slot: string): ClosetCategory {
+  if (slot === 'head' || slot === 'face') return 'head';
   if (slot === 'desk') return 'desk';
   if (slot === 'muka' || slot === 'mukaSkin') return 'muka';
   if (slot === 'theme') return 'paper';
-  return 'nene';
+  return 'wear';
+}
+
+function normalizeAvatarScale(v: unknown): AvatarScale {
+  return v === 0.75 || v === 1.25 ? v : 1;
 }
 
 export function paperThemeForItem(itemId: string, paper?: string): string {
@@ -146,13 +155,18 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
   const level = Number.isFinite(s.level) ? s.level : 1;
   const stars = typeof s.stars === 'number' && Number.isFinite(s.stars) ? Math.max(0, Math.floor(s.stars)) : null;
   const owned = Array.isArray(s.ownedItems) ? s.ownedItems : [];
-  const outfit = migrateOutfit(s.outfit) as RendererOutfit;
+  const migratedRaw = migrateOutfit(s.outfit) as OutfitWithFace;
+  const outfit: OutfitWithFace =
+    migratedRaw.head === 'glasses-round' && !migratedRaw.face
+      ? { ...migratedRaw, head: null, face: 'glasses-round' }
+      : { face: null, ...migratedRaw };
   const paperTheme = typeof s.paperTheme === 'string' ? s.paperTheme : 'default';
   const preset = normalizeSprintPreset(s.sprintPreset);
   const phase = normalizeSprintPhase(s.sprintPhase);
   const ambientValue: AmbientMode =
     s.ambient === 'rain' || s.ambient === 'brown' || s.ambient === 'room' ? s.ambient : 'off';
   const narrationValue: NarrationMode = s.narration === 'cozy' ? 'cozy' : 'dev';
+  const scaleValue = normalizeAvatarScale(s.avatarScale);
   const rawVol = typeof s.volume === 'number' && Number.isFinite(s.volume) ? s.volume : 0.25;
   const volumePct = Math.round(Math.max(0, Math.min(1, rawVol)) * 100);
 
@@ -257,7 +271,7 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
     const unlockedByLevelOrBuy = isItemUnlocked(item as never, level, owned);
     const canBuy = !unlockedByLevelOrBuy && stars !== null && stars >= item.price;
     const locked = !unlockedByLevelOrBuy && !canBuy;
-    const slotKey = item.slot as keyof RendererOutfit;
+    const slotKey = item.slot as keyof OutfitWithFace;
     const equipped =
       item.slot === 'theme'
         ? paperTheme === paperThemeForItem(item.id, item.paperTheme ?? item.paper)
@@ -354,6 +368,18 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
       options: [
         { value: 'dev', label: 'dev' },
         { value: 'cozy', label: 'cozy' },
+      ],
+      section: 'companion',
+    },
+    {
+      kind: 'segmented',
+      id: 'avatarScale',
+      label: 'size',
+      value: String(scaleValue),
+      options: [
+        { value: '0.75', label: '0.75x' },
+        { value: '1', label: '1x' },
+        { value: '1.25', label: '1.25x' },
       ],
       section: 'companion',
     },

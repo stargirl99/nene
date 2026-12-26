@@ -102,6 +102,28 @@ export function formatHeaderMeta(item: WorkItem): HeaderMeta {
   return { label, added: '', removed: '', badge };
 }
 
+export function streamSafeActionLabel(kind: WorkItem['kind']): string {
+  if (kind === 'edit') return 'editing';
+  if (kind === 'write') return 'writing';
+  if (kind === 'read') return 'reading';
+  return 'running';
+}
+
+export function formatWorkCardCopyPayload(item: WorkItem): string {
+  if (item.kind === 'edit') {
+    const rawDiff = Array.isArray(item.diff) ? item.diff : [];
+    const lines = rawDiff.map((l) => (l.op === '…' ? '…' : `${l.op} ${l.text}`)).join('\n');
+    return [item.file || '', lines].filter(Boolean).join('\n');
+  }
+  if (item.kind === 'write') {
+    return item.preview || item.file || '';
+  }
+  if (item.kind === 'command') {
+    return [item.command ? `$ ${item.command}` : '', item.output || ''].filter(Boolean).join('\n');
+  }
+  return item.file || '';
+}
+
 export function trimCardIds(ids: string[], max = 3): { keep: string[]; evict: string[] } {
   return {
     keep: ids.slice(0, max),

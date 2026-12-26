@@ -47,7 +47,23 @@ interface TurnDot {
   error?: boolean;
 }
 
+type DockWritingSnapshot = {
+  activeFileWords: number;
+  wordsWrittenToday: number;
+  wordsNetToday: number;
+};
+
+type DockContextSnapshot = ProjectContextSnapshot & {
+  writing?: DockWritingSnapshot | null;
+};
+
+type DockUsageSnapshot = UsageMetricsSnapshot & {
+  turnsLeftEst?: number | null;
+  cacheHitPct?: number;
+};
+
 interface DockSnapshot {
+  now?: number;
   state: string;
   lockedIn?: boolean;
   awaitingApproval?: boolean;
@@ -70,8 +86,8 @@ interface DockSnapshot {
   activeWorkersCount?: number;
   lastWorkerEvent?: WorkerEventInfo | null;
   swarm?: SwarmSummary;
-  context?: ProjectContextSnapshot;
-  usage?: UsageMetricsSnapshot;
+  context?: DockContextSnapshot;
+  usage?: DockUsageSnapshot;
   appearance?: {
     outfit?: DockPortraitOutfit;
     blanket?: boolean;
@@ -164,6 +180,12 @@ let lastTeleSig = '';
 let lastPillsSig = '';
 let lastBabiesSig = '';
 let lastOutfitSig = '';
+
+function fireIpc<T>(p: Promise<T> | void | undefined): void {
+  if (p && typeof (p as Promise<T>).catch === 'function') {
+    (p as Promise<T>).catch(() => {});
+  }
+}
 
 function applyPaperTheme(theme?: string) {
   const clean = typeof theme === 'string' && theme.trim() ? theme.trim() : 'default';
@@ -299,7 +321,7 @@ function renderExpandedSwarm(babies: BabySnapshotRecord[]) {
     respawnBtn.title = 'respawn dismissed or completed copies onto the desk';
     respawnBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      void window.mukaOverlay?.respawnBaby?.();
+      fireIpc(window.mukaOverlay?.respawnBaby?.());
     });
     bar.appendChild(respawnBtn);
   }
@@ -326,7 +348,7 @@ function renderExpandedSwarm(babies: BabySnapshotRecord[]) {
     row.title = 'click to inspect activity';
     row.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (b.id) void window.mukaOverlay?.openAgentWindow?.(b.id);
+      if (b.id) fireIpc(window.mukaOverlay?.openAgentWindow?.(b.id));
     });
     const dot = document.createElement('span');
     dot.className = 'dock-swarm-dot';
@@ -353,7 +375,7 @@ function renderExpandedSwarm(babies: BabySnapshotRecord[]) {
       disBtn.setAttribute('aria-label', disBtn.title);
       disBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        void window.mukaOverlay?.dismissBaby?.(b.id!);
+        fireIpc(window.mukaOverlay?.dismissBaby?.(b.id!));
       });
       row.appendChild(disBtn);
     }
@@ -403,11 +425,13 @@ function renderExpandedDiff(items: WorkItem[]) {
     openBtn.title = `open ${item.fullPath}:${item.line || 1}`;
     openBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      void window.mukaOverlay?.openFile?.({
-        filePath: item.fullPath!,
-        line: item.line,
-        matchLine: item.matchLine,
-      });
+      fireIpc(
+        window.mukaOverlay?.openFile?.({
+          filePath: item.fullPath!,
+          line: item.line,
+          matchLine: item.matchLine,
+        })
+      );
     });
     bar.appendChild(openBtn);
   }
@@ -576,11 +600,13 @@ function render() {
           openBtn.setAttribute('aria-label', `open ${item.file || 'file'}`);
           openBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            void window.mukaOverlay?.openFile?.({
-              filePath: item.fullPath!,
-              line: item.line,
-              matchLine: item.matchLine,
-            });
+            fireIpc(
+              window.mukaOverlay?.openFile?.({
+                filePath: item.fullPath!,
+                line: item.line,
+                matchLine: item.matchLine,
+              })
+            );
           });
           row.appendChild(openBtn);
         }
@@ -601,11 +627,13 @@ function render() {
         btn.title = `open ${rf.fullPath}:${rf.line || 1}`;
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
-          void window.mukaOverlay?.openFile?.({
-            filePath: rf.fullPath,
-            line: rf.line,
-            matchLine: rf.matchLine,
-          });
+          fireIpc(
+            window.mukaOverlay?.openFile?.({
+              filePath: rf.fullPath,
+              line: rf.line,
+              matchLine: rf.matchLine,
+            })
+          );
         });
         frag.appendChild(btn);
       }
@@ -642,8 +670,9 @@ function render() {
   const projName = snap.context?.project?.name?.trim().toLowerCase() || '';
   const ctxPct = snap.usage?.contextLeftPct;
   const hasCtx = typeof ctxPct === 'number' && Number.isFinite(ctxPct);
+  const turnsLeft = typeof snap.usage?.turnsLeftEst === 'number' && Number.isFinite(snap.usage.turnsLeftEst) ? snap.usage.turnsLeftEst : null;
   const costStr = formatUsdCompact(snap.usage?.daily?.costUsd);
-  const teleSig = `${projName}|${hasCtx ? Math.round(ctxPct) : ''}|${costStr}`;
+  const teleSig = `${projName}|${hasCtx ? Math.round(ctxPct) : ''}|${turnsLeft ?? ''}|${costStr}`;
   if (teleSig !== lastTeleSig) {
     lastTeleSig = teleSig;
     const tFrag = document.createDocumentFragment();
@@ -660,7 +689,8 @@ function render() {
       cEl.className = 'dock-ctx-pill';
       cEl.dataset.level = pct < 15 ? 'low' : pct < 40 ? 'warn' : 'ok';
       cEl.textContent = `ctx ${pct}%`;
-      cEl.title = `${snap.usage?.modelLabel || snap.usage?.model || 'model'} · ${pct}% context left`;
+      const turnsNote = turnsLeft !== null ? ` · ~${turnsLeft} turns left` : '';
+      cEl.title = `${snap.usage?.modelLabel || snap.usage?.model || 'model'} · ${pct}% context left${turnsNote}`;
       tFrag.appendChild(cEl);
     }
     if (costStr) {
@@ -673,14 +703,17 @@ function render() {
     teleEl.replaceChildren(tFrag);
   }
 
-  // Row B Left: long-running command, git dirty, micro-notes
+  // Row B Left: long-running command, git dirty, writing word count, micro-notes
   const dirtyCount =
     typeof snap.gitDirtyCount === 'number' && Number.isFinite(snap.gitDirtyCount)
       ? snap.gitDirtyCount
       : gitDirtyCount;
+  const writing = snap.context?.writing ?? null;
+  const wordsToday = typeof writing?.wordsWrittenToday === 'number' && writing.wordsWrittenToday > 0 ? writing.wordsWrittenToday : 0;
+  const fileWords = typeof writing?.activeFileWords === 'number' && writing.activeFileWords > 0 ? writing.activeFileWords : 0;
   const notes = Array.isArray(snap.notes) ? snap.notes : [];
   const openNotesCount = notes.filter((n) => n && !n.done).length;
-  const pillsSig = `${longBadge}|${dirtyCount}|${notes.length}:${openNotesCount}`;
+  const pillsSig = `${longBadge}|${dirtyCount}|${wordsToday}:${fileWords}|${notes.length}:${openNotesCount}`;
   if (pillsSig !== lastPillsSig) {
     lastPillsSig = pillsSig;
     const pFrag = document.createDocumentFragment();
@@ -690,6 +723,16 @@ function render() {
       lrEl.textContent = longBadge;
       lrEl.title = 'long-running command in progress';
       pFrag.appendChild(lrEl);
+    }
+    if (wordsToday > 0 || fileWords > 0) {
+      const wEl = document.createElement('span');
+      wEl.className = 'dock-pill dock-words-pill';
+      wEl.textContent = wordsToday > 0 ? `+${wordsToday}w` : `${fileWords}w`;
+      const parts: string[] = [];
+      if (wordsToday > 0) parts.push(`+${wordsToday} words written today`);
+      if (fileWords > 0) parts.push(`${fileWords} words in active file`);
+      wEl.title = parts.join(' · ');
+      pFrag.appendChild(wEl);
     }
     if (dirtyCount > 0) {
       const dirtyEl = document.createElement('span');
@@ -733,7 +776,7 @@ function render() {
       chip.addEventListener('click', (e) => {
         e.stopPropagation();
         if (!e.shiftKey && b.id && window.mukaOverlay?.openAgentWindow) {
-          void window.mukaOverlay.openAgentWindow(b.id);
+          fireIpc(window.mukaOverlay.openAgentWindow(b.id));
           return;
         }
         expandedWorkId = null;
@@ -745,7 +788,7 @@ function render() {
       chip.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (b.id) void window.mukaOverlay?.dismissBaby?.(b.id);
+        if (b.id) fireIpc(window.mukaOverlay?.dismissBaby?.(b.id));
       });
       bFrag.appendChild(chip);
     }
@@ -772,7 +815,7 @@ function render() {
       respawnChip.title = `respawn ${dismissedCount} dismissed ${dismissedCount === 1 ? 'copy' : 'copies'}`;
       respawnChip.addEventListener('click', (e) => {
         e.stopPropagation();
-        void window.mukaOverlay?.respawnBaby?.();
+        fireIpc(window.mukaOverlay?.respawnBaby?.());
       });
       bFrag.appendChild(respawnChip);
     }
@@ -783,15 +826,15 @@ function render() {
 }
 
 cardEl.addEventListener('click', () => {
-  window.mukaOverlay?.focusAntigravity();
+  fireIpc(window.mukaOverlay?.focusAntigravity());
 });
 
 mascotEl.addEventListener('click', (e) => {
   e.stopPropagation();
-  window.mukaOverlay?.pet('nene');
+  fireIpc(window.mukaOverlay?.pet('nene'));
 });
 
-focusBtn.addEventListener('click', async (e) => {
+focusBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   focusMode = !focusMode;
   latestPrefs = { ...latestPrefs, focusMode };
@@ -800,13 +843,13 @@ focusBtn.addEventListener('click', async (e) => {
     expandedSwarm = false;
   }
   render();
-  await window.mukaOverlay?.setPrefs({ focusMode });
+  fireIpc(window.mukaOverlay?.setPrefs({ focusMode }));
 });
 
-disableDockBtn?.addEventListener('click', async (e) => {
+disableDockBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
   latestPrefs = { ...latestPrefs, dockEnabled: false };
-  await window.mukaOverlay?.setPrefs({ dockEnabled: false });
+  fireIpc(window.mukaOverlay?.setPrefs({ dockEnabled: false }));
 });
 
 expandEl.addEventListener('click', (e) => {
@@ -890,4 +933,4 @@ window.mukaOverlay?.getPrefs().then((p) => {
     syncPortraitAppearance();
     render();
   }
-});
+}).catch(() => {});

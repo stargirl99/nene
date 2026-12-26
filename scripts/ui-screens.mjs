@@ -5,6 +5,12 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  sanitizePrefsForStream,
+  sanitizeSnapshotForStream,
+  sanitizeWorkForStream,
+} from '../overlay/stream-sanitize.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const root = path.resolve(__dirname, '..');
@@ -51,13 +57,25 @@ let activePrefs = {
   onlyInAntigravity: true,
   streamWindow: false,
   streamBg: 'transparent',
-  outfit: { head: 'cat-ears', neck: 'scarf', outerwear: null, hoodie: null, muka: null, desk: null, mukaSkin: null },
+  avatarScale: 1,
+  outfit: {
+    head: 'cat-ears',
+    face: null,
+    neck: 'scarf',
+    outerwear: null,
+    hoodie: null,
+    muka: null,
+    desk: null,
+    mukaSkin: null,
+  },
   layout: null,
   breakNudges: true,
   autostart: true,
 };
 
-ipcMain.handle('harness:get-prefs', () => activePrefs);
+ipcMain.handle('harness:get-prefs', () =>
+  activePrefs.streamWindow ? sanitizePrefsForStream(activePrefs) : activePrefs
+);
 ipcMain.handle('harness:get-turn', () => fixtures.turn.steps);
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -285,18 +303,21 @@ async function captureStreamChroma() {
     activePrefs = { ...activePrefs, streamWindow: true, streamBg: 'chroma', roam: false };
     await win.loadFile(path.join(root, 'dist', 'overlay.html'), { query: { stream: '1' } });
     win.webContents.send('muka:bounds', { width: 480, height: 300 });
-    win.webContents.send('muka:prefs-changed', activePrefs);
+    win.webContents.send('muka:prefs-changed', sanitizePrefsForStream(activePrefs));
     win.webContents.send('muka:visibility', true);
     win.webContents.send('muka:summon', { x: 240, y: 268 });
-    win.webContents.send('muka:state', fixtures.coding);
-    win.webContents.send('muka:work', {
-      id: 'w1',
-      kind: 'edit',
-      ts: 1766558495000,
-      file: 'server/parser.ts',
-      added: 3,
-      removed: 1,
-    });
+    win.webContents.send('muka:state', sanitizeSnapshotForStream(fixtures.coding));
+    win.webContents.send(
+      'muka:work',
+      sanitizeWorkForStream({
+        id: 'w1',
+        kind: 'edit',
+        ts: 1766558495000,
+        file: 'server/parser.ts',
+        added: 3,
+        removed: 1,
+      })
+    );
     await wait(450);
     await snapWindow(win, 'stream-chroma');
   } finally {

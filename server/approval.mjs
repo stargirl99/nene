@@ -8,7 +8,17 @@ export const APPROVAL_MAX_MS = 95000;
 
 const modeCache = new Map();
 const projectsDirCache = new Map();
+const MAX_APPROVAL_CACHE = 16;
 const PROJECTS_RECHECK_MS = 10_000;
+
+function setBounded(map, key, value) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > MAX_APPROVAL_CACHE) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
 
 export function defaultAgConfigPath() {
   return path.join(os.homedir(), '.gemini', 'config', 'config.json');
@@ -50,7 +60,7 @@ function readProjectAutoExecutionMode(projectsDir, workspacePath) {
     try {
       dirMtime = fs.statSync(projectsDir).mtimeMs;
     } catch {
-      projectsDirCache.set(projectsDir, { checkedAt: now, dirMtime: -1, map: new Map() });
+      setBounded(projectsDirCache, projectsDir, { checkedAt: now, dirMtime: -1, map: new Map() });
       return 'unknown';
     }
     if (dirEntry && dirEntry.dirMtime === dirMtime) {
@@ -90,7 +100,7 @@ function readProjectAutoExecutionMode(projectsDir, workspacePath) {
         // projects dir unreadable
       }
       dirEntry = { checkedAt: now, dirMtime, map };
-      projectsDirCache.set(projectsDir, dirEntry);
+      setBounded(projectsDirCache, projectsDir, dirEntry);
     }
   }
 
@@ -113,7 +123,7 @@ export function readAutoExecutionMode(configPath = defaultAgConfigPath(), worksp
     const parsed = JSON.parse(raw);
     const policy = parsed?.userSettings?.autoExecutionPolicy;
     const mode = classifyAutoExecutionPolicy(policy);
-    modeCache.set(configPath, { mtimeMs: st.mtimeMs, size: st.size, mode });
+    setBounded(modeCache, configPath, { mtimeMs: st.mtimeMs, size: st.size, mode });
     return mode;
   } catch {
     return 'unknown';

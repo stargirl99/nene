@@ -15,6 +15,9 @@ function makeFakeAudioContext() {
     return {
       value: 0,
       calls,
+      cancelScheduledValues(t) {
+        calls.push({ op: 'cancel', t });
+      },
       setValueAtTime(v, t) {
         this.value = v;
         calls.push({ op: 'set', v, t });
@@ -168,10 +171,14 @@ test('createAmbient transitions cleanly across rain, brown, room, and off with z
     assert.equal(n.disconnected, true, `old brown ${n.kind} must disconnect on mode switch`);
   }
 
-  // Adjust volume ramps master gain in place without rebuilding nodes
+  // Adjust volume cancels prior ramps, anchors current gain, and ramps smoothly without rebuilding nodes
+  const roomGain = ctx.nodes.slice(rainNodes.length + brownNodes.length).find((n) => n.kind === 'gain');
+  const callsBeforeVol = roomGain.gain.calls.length;
   const countBeforeVol = ctx.nodes.length;
   amb.setVolume(0.6);
   assert.equal(ctx.nodes.length, countBeforeVol);
+  const volOps = roomGain.gain.calls.slice(callsBeforeVol).map((c) => c.op);
+  assert.deepEqual(volOps, ['cancel', 'set', 'linear']);
 
   // Zero volume tears down playback
   const roomNodes = ctx.nodes.slice(rainNodes.length + brownNodes.length);

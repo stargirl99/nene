@@ -1232,7 +1232,7 @@ function reduceInPlace(next, ev) {
     const isWaitingTeamStop =
       !isErrStop &&
       reason !== 'USER_CANCELED' &&
-      (ev.fullyIdle === false || reason === 'TERMINAL_CUSTOM_HOOK');
+      (ev.fullyIdle === false || (reason === 'TERMINAL_CUSTOM_HOOK' && ev.fullyIdle !== true));
 
     if (reason === 'ERROR' || errText) {
       const safeErr = errText ? redact(errText).text : '';

@@ -473,4 +473,53 @@ test('headLook pitch tilts head.rotation.x and triggerSquish wakes isSettling()'
   rig.dispose();
 });
 
+test('Phase 8B: stretch/hang shrug shoulders clear of hair, knock raises arm high, sleep lifts pitch, and setSpeaking wakes isSettling', () => {
+  const rig = buildNene();
+  const animator = createAnimator(rig);
+  const snap = {
+    now: 0,
+    state: 'idle',
+    lockedIn: false,
+    detail: 'idle',
+    reasoning: '',
+    tool: '',
+    reaction: null,
+    stats: { affection: 80, energy: 80, xp: 0, level: 1, nextLevelXp: 100 },
+  };
+  const mk = (pose) => ({
+    pos: { x: 500, y: 650 },
+    facing: 1,
+    pose,
+    poseT: 0.25,
+    expr: 'default',
+    prop: null,
+    rotation: 0,
+    bubbleAnchor: { x: 500, y: 518 },
+    muka: { points: [], mode: 'follow', facing: 1 },
+    behavior: 'wander',
+  });
+
+  // Stretch: shoulders shrugged up (~9), upperArm stretched ~1.32x, arms splayed outward, hands stay round
+  for (let i = 0; i < 20; i++) animator.apply(mk('stretch'), snap, 1 / 30);
+  assert.ok(rig.joints.shoulderL.position.y >= 8.5, `stretch must shrug shoulderL up, got ${rig.joints.shoulderL.position.y}`);
+  assert.ok(Math.abs(rig.joints.upperArmL.scale.y - 1.32) < 0.03, `expected stretch upperArmL ~1.32x, got ${rig.joints.upperArmL.scale.y}`);
+  assert.ok(Math.abs(rig.joints.upperArmL.scale.y * rig.joints.handL.scale.y - 1) < 0.01, 'stretch hand must remain round');
+  assert.ok(rig.joints.upperArmL.rotation.z < -0.5, `stretch arm must splay clear of hair, got z=${rig.joints.upperArmL.rotation.z}`);
+
+  // Knock: raised to chest/face glass-tap height
+  for (let i = 0; i < 20; i++) animator.apply(mk('knock'), snap, 1 / 30);
+  assert.ok(rig.joints.upperArmR.rotation.x < -1.5, `knock upperArmR should raise to glass-tap height, got ${rig.joints.upperArmR.rotation.x}`);
+
+  // Sleep: lifted head pitch keeps face readable (< 0.35 rad instead of buried at 0.45 rad)
+  for (let i = 0; i < 20; i++) animator.apply(mk('sleep'), snap, 1 / 30);
+  assert.ok(rig.joints.head.rotation.x < 0.35, `sleep head pitch should stay readable, got ${rig.joints.head.rotation.x}`);
+
+  // Speaking wakes isSettling even when otherwise settled
+  for (let i = 0; i < 60; i++) animator.apply(mk('stand'), snap, 1 / 30);
+  animator.setSpeaking(true);
+  assert.equal(animator.isSettling(), true, 'setSpeaking(true) must wake isSettling() for lip-sync');
+  animator.setSpeaking(false);
+  rig.dispose();
+});
+
 

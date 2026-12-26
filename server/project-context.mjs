@@ -1,12 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { redact } from './redact.mjs';
+import { isSensitiveFile, redact } from './redact.mjs';
+import { extractEditPairs } from './work-items.mjs';
 
 const WORKSPACE_CACHE = new Map();
+const PROSE_WORD_CACHE = new Map();
 const MAX_CACHED_WORKSPACES = 16;
+const MAX_CACHED_PROSE_FILES = 16;
+const MAX_PROSE_READ_BYTES = 256 * 1024;
 const CACHE_TTL_MS = 15_000;
 const MAX_READ_BYTES = 4096;
 const MAX_DIR_ENTRIES = 120;
+
+export const PROSE_FILE_EXT_RE = /\.(?:md|mdx|txt|fountain|tex|rst)$/i;
+const EDIT_TOOL_RE = /edit_file|replace_file|multi_replace/i;
+const WRITE_TOOL_RE = /write_file|write_to_file/i;
+const WORD_TOKEN_RE = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -601,8 +610,84 @@ function buildWhyPhrase({ intent, fileRole, activeFile, targetSymbol, liveState,
   return redact(String(detail || `${verb} workspace`)).text.slice(0, 90);
 }
 
+export function countWords(text) {
+  if (typeof text !== 'string' || !text.trim()) return 0;
+  // Strip fenced code blocks so markdown docs count prose rather than embedded code snippets.
+  const cleaned = text.replace(/```[\s\S]*?```/g, ' ');
+  const matches = cleaned.match(WORD_TOKEN_RE);
+  return matches ? matches.length : 0;
+}
+
+export function computeProseWordDelta(ev) {
+  if (!ev || ev.kind !== 'tool_pre') return null;
+  const tool = String(ev.tool || '');
+  const args = ev.args && typeof ev.args === 'object' ? ev.args : {};
+  const rawPath = String(args.Path || args.path || args.TargetFile || args.AbsolutePath || args.File || '').trim();
+  if (!rawPath || !PROSE_FILE_EXT_RE.test(rawPath) || isSensitiveFile(rawPath)) return null;
+
+  if (EDIT_TOOL_RE.test(tool)) {
+    const pairs = extractEditPairs(args);
+    if (!pairs.length) return null;
+    let wordsAdded = 0;
+    let wordsNet = 0;
+    for (const [before, after] of pairs) {
+      const bCount = countWords(String(before ?? ''));
+      const aCount = countWords(String(after ?? ''));
+      const delta = aCount - bCount;
+      wordsNet += delta;
+      if (delta > 0) wordsAdded += delta;
+    }
+    if (wordsAdded === 0 && wordsNet === 0) return null;
+    return { wordsAdded, wordsNet };
+  }
+
+  if (WRITE_TOOL_RE.test(tool)) {
+    let content = String(args.Content ?? args.CodeContent ?? '');
+    if (content.endsWith('\n…[truncated]')) {
+      content = content.slice(0, -'\n…[truncated]'.length);
+    }
+    const count = countWords(content);
+    if (count === 0) return null;
+    return { wordsAdded: count, wordsNet: count };
+  }
+
+  return null;
+}
+
+function readProseFileWordsCached(filePath) {
+  if (!filePath || typeof filePath !== 'string' || !PROSE_FILE_EXT_RE.test(filePath) || isSensitiveFile(filePath)) {
+    return 0;
+  }
+  let st;
+  try {
+    st = fs.statSync(filePath);
+  } catch {
+    PROSE_WORD_CACHE.delete(filePath);
+    return 0;
+  }
+  if (!st.isFile() || st.size === 0) return 0;
+
+  const hit = PROSE_WORD_CACHE.get(filePath);
+  if (hit && hit.ino === st.ino && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
+    PROSE_WORD_CACHE.delete(filePath);
+    PROSE_WORD_CACHE.set(filePath, hit);
+    return hit.words;
+  }
+
+  const text = readBoundedText(filePath, MAX_PROSE_READ_BYTES);
+  const words = countWords(text);
+  PROSE_WORD_CACHE.delete(filePath);
+  PROSE_WORD_CACHE.set(filePath, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, words });
+  if (PROSE_WORD_CACHE.size > MAX_CACHED_PROSE_FILES) {
+    const oldest = PROSE_WORD_CACHE.keys().next().value;
+    if (oldest !== undefined) PROSE_WORD_CACHE.delete(oldest);
+  }
+  return words;
+}
+
 export function clearProjectContextCache() {
   WORKSPACE_CACHE.clear();
+  PROSE_WORD_CACHE.clear();
 }
 
 export function resolveProjectContext(workspacePath, state = {}, opts = {}) {
@@ -629,6 +714,16 @@ export function resolveProjectContext(workspacePath, state = {}, opts = {}) {
     latestCmd,
   });
 
+  const isProseActive = fileRole === 'prose-chapter' || fileRole === 'docs';
+  const isProseProject = baseProject.archetype === 'novel-fiction' || baseProject.archetype === 'docs-notes';
+  const wordsWrittenToday = Math.max(0, Math.floor(Number(opts.diaryToday?.wordsWritten) || 0));
+  const wordsNetToday = Math.floor(Number(opts.diaryToday?.wordsNet) || 0);
+  const activeFileWords = isProseActive && activeFilePath ? readProseFileWordsCached(activeFilePath) : 0;
+  const writing =
+    isProseActive || (isProseProject && (wordsWrittenToday > 0 || activeFileWords > 0))
+      ? { activeFileWords, wordsWrittenToday, wordsNetToday }
+      : null;
+
   return {
     project: {
       ...baseProject,
@@ -641,5 +736,6 @@ export function resolveProjectContext(workspacePath, state = {}, opts = {}) {
       targetSymbol,
       why,
     },
+    writing,
   };
 }

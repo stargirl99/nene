@@ -30,7 +30,9 @@
       <div class="context-ribbon-left">
         <span id="ctx-arch-dot" class="ctx-arch-dot" aria-hidden="true"></span>
         <span id="ctx-proj-name" class="ctx-proj-name"></span>
+        <span id="ctx-proj-branch" class="ctx-proj-branch" hidden></span>
         <span id="ctx-proj-arch" class="ctx-proj-arch" hidden></span>
+        <span id="ctx-writing-pill" class="ctx-writing-pill" hidden></span>
       </div>
       <button id="ctx-active-intent" class="ctx-active-intent" type="button" hidden></button>
     </div>
@@ -62,12 +64,14 @@
     <div id="closet-drawer" class="drawer-bar closet-drawer" hidden>
       <div class="closet-head">
         <div class="closet-cats" role="tablist" aria-label="closet categories">
-          <button class="closet-cat active" type="button" role="tab" aria-selected="true" data-cat="nene">nene</button>
+          <button class="closet-cat active" type="button" role="tab" aria-selected="true" data-cat="head">head</button>
+          <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="wear">wear</button>
           <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="muka">muka</button>
           <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="desk">desk</button>
           <button class="closet-cat" type="button" role="tab" aria-selected="false" data-cat="paper">paper</button>
         </div>
         <div class="closet-pills">
+          <button id="toggle-scale" class="narration-pill" type="button" aria-pressed="false" title="cycle overlay avatar size (0.75x, 1x, 1.25x)">1x</button>
           <button id="toggle-dock" class="narration-pill" type="button" aria-pressed="true" title="toggle outside dock when tabbed out">dock</button>
           <button id="toggle-narration" class="narration-pill" type="button" aria-pressed="false" title="switch between dev and cozy captions">dev</button>
         </div>
@@ -98,6 +102,7 @@
             <div id="tele-ctx-row" class="tele-row" hidden>
               <span id="tele-model" class="tele-model">model</span>
               <span class="tele-bar" aria-hidden="true"><span id="tele-ctx-fill" class="tele-bar-fill"></span></span>
+              <span id="tele-ctx-turns" class="tele-turns-pill" hidden></span>
               <span id="tele-ctx-pct" class="tele-num">100% left</span>
             </div>
             <button id="tele-cost-row" class="tele-row tele-cost-btn" type="button" hidden title="open api value breakdown in diary">
@@ -137,6 +142,10 @@
               <button id="btn-pet-nene" class="text-action" type="button">pet nene</button>
               <span class="action-sep" aria-hidden="true">·</span>
               <button id="btn-pet-muka" class="text-action" type="button">tickle muka</button>
+              <span class="action-sep" aria-hidden="true">·</span>
+              <button id="btn-stretch" class="text-action" type="button" title="take a quick shoulder stretch with nene">stretch</button>
+              <span class="action-sep" aria-hidden="true">·</span>
+              <button id="btn-toss-toy" class="text-action" type="button" title="toss a yarn ball for muka">toss toy</button>
             </div>
           </div>
 
@@ -174,10 +183,20 @@
         <div class="feed-body">
           <div id="activity-pane" class="feed-pane" role="tabpanel" aria-labelledby="tab-log">
             <div id="stat-summary" class="stat-summary">0 tasks · 0 tool calls · streak 0</div>
+            <div class="feed-filter-row">
+              <input id="activity-filter" class="feed-filter-input" type="search" placeholder="filter activity" aria-label="filter activity log" />
+              <button id="activity-filter-clear" class="feed-filter-clear" type="button" hidden aria-label="clear activity filter">×</button>
+            </div>
             <div id="activity-log" class="activity-log" role="log" aria-live="polite"></div>
           </div>
           <div id="work-feed" class="work-feed feed-pane" role="tabpanel" aria-labelledby="tab-work" hidden aria-live="polite"></div>
-          <div id="commands-feed" class="commands-feed feed-pane" role="tabpanel" aria-labelledby="tab-commands" hidden aria-live="polite"></div>
+          <div id="commands-feed" class="commands-feed feed-pane" role="tabpanel" aria-labelledby="tab-commands" hidden aria-live="polite">
+            <div class="feed-filter-row">
+              <input id="commands-filter" class="feed-filter-input" type="search" placeholder="filter commands" aria-label="filter commands feed" />
+              <button id="commands-filter-clear" class="feed-filter-clear" type="button" hidden aria-label="clear commands filter">×</button>
+            </div>
+            <div id="commands-list" class="commands-list"></div>
+          </div>
           <div id="turn-feed" class="turn-feed feed-pane" role="tabpanel" aria-labelledby="tab-turn" hidden aria-live="polite"></div>
           <div id="diary-feed" class="diary-feed feed-pane" role="tabpanel" aria-labelledby="tab-diary" hidden aria-live="polite"></div>
         </div>

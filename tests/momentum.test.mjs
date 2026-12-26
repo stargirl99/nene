@@ -422,3 +422,40 @@ test('longRunningMs and formatLongRunningBadge enforce 120s threshold and approv
   assert.equal(formatLongRunningBadge(120_000), 'running 2m+');
   assert.equal(formatLongRunningBadge(305_000), 'running 5m+');
 });
+
+test('intermediate stops (fullyIdle:false or TERMINAL_CUSTOM_HOOK without fullyIdle:true) neither clear struggle nor fire big-turn', () => {
+  const m = createMomentum({ now: () => 10_000 });
+  m.onEvent({ kind: 'invoke', inv: 0, conv: 'root' });
+  for (let i = 0; i < 5; i++) {
+    m.onEvent(editEv(`src/f${i}.ts`, 1, 'root'));
+  }
+  for (let i = 0; i < 3; i++) {
+    m.onEvent({ kind: 'tool_post', conv: 'root', tool: 'run_command', error: `e${i}` });
+  }
+  assert.equal(m.isStruggling(), true);
+
+  // Intermediate stop with fullyIdle: false does nothing
+  assert.deepEqual(
+    m.onEvent({ kind: 'stop', conv: 'root', reason: 'NO_TOOL_CALL', fullyIdle: false }),
+    []
+  );
+  assert.equal(m.isStruggling(), true);
+
+  // TERMINAL_CUSTOM_HOOK without fullyIdle: true is treated as intermediate
+  assert.deepEqual(
+    m.onEvent({ kind: 'stop', conv: 'root', reason: 'TERMINAL_CUSTOM_HOOK' }),
+    []
+  );
+  assert.equal(m.isStruggling(), true);
+
+  // TERMINAL_CUSTOM_HOOK with fullyIdle: true IS a real completion -> clears struggle and fires big-turn
+  const done = m.onEvent({
+    kind: 'stop',
+    conv: 'root',
+    reason: 'TERMINAL_CUSTOM_HOOK',
+    fullyIdle: true,
+  });
+  assert.equal(m.isStruggling(), false);
+  assert.equal(done.length, 1);
+  assert.equal(done[0].kind, 'big-turn');
+});

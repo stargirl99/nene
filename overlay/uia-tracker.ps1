@@ -288,6 +288,7 @@ public class AgyUiaScanner {
     string prevHash = "";
     var sha = SHA256.Create();
     var sw = new Stopwatch();
+    int scanCount = 0;
 
     while (!_stopped) {
       if (_paused) {
@@ -299,6 +300,15 @@ public class AgyUiaScanner {
       string body = null;
       // Depth 24 from Chrome_RenderWidgetHostHWND reaches depth 32 from window root (catches IDE Agent & App chatInput/approvals).
       try { body = ScanForeground(24, 1400); } catch { body = null; }
+      scanCount++;
+      if (scanCount >= 25) {
+        scanCount = 0;
+        // Periodically reclaim transient UIA COM RCW wrappers so scanner working set stays bounded.
+        try {
+          GC.Collect();
+          GC.WaitForPendingFinalizers();
+        } catch { }
+      }
       if (body != null) {
         string hash = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(body)));
         if (hash != prevHash) {

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ActorFrame, ExprId, PetSnapshot, PoseId, Vec } from '../../actor/types.ts';
 import { headLook, LOOK_POSES } from '../look.ts';
-import type { FaceExprId } from './face.ts';
+import type { FaceExprId, SpeechMouthMode } from './face.ts';
 import type { JointId, NeneRig } from './nene-model.ts';
 import { POSES, type PoseDef, type Rot } from './poses.ts';
 import { Spring } from './spring.ts';
@@ -143,6 +143,8 @@ export interface AnimatorHandle {
   apply(frame: ActorFrame, snap: PetSnapshot, dt: number, cursor?: Vec | null): void;
   triggerSquish(amount: number): void;
   setForcedHeadphones(on: boolean): void;
+  setSpeaking(speaking: boolean): void;
+  setAvatarScale(scale: number): void;
   isSettling(): boolean;
   getCyclePhase(): number;
 }
@@ -162,6 +164,8 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
   let lastAppliedHipsY = BASE_HIPS_Y;
   let blendFromArmStretch = 1;
   let lastArmStretch = 1;
+  let blendFromShoulderY = 4;
+  let lastShoulderY = 4;
   let blendFromSitHem = 0;
   let lastSitHem = 0;
 
@@ -171,6 +175,8 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
   let prevPosX: number | null = null;
   let prevPosY: number | null = null;
   let forcedHeadphones = false;
+  let speaking = false;
+  let avatarScale = 1;
   let hasApplied = false;
   let lastLookTargetYaw = 0;
   let lastLookTargetPitch = 0;
@@ -183,6 +189,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
   const stringLSpring = new Spring(120, 10);
   const stringRSpring = new Spring(120, 10);
   const scarfTailSpring = new Spring(105, 10);
+  const hemSpring = new Spring(100, 10);
   const squishSpring = new Spring(140, 12);
   const lookYawSpring = new Spring(110, 14);
   const lookTiltSpring = new Spring(110, 14);
@@ -198,11 +205,20 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       forcedHeadphones = Boolean(on);
     },
 
+    setSpeaking(on: boolean) {
+      speaking = Boolean(on);
+    },
+
+    setAvatarScale(scale: number) {
+      avatarScale = Number.isFinite(scale) ? Math.max(0.75, Math.min(1.25, scale)) : 1;
+    },
+
     getCyclePhase() {
       return cyclePhase;
     },
 
     isSettling() {
+      if (speaking) return true;
       if (blendT < 1) return true;
       if (Math.abs(squishSpring.value) > 0.008 || Math.abs(squishSpring.vel) > 0.04) return true;
       if (
@@ -218,7 +234,8 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         Math.abs(ahogeSpring.vel) > 0.45 ||
         Math.abs(hairLSpring.vel) > 0.35 ||
         Math.abs(hairRSpring.vel) > 0.35 ||
-        Math.abs(backHairSpring.vel) > 0.35
+        Math.abs(backHairSpring.vel) > 0.35 ||
+        Math.abs(hemSpring.vel) > 0.25
       ) {
         return true;
       }
@@ -262,6 +279,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         }
         blendFromHipsY = lastAppliedHipsY;
         blendFromArmStretch = lastArmStretch;
+        blendFromShoulderY = lastShoulderY;
         blendFromSitHem = lastSitHem;
         currentPose = frame.pose;
         blendT = 0;
@@ -307,7 +325,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         targetRots.head[1] -= frame.facing * 14;
       }
 
-      const rawLook = headLook(frame, cursor ?? null);
+      const rawLook = headLook(frame, cursor ?? null, { scale: avatarScale });
       lastLookTargetYaw = rawLook.yaw;
       lastLookTargetPitch = rawLook.pitch;
       const smoothYaw = lookYawSpring.step(rawLook.yaw, safeDt);
@@ -334,7 +352,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         rig.joints[j].rotation.set(dst[0] * DEG2RAD, dst[1] * DEG2RAD, dst[2] * DEG2RAD);
       }
 
-      const targetArmStretch = frame.pose === 'hang' ? 1.22 : 1;
+      const targetArmStretch = frame.pose === 'hang' ? 1.22 : frame.pose === 'stretch' ? 1.32 : 1;
       const armStretch = blendFromArmStretch + (targetArmStretch - blendFromArmStretch) * easeT;
       lastArmStretch = armStretch;
       const invHandY = 1 / armStretch;
@@ -344,6 +362,12 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       rig.joints.forearmR.scale.set(1, 1, 1);
       rig.joints.handL.scale.set(1, invHandY, 1);
       rig.joints.handR.scale.set(1, invHandY, 1);
+
+      const targetShoulderY = frame.pose === 'hang' ? 11 : frame.pose === 'stretch' ? 9 : 4;
+      const shoulderY = blendFromShoulderY + (targetShoulderY - blendFromShoulderY) * easeT;
+      lastShoulderY = shoulderY;
+      rig.joints.shoulderL.position.y = shoulderY;
+      rig.joints.shoulderR.position.y = shoulderY;
 
       const targetSitHem =
         frame.pose === 'sit' || frame.pose === 'sit-ledge' || frame.pose === 'sleep' ? 1 : 0;
@@ -430,6 +454,8 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         sway * 1.35 + Math.sin(elapsed * 2.3 + 0.6) * 0.06,
         safeDt
       );
+      rig.setHemSway(hemSpring.step(sway * 0.34, safeDt));
+      rig.props.update(safeDt);
 
       const prop = frame.prop ?? curDef.prop ?? null;
       rig.setProp(prop);
@@ -464,11 +490,17 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         lookY = -1;
       } else if (cursor) {
         const dx = cursor.x - frame.pos.x;
-        const dy = cursor.y - (frame.pos.y - 95);
+        const dy = cursor.y - (frame.pos.y - 95 * avatarScale);
         lookX = Math.max(-2, Math.min(2, Math.round(dx / 110)));
         lookY = Math.max(-1, Math.min(1, Math.round(dy / 110)));
       }
-      rig.face.set(finalExpr, lookX, lookY);
+
+      let mouthMode: SpeechMouthMode = 'normal';
+      if (speaking && finalExpr !== 'sleep' && finalExpr !== 'yawn' && finalExpr !== 'drink') {
+        const talkWave = Math.sin(elapsed * 22) + 0.5 * Math.sin(elapsed * 37);
+        mouthMode = talkWave > 0.35 ? 'talk-a' : talkWave < -0.25 ? 'talk-o' : 'normal';
+      }
+      rig.face.set(finalExpr, lookX, lookY, mouthMode);
     },
   };
 }
