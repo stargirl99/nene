@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { flingVelocity } from '../overlay/actor/fling.ts';
-import { PHYS, physicsStep } from '../overlay/actor/physics.ts';
+import { PHYS, physicsStep, solveBallisticJump } from '../overlay/actor/physics.ts';
 import { mulberry32 } from '../overlay/actor/rng.ts';
 import { addLedges, windowSurfaces } from '../overlay/actor/surfaces.ts';
 
@@ -271,5 +271,76 @@ test('variable jumpV, wall-slide, wall-jump, and ledge mantle behave realistical
   assert.equal(mantled.mode, 'ground');
   assert.equal(mantled.surfaceId, 'ledge:shelf');
   assert.equal(mantled.pos.y, 560);
+});
+
+test('solveBallisticJump lands cleanly from ground, roof, and blue-crawl onto chatbox with softLand', () => {
+  const base = windowSurfaces(1440, 900);
+  const chatRimY = 762;
+  const surfaces = addLedges(base, [{ id: 'chat-rim', x: 960, y: chatRimY, w: 400, h: 12 }]);
+  const floorY = base.find((s) => s.kind === 'floor').a.y;
+  const ceilY = base.find((s) => s.kind === 'ceiling').a.y;
+
+  // 1) Ground -> Chatbox big jump lands cleanly on ledge:chat-rim
+  const fromGround = { x: 420, y: floorY };
+  const toChat = { x: 1120, y: chatRimY };
+  const arcUp = solveBallisticJump(fromGround, toChat, { ceilingY: ceilY });
+  let body = { pos: { ...fromGround }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
+  body = physicsStep(body, surfaces, { ...IDLE_INPUT, launchVel: arcUp.vel, softLand: true }, 1 / 120);
+  assert.equal(body.mode, 'air');
+  for (let i = 0; i < 240 && body.mode === 'air'; i++) {
+    body = physicsStep(body, surfaces, { ...IDLE_INPUT, softLand: true }, 1 / 120);
+  }
+  assert.equal(body.mode, 'ground');
+  assert.equal(body.surfaceId, 'ledge:chat-rim');
+  assert.ok(Math.abs(body.pos.x - toChat.x) < 16, `expected landing near ${toChat.x}, got ${body.pos.x}`);
+
+  // 2) Roof (ceiling) -> Chatbox big jump sticks cushioned landing without violent bounce
+  const fromRoof = { x: 300, y: ceilY };
+  const arcRoof = solveBallisticJump(fromRoof, toChat, { ceilingY: ceilY, clearance: 42 });
+  let roofBody = { pos: { ...fromRoof }, vel: { x: 0, y: 0 }, mode: 'ceiling', surfaceId: 'ceiling', facing: 1 };
+  roofBody = physicsStep(roofBody, surfaces, { ...IDLE_INPUT, launchVel: arcRoof.vel, softLand: true }, 1 / 120);
+  for (let i = 0; i < 240 && roofBody.mode === 'air'; i++) {
+    roofBody = physicsStep(roofBody, surfaces, { ...IDLE_INPUT, softLand: true }, 1 / 120);
+  }
+  assert.equal(roofBody.mode, 'ground');
+  assert.equal(roofBody.surfaceId, 'ledge:chat-rim');
+
+  // 3) Blue-zone crawl steers smoothly in 2D without gravity and launches cleanly via launchVel
+  let crawlBody = { pos: { x: 400, y: floorY }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 };
+  crawlBody = physicsStep(
+    crawlBody,
+    surfaces,
+    { ...IDLE_INPUT, attachCrawl: true, crawlVel: { x: 80, y: -70 } },
+    1 / 60
+  );
+  assert.equal(crawlBody.mode, 'crawl');
+  const startY = crawlBody.pos.y;
+  for (let i = 0; i < 30; i++) {
+    crawlBody = physicsStep(crawlBody, surfaces, { ...IDLE_INPUT, crawlVel: { x: 80, y: -70 } }, 1 / 60);
+  }
+  assert.equal(crawlBody.mode, 'crawl');
+  assert.ok(crawlBody.pos.y < startY - 10, 'crawl must move freely upward on blue zone without falling');
+  assert.ok(crawlBody.pos.x > 410, 'crawl must steer smoothly in X');
+
+  // 4) Stepping off the left edge of a ledge must fall cleanly to floor without re-snagging the lip
+  let edgeBody = { pos: { x: 964, y: chatRimY }, vel: { x: -54, y: 0 }, mode: 'ground', surfaceId: 'ledge:chat-rim', facing: -1 };
+  for (let i = 0; i < 180; i++) {
+    edgeBody = physicsStep(edgeBody, surfaces, { ...IDLE_INPUT, moveX: -1 }, 1 / 120);
+  }
+  assert.equal(edgeBody.mode, 'ground');
+  assert.equal(edgeBody.surfaceId, 'floor', `stepping off ledge lip must reach floor, stuck on ${edgeBody.surfaceId} at x=${edgeBody.pos.x}`);
+  assert.ok(edgeBody.pos.x < 940, `expected to move cleanly past left edge, got x=${edgeBody.pos.x}`);
+
+  // 5) Jumping down from the far-right side of chat-rim to floor left with dropThroughLedges lands on floor
+  const farRightOnChat = { x: 1320, y: chatRimY };
+  const floorLeft = { x: 840, y: floorY };
+  const downArc = solveBallisticJump(farRightOnChat, floorLeft, { ceilingY: ceilY, clearance: 64 });
+  let downBody = { pos: { ...farRightOnChat }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'ledge:chat-rim', facing: -1 };
+  downBody = physicsStep(downBody, surfaces, { ...IDLE_INPUT, launchVel: downArc.vel, softLand: true, dropThroughLedges: true }, 1 / 120);
+  for (let i = 0; i < 240 && downBody.mode === 'air'; i++) {
+    downBody = physicsStep(downBody, surfaces, { ...IDLE_INPUT, softLand: true, dropThroughLedges: true }, 1 / 120);
+  }
+  assert.equal(downBody.mode, 'ground');
+  assert.equal(downBody.surfaceId, 'floor', `jump down from far side of chatbox must reach floor, hit ${downBody.surfaceId}`);
 });
 

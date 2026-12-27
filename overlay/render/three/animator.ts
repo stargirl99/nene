@@ -109,6 +109,13 @@ function smoothstep(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
+function wrapRad(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a <= -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 function mirrorArmsAndHead(targetRots: Record<JointId, Rot>): void {
   const h = targetRots.head;
   h[1] = -h[1];
@@ -229,7 +236,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       ) {
         return true;
       }
-      if (Math.abs(rig.root.rotation.z - lastTargetRotZ) > 0.015) return true;
+      if (Math.abs(wrapRad(lastTargetRotZ - rig.root.rotation.z)) > 0.015) return true;
       if (
         Math.abs(ahogeSpring.vel) > 0.45 ||
         Math.abs(hairLSpring.vel) > 0.35 ||
@@ -300,7 +307,13 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       }
 
       const curDef = POSES[currentPose] || POSES.stand;
-      const climbMoving = currentPose !== 'climb' || Math.abs(vy) > 4;
+      const crawlSpd = currentPose === 'crawl' ? Math.hypot(vx, vy) : 0;
+      const climbMoving =
+        currentPose === 'climb'
+          ? Math.abs(vy) > 4
+          : currentPose === 'crawl'
+            ? crawlSpd > 6
+            : true;
       if (climbMoving) {
         const dir = currentPose === 'climb' && vy > 4 ? -1 : 1;
         let gait = 1;
@@ -309,6 +322,8 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
             typeof frame.speedX === 'number' && Math.abs(frame.speedX) > 2
               ? Math.max(0.45, Math.min(2.0, Math.abs(frame.speedX) / 54))
               : Math.max(0.5, Math.min(2, frame.gait ?? 1));
+        } else if (currentPose === 'crawl') {
+          gait = Math.max(0.45, Math.min(1.6, crawlSpd / 96));
         }
         cyclePhase += safeDt * Math.PI * 2 * (curDef.hz ?? 1) * gait * dir;
       }
@@ -404,7 +419,7 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       );
 
       const targetYaw =
-        frame.pose === 'climb' || frame.pose === 'wall-slide'
+        frame.pose === 'climb' || frame.pose === 'crawl' || frame.pose === 'wall-slide'
           ? 0
           : frame.pose === 'peek'
             ? -frame.facing * 22 * DEG2RAD
@@ -413,21 +428,22 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
               : frame.facing * 25 * DEG2RAD;
       rig.root.rotation.y += (targetYaw - rig.root.rotation.y) * Math.min(1, safeDt * 14);
 
-      const targetRotZ = -frame.rotation * DEG2RAD;
+      const targetRotZ = wrapRad(-frame.rotation * DEG2RAD);
       lastTargetRotZ = targetRotZ;
       if (!hasApplied || movedDist > 80 || frame.behavior === 'transfer') {
         rig.root.rotation.z = targetRotZ;
       } else {
         const rotLerp = 1 - Math.exp(-safeDt / 0.045);
-        rig.root.rotation.z += (targetRotZ - rig.root.rotation.z) * rotLerp;
+        rig.root.rotation.z = wrapRad(rig.root.rotation.z + wrapRad(targetRotZ - rig.root.rotation.z) * rotLerp);
       }
       hasApplied = true;
 
-      // Desk props stay anchored on stationary grounded poses and never skate along during walk/run.
-      const grounded = !['climb', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held'].includes(frame.pose);
+      // Desk props stay anchored on stationary grounded poses and never skate along during walk/run/crawl.
+      const grounded = !['climb', 'crawl', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held'].includes(frame.pose);
       const locomoting =
         frame.pose === 'walk' ||
         frame.pose === 'run' ||
+        frame.pose === 'crawl' ||
         frame.pose === 'jump' ||
         frame.pose === 'vault' ||
         frame.pose === 'peek' ||

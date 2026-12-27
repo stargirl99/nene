@@ -1,12 +1,16 @@
 import { cozyActive, zoomActive } from './buffs.ts';
 import { daypartEnergy } from './daypart.ts';
-import { PHYS } from './physics.ts';
+import { computeCrawlZone } from './layout.ts';
+import { PHYS, solveBallisticJump } from './physics.ts';
 import { nearestSurface } from './surfaces.ts';
 import {
   IDLE_PHYS_INPUT,
   type Behavior,
+  type BodyMode,
+  type Box,
   type BrainCtx,
   type ContextPropHint,
+  type CrawlZone,
   type MascotState,
   type Obstacle,
   type PhysInput,
@@ -15,6 +19,160 @@ import {
   type Surface,
   type Vec,
 } from './types.ts';
+
+function isOnElevatedLedge(c: BrainCtx): boolean {
+  return c.body.mode === 'ground' && Boolean(c.body.surfaceId?.startsWith('ledge:'));
+}
+
+function jumpOffChatToFloor(c: BrainCtx, targetX: number): PhysInput {
+  const floor = getFloor(c.surfaces);
+  const safeX = findClearFloorX(c, clampToFloor(targetX, floor));
+  const arc = solveBallisticJump(
+    c.body.pos,
+    { x: safeX, y: floor.a.y },
+    { ceilingY: getCeilingY(c.surfaces), clearance: 56 }
+  );
+  return {
+    ...IDLE_PHYS_INPUT,
+    launchVel: arc.vel,
+    softLand: true,
+    dropThroughLedges: true,
+  };
+}
+
+function isOffGround(mode: BodyMode): boolean {
+  return mode === 'wall' || mode === 'ceiling' || mode === 'crawl';
+}
+
+function getCeilingY(surfaces: Surface[]): number {
+  const ceil = surfaces.find((s) => s.kind === 'ceiling');
+  return ceil ? ceil.a.y : 32;
+}
+
+function pointInBox(p: Vec, b: Box, pad = 0): boolean {
+  return (
+    p.x >= b.x - pad &&
+    p.x <= b.x + b.width + pad &&
+    p.y >= b.y - pad &&
+    p.y <= b.y + b.height + pad
+  );
+}
+
+function pickChatBoxLanding(zone: CrawlZone, c: BrainCtx): Vec | null {
+  if (!zone.jumpBox) return null;
+  const jb = zone.jumpBox;
+  const margin = Math.min(34, jb.width * 0.2);
+  const span = Math.max(10, jb.width - margin * 2);
+  const floor = getFloor(c.surfaces);
+  const x = clampToFloor(jb.x + margin + c.rng() * span, floor);
+  return { x, y: jb.topY };
+}
+
+function pickCrawlWaypoints(zone: CrawlZone, c: BrainCtx, count: number): Vec[] {
+  const { bounds: zb, cutouts } = zone;
+  const pts: Vec[] = [];
+  // Spread across distinct horizontal bands so the crawl path sweeps organically across the whole blue area.
+  const bands = [
+    { x0: 0.08, x1: 0.32, y0: 0.14, y1: 0.78 },
+    { x0: 0.34, x1: 0.66, y0: 0.12, y1: 0.62 },
+    { x0: 0.66, x1: 0.92, y0: 0.14, y1: 0.72 },
+    { x0: 0.16, x1: 0.55, y0: 0.42, y1: 0.84 },
+    { x0: 0.45, x1: 0.88, y0: 0.18, y1: 0.58 },
+  ];
+  let prev = { x: c.body.pos.x, y: c.body.pos.y };
+  const startBand = Math.floor(c.rng() * bands.length);
+
+  for (let i = 0; i < count; i++) {
+    const band = bands[(startBand + i) % bands.length];
+    let chosen: Vec | null = null;
+    for (let tries = 0; tries < 14; tries++) {
+      const rx = tries < 8 ? band.x0 + c.rng() * (band.x1 - band.x0) : 0.08 + c.rng() * 0.84;
+      const ry = tries < 8 ? band.y0 + c.rng() * (band.y1 - band.y0) : 0.12 + c.rng() * 0.74;
+      const cand = {
+        x: zb.x + rx * zb.width,
+        y: zb.y + ry * zb.height,
+      };
+      if (cutouts.some((cut) => pointInBox(cand, cut, 26))) continue;
+      if (isNearMovingCursor(cand.x, cand.y, c)) continue;
+      if (Math.hypot(cand.x - prev.x, cand.y - prev.y) < 120 && tries < 10) continue;
+      chosen = cand;
+      break;
+    }
+    if (!chosen) {
+      chosen = {
+        x: zb.x + zb.width * (0.2 + ((i * 0.31) % 0.6)),
+        y: zb.y + zb.height * (0.22 + ((i * 0.23) % 0.45)),
+      };
+    }
+    pts.push(chosen);
+    prev = chosen;
+  }
+  return pts;
+}
+
+function steerCrawlVel(
+  pos: Vec,
+  target: Vec,
+  zone: CrawlZone,
+  crawlTime: number,
+  cursor: Vec | null,
+  cursorMovedMs: number
+): Vec {
+  const dx = target.x - pos.x;
+  const dy = target.y - pos.y;
+  const dist = Math.max(1e-3, Math.hypot(dx, dy));
+  const dirX = dx / dist;
+  const dirY = dy / dist;
+
+  // Smooth centipede S-wave undulation perpendicular to heading.
+  const perpX = -dirY;
+  const perpY = dirX;
+  const waveAmp = dist > 75 ? 24 : (dist / 75) * 14;
+  const wave = Math.sin(crawlTime * 3.5) * waveAmp;
+  const baseSpeed = dist < 60 ? PHYS.CRAWL * 0.78 : PHYS.CRAWL;
+
+  let vx = dirX * baseSpeed + perpX * wave;
+  let vy = dirY * baseSpeed + perpY * wave;
+
+  // Softly bend around solid chatbox cutouts so Nene glides over/around the border instead of crossing text input.
+  for (const cut of zone.cutouts) {
+    const cx = Math.max(cut.x, Math.min(cut.x + cut.width, pos.x));
+    const cy = Math.max(cut.y, Math.min(cut.y + cut.height, pos.y));
+    const rdx = pos.x - cx;
+    const rdy = pos.y - cy;
+    const rdist = Math.hypot(rdx, rdy);
+    const pad = 42;
+    if (rdist < pad) {
+      const push = ((pad - rdist) / pad) * 165;
+      if (rdist > 1) {
+        vx += (rdx / rdist) * push;
+        vy += (rdy / rdist) * push;
+      } else {
+        vy -= push;
+      }
+    }
+  }
+
+  // Gently curve away from a moving cursor.
+  if (cursor && cursorMovedMs < 800) {
+    const cdx = pos.x - cursor.x;
+    const cdy = pos.y - cursor.y;
+    const cdist = Math.hypot(cdx, cdy);
+    if (cdist > 1 && cdist < 140) {
+      const push = ((140 - cdist) / 140) * 120;
+      vx += (cdx / cdist) * push;
+      vy += (cdy / cdist) * push;
+    }
+  }
+
+  const speed = Math.hypot(vx, vy);
+  const maxCrawl = PHYS.CRAWL * 1.25;
+  if (speed > maxCrawl) {
+    vx = (vx / speed) * maxCrawl;
+    vy = (vy / speed) * maxCrawl;
+  }
+  return { x: vx, y: vy };
+}
 
 export const FLEE_HOVER_MS = 3500;
 
@@ -233,9 +391,9 @@ function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: Phys
 
   // Already at target elevation
   if (Math.abs(dy) <= 16) {
-    if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
+    if (isOffGround(c.body.mode)) {
       const dir: -1 | 0 | 1 = Math.abs(dx) > 4 ? (dx > 0 ? 1 : -1) : 0;
-      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true }, pose: 'fall', arrived: false };
+      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true, softLand: true }, pose: 'fall', arrived: false };
     }
     if (c.body.mode === 'air') {
       const dir: -1 | 0 | 1 = Math.abs(dx) > 8 ? (dx > 0 ? 1 : -1) : 0;
@@ -252,17 +410,29 @@ function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: Phys
     };
   }
 
-  // Target is lower than Nene -> drop down toward it
+  // Target is lower than Nene -> jump cleanly off any ledge toward it without re-snagging the lip
   if (dy < -16) {
     const dir: -1 | 0 | 1 = Math.abs(dx) > 10 ? (dx > 0 ? 1 : -1) : 0;
-    if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true }, pose: 'fall', arrived: false };
+    if (isOffGround(c.body.mode)) {
+      return {
+        input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true, softLand: true, dropThroughLedges: true },
+        pose: 'fall',
+        arrived: false,
+      };
     }
-    if (c.body.mode === 'ground' && c.body.surfaceId?.startsWith('ledge:')) {
-      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true }, pose: 'fall', arrived: false };
+    if (isOnElevatedLedge(c)) {
+      return {
+        input: jumpOffChatToFloor(c, tx),
+        pose: 'jump',
+        arrived: false,
+      };
     }
     if (c.body.mode === 'air') {
-      return { input: { ...IDLE_PHYS_INPUT, moveX: dir, run }, pose: 'fall', arrived: false };
+      return {
+        input: { ...IDLE_PHYS_INPUT, moveX: dir, run, softLand: true, dropThroughLedges: true },
+        pose: c.body.vel.y < -60 ? 'jump' : 'fall',
+        arrived: false,
+      };
     }
     const fast = run && Math.abs(dx) > 44;
     return {
@@ -315,9 +485,9 @@ function navigateToAnchor(c: BrainCtx, target: Vec, run: boolean): { input: Phys
     return { input: { ...IDLE_PHYS_INPUT, climb: 1 }, pose: 'climb', arrived: false };
   }
 
-  if (c.body.mode === 'ceiling') {
+  if (c.body.mode === 'ceiling' || c.body.mode === 'crawl') {
     const dir: -1 | 0 | 1 = dx >= 0 ? 1 : -1;
-    return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true }, pose: 'fall', arrived: false };
+    return { input: { ...IDLE_PHYS_INPUT, moveX: dir, release: true, softLand: true }, pose: 'fall', arrived: false };
   }
 
   if (bestWall) {
@@ -350,11 +520,15 @@ export function createBehaviors(): Behavior[] {
       if (!c.snap.awaitingApproval) {
         return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
       }
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, expr: 'surprised', done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, expr: 'surprised', done: false };
+      }
+      if (isOnElevatedLedge(c)) {
+        const floor = getFloor(c.surfaces);
+        return { input: jumpOffChatToFloor(c, (floor.a.x + floor.b.x) / 2), pose: 'jump', prop: null, expr: 'surprised', done: false };
       }
       if (c.body.mode === 'air') {
-        return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, expr: 'surprised', done: false };
+        return { input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, expr: 'surprised', done: false };
       }
       const floor = getFloor(c.surfaces);
       const centerX = (floor.a.x + floor.b.x) / 2;
@@ -414,8 +588,8 @@ export function createBehaviors(): Behavior[] {
         if (!nav.arrived) {
           return { input: nav.input, pose: nav.pose, prop: null, done: false };
         }
-      } else if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      } else if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, done: false };
       } else if (c.body.mode === 'air') {
         return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
       }
@@ -451,8 +625,8 @@ export function createBehaviors(): Behavior[] {
     },
     tick(c, dt) {
       flustT += dt;
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, expr: 'error', done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, expr: 'error', done: false };
       }
       return {
         input: IDLE_PHYS_INPUT,
@@ -477,8 +651,8 @@ export function createBehaviors(): Behavior[] {
     },
     tick(c, dt) {
       celT += dt;
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, expr: 'happy', done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, expr: 'happy', done: false };
       }
       let jump = false;
       if (c.body.mode === 'ground' && ((celHops === 0 && celT > 0.25) || (celHops === 1 && celT > 1.25))) {
@@ -515,8 +689,11 @@ export function createBehaviors(): Behavior[] {
     },
     tick(c, dt) {
       fleeT += dt;
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (isOnElevatedLedge(c)) {
+        return { input: jumpOffChatToFloor(c, fleeTargetX), pose: 'jump', prop: null, expr: 'surprised', done: false };
       }
       const dx = fleeTargetX - c.body.pos.x;
       if (Math.abs(dx) <= 12 || fleeT >= 3.5) {
@@ -548,11 +725,14 @@ export function createBehaviors(): Behavior[] {
       if (c.snap.state !== 'sleeping') {
         return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
       }
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (isOnElevatedLedge(c)) {
+        return { input: jumpOffChatToFloor(c, napTargetX), pose: 'jump', prop: null, done: false };
       }
       if (c.body.mode === 'air') {
-        return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+        return { input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
       }
       if (c.now < stretchUntil) {
         return { input: IDLE_PHYS_INPUT, pose: 'stretch', prop: null, expr: 'yawn', done: false };
@@ -593,10 +773,30 @@ export function createBehaviors(): Behavior[] {
     },
     tick(c, dt) {
       wanderT += dt;
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
       }
       const floor = getFloor(c.surfaces);
+      if (isOnElevatedLedge(c)) {
+        // Jump smoothly off the chatbox down to the floor destination instead of walking off the corner.
+        const safeX = findClearFloorX(c, wanderTargetX);
+        wanderTargetX = safeX;
+        return {
+          input: jumpOffChatToFloor(c, safeX),
+          pose: 'jump',
+          prop: null,
+          expr: 'happy',
+          done: false,
+        };
+      }
+      if (c.body.mode === 'air') {
+        return {
+          input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: true },
+          pose: c.body.vel.y < -60 ? 'jump' : 'fall',
+          prop: null,
+          done: false,
+        };
+      }
       if (wanderT >= wanderRepickAt && isNearMovingCursor(wanderTargetX, floor.a.y, c)) {
         const minDist = zoomActive(c.buffs, c.now) ? 200 : 130;
         wanderTargetX = pickPoliteTargetX(c, minDist);
@@ -643,8 +843,8 @@ export function createBehaviors(): Behavior[] {
     },
     tick(c, dt) {
       sipT += dt;
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, done: false };
       }
       return {
         input: IDLE_PHYS_INPUT,
@@ -668,8 +868,8 @@ export function createBehaviors(): Behavior[] {
     },
     tick(c, dt) {
       playT += dt;
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, done: false };
       }
       const inBoop = playT >= 0.45 && playT < playDur - 0.55;
       return {
@@ -697,8 +897,8 @@ export function createBehaviors(): Behavior[] {
     },
     tick(c, dt) {
       stretchT += dt;
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, done: false };
       }
       if (stretchT < 2.2) {
         return {
@@ -763,7 +963,7 @@ export function createBehaviors(): Behavior[] {
       if (!nav.arrived) {
         if (sitElapsed >= sitMaxWalk) {
           return {
-            input: { ...IDLE_PHYS_INPUT, release: c.body.mode === 'wall' || c.body.mode === 'ceiling' },
+            input: { ...IDLE_PHYS_INPUT, release: isOffGround(c.body.mode), softLand: true },
             pose: 'stand',
             prop: null,
             done: true,
@@ -842,7 +1042,7 @@ export function createBehaviors(): Behavior[] {
       climbTotalT += dt;
       if (climbTotalT > climbMaxT) {
         return {
-          input: { ...IDLE_PHYS_INPUT, release: c.body.mode === 'wall' || c.body.mode === 'ceiling' },
+          input: { ...IDLE_PHYS_INPUT, release: isOffGround(c.body.mode), softLand: true },
           pose: 'fall',
           prop: null,
           done: true,
@@ -854,8 +1054,12 @@ export function createBehaviors(): Behavior[] {
       if (climbPhase === 'approach') {
         if (c.body.mode === 'wall') {
           climbPhase = 'up';
-        } else if (c.body.mode === 'ceiling') {
-          return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+        } else if (c.body.mode === 'ceiling' || c.body.mode === 'crawl') {
+          return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
+        } else if (isOnElevatedLedge(c)) {
+          return { input: jumpOffChatToFloor(c, targetX), pose: 'jump', prop: null, done: false };
+        } else if (c.body.mode === 'air') {
+          return { input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
         } else if (Math.abs(targetX - c.body.pos.x) > 3) {
           return {
             input: moveTowardX(c.body.pos.x, targetX, false, 3),
@@ -889,10 +1093,22 @@ export function createBehaviors(): Behavior[] {
       if (climbPhase === 'hold') {
         climbHoldT += dt;
         if (climbHoldT >= climbHoldDur) {
+          const zone = computeCrawlZone(c.surfaces, c.obstacles, c.bounds);
           if (climbExitMode === 'wall-jump') {
+            const chatTarget = pickChatBoxLanding(zone, c);
+            if (chatTarget && c.rng() < 0.65) {
+              const arc = solveBallisticJump(c.body.pos, chatTarget, { ceilingY: getCeilingY(c.surfaces) });
+              return {
+                input: { ...IDLE_PHYS_INPUT, launchVel: arc.vel, softLand: true },
+                pose: 'jump',
+                prop: null,
+                expr: 'happy',
+                done: true,
+              };
+            }
             const away: -1 | 1 = climbWallSide === 1 ? -1 : 1;
             return {
-              input: { ...IDLE_PHYS_INPUT, moveX: away, jump: true, jumpV: 500 },
+              input: { ...IDLE_PHYS_INPUT, moveX: away, jump: true, jumpV: 500, softLand: true },
               pose: 'jump',
               prop: null,
               expr: 'happy',
@@ -944,11 +1160,17 @@ export function createBehaviors(): Behavior[] {
     },
     tick(c, dt) {
       peekTotal += dt;
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
       }
       const floor = getFloor(c.surfaces);
       const edgeX = peekSide === 1 ? floor.b.x : floor.a.x;
+      if (isOnElevatedLedge(c)) {
+        return { input: jumpOffChatToFloor(c, edgeX), pose: 'jump', prop: null, done: false };
+      }
+      if (c.body.mode === 'air') {
+        return { input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
+      }
       if (Math.abs(edgeX - c.body.pos.x) > 6) {
         if (peekTotal >= peekMaxWalk) {
           return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
@@ -1006,6 +1228,9 @@ export function createBehaviors(): Behavior[] {
       const wallX = hangSide === 1 ? floor.b.x : floor.a.x;
 
       if (c.body.mode === 'ground') {
+        if (isOnElevatedLedge(c)) {
+          return { input: jumpOffChatToFloor(c, wallX), pose: 'jump', prop: null, done: false };
+        }
         if (Math.abs(wallX - c.body.pos.x) > 3) {
           return {
             input: moveTowardX(c.body.pos.x, wallX, false, 3),
@@ -1021,11 +1246,31 @@ export function createBehaviors(): Behavior[] {
         return { input: { ...IDLE_PHYS_INPUT, climb: 1 }, pose: 'climb', prop: null, done: false };
       }
 
+      if (c.body.mode === 'crawl') {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, done: false };
+      }
+
       if (c.body.mode === 'ceiling') {
         hangT += dt;
         const shimmy: -1 | 0 | 1 = hangT < 1.5 ? (hangSide === 1 ? -1 : 1) : 0;
         if (hangT >= hangDur) {
-          return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: true };
+          const zone = computeCrawlZone(c.surfaces, c.obstacles, c.bounds);
+          const chatTarget = pickChatBoxLanding(zone, c);
+          if (chatTarget && c.rng() < 0.72) {
+            // Big athletic leap from the roof straight onto the chatbox rim!
+            const arc = solveBallisticJump(c.body.pos, chatTarget, {
+              ceilingY: getCeilingY(c.surfaces),
+              clearance: 42,
+            });
+            return {
+              input: { ...IDLE_PHYS_INPUT, launchVel: arc.vel, softLand: true },
+              pose: 'jump',
+              prop: null,
+              expr: 'sparkle',
+              done: true,
+            };
+          }
+          return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, done: true };
         }
         return {
           input: { ...IDLE_PHYS_INPUT, moveX: shimmy },
@@ -1162,8 +1407,8 @@ export function createBehaviors(): Behavior[] {
       if (peekInputHintFalseMs >= 1500 || peekInputT >= 14) {
         return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
       }
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true }, pose: 'fall', prop: null, done: false };
       }
       if (Math.abs(peekInputTargetX - c.body.pos.x) > 10) {
         return {
@@ -1203,11 +1448,14 @@ export function createBehaviors(): Behavior[] {
       if (!c.parked || c.snap.lockedIn || c.snap.state === 'sleeping') {
         return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
       }
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (isOnElevatedLedge(c)) {
+        return { input: jumpOffChatToFloor(c, parkTargetX), pose: 'jump', prop: null, done: false };
       }
       if (c.body.mode === 'air') {
-        return { input: IDLE_PHYS_INPUT, pose: 'fall', prop: null, done: false };
+        return { input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
       }
       if (Math.abs(parkTargetX - c.body.pos.x) > 10) {
         return {
@@ -1289,7 +1537,7 @@ export function createBehaviors(): Behavior[] {
       parkourStopElapsed += dt;
       if (parkourStops.length === 0 || parkourIdx >= parkourStops.length || parkourTotalT >= 28) {
         return {
-          input: { ...IDLE_PHYS_INPUT, release: c.body.mode === 'wall' || c.body.mode === 'ceiling' },
+          input: { ...IDLE_PHYS_INPUT, release: isOffGround(c.body.mode), softLand: true },
           pose: 'stand',
           prop: null,
           done: true,
@@ -1396,8 +1644,11 @@ export function createBehaviors(): Behavior[] {
       if (vaultT >= 11) {
         return { input: IDLE_PHYS_INPUT, pose: 'stand', prop: null, done: true };
       }
-      if (c.body.mode === 'wall' || c.body.mode === 'ceiling') {
-        return { input: { ...IDLE_PHYS_INPUT, release: true }, pose: 'fall', prop: null, done: false };
+      if (isOffGround(c.body.mode)) {
+        return { input: { ...IDLE_PHYS_INPUT, release: true, softLand: true, dropThroughLedges: true }, pose: 'fall', prop: null, done: false };
+      }
+      if (isOnElevatedLedge(c)) {
+        return { input: jumpOffChatToFloor(c, vaultRunupX), pose: 'jump', prop: null, done: false };
       }
 
       if (vaultPhase === 'runup') {
@@ -1452,6 +1703,413 @@ export function createBehaviors(): Behavior[] {
     },
   };
 
+  // 20. blue-crawl (smooth centipede-style crawling across the auto-detected blue interior zone, ending with a big jump onto the chatbox or soft landing)
+  let crawlWaypoints: Vec[] = [];
+  let crawlIdx = 0;
+  let crawlTime = 0;
+  let crawlMaxT = 16;
+  let crawlPhase: 'attach' | 'roam' | 'coil' | 'jump-out' = 'attach';
+  let crawlCoilT = 0;
+  let crawlJumpTarget: Vec | null = null;
+  let crawlAirT = 0;
+  const blueCrawl: Behavior = {
+    id: 'blue-crawl',
+    cooldownMs: 11000,
+    score: (c) => {
+      if (c.parked || cozyActive(c.buffs, c.now) || c.snap.lockedIn || c.snap.state !== 'idle') return 0;
+      const energy = c.snap.stats?.energy ?? 80;
+      if (energy <= 32) return 0;
+      if (c.bounds.w < 340 || c.bounds.h < 240) return 0;
+      const boost = zoomActive(c.buffs, c.now) ? 22 : 0;
+      return (24 + energy * 0.1 + boost) * daypartEnergy(c.daypart ?? 'day');
+    },
+    start(c) {
+      const zone = computeCrawlZone(c.surfaces, c.obstacles, c.bounds);
+      const count = 3 + Math.floor(c.rng() * 2);
+      crawlWaypoints = pickCrawlWaypoints(zone, c, count);
+      crawlIdx = 0;
+      crawlTime = 0;
+      crawlCoilT = 0;
+      crawlAirT = 0;
+      crawlMaxT = 8 + c.rng() * 5;
+      crawlJumpTarget = null;
+      crawlPhase = c.body.mode === 'crawl' ? 'roam' : 'attach';
+    },
+    tick(c, dt) {
+      crawlTime += dt;
+      const zone = computeCrawlZone(c.surfaces, c.obstacles, c.bounds);
+
+      if (crawlPhase === 'jump-out') {
+        crawlAirT += dt;
+        if (c.body.mode === 'ground' || crawlAirT >= 2.2) {
+          return {
+            input: IDLE_PHYS_INPUT,
+            pose: 'land',
+            prop: null,
+            expr: 'smug',
+            done: true,
+          };
+        }
+        return {
+          input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: !crawlJumpTarget },
+          pose: c.body.vel.y < -60 ? 'jump' : 'fall',
+          prop: null,
+          expr: 'sparkle',
+          done: false,
+        };
+      }
+
+      if (crawlPhase === 'coil') {
+        crawlCoilT += dt;
+        if (crawlCoilT >= 0.13) {
+          const target = crawlJumpTarget || pickChatBoxLanding(zone, c);
+          if (target) {
+            const arc = solveBallisticJump(c.body.pos, target, { ceilingY: getCeilingY(c.surfaces) });
+            crawlPhase = 'jump-out';
+            crawlAirT = 0;
+            return {
+              input: { ...IDLE_PHYS_INPUT, launchVel: arc.vel, softLand: true },
+              pose: 'jump',
+              prop: null,
+              expr: 'sparkle',
+              done: false,
+            };
+          }
+          crawlPhase = 'jump-out';
+          crawlAirT = 0;
+          return {
+            input: { ...IDLE_PHYS_INPUT, release: true, softLand: true },
+            pose: 'fall',
+            prop: null,
+            done: false,
+          };
+        }
+        return {
+          input: { ...IDLE_PHYS_INPUT, crawlVel: { x: 0, y: 0 } },
+          pose: 'crawl',
+          prop: null,
+          expr: 'focused',
+          done: false,
+        };
+      }
+
+      const wp = crawlWaypoints[crawlIdx] ?? {
+        x: zone.bounds.x + zone.bounds.width * 0.5,
+        y: zone.bounds.y + zone.bounds.height * 0.4,
+      };
+      const desiredVel = steerCrawlVel(c.body.pos, wp, zone, crawlTime, c.cursor, c.cursorMovedMs);
+
+      if (crawlPhase === 'attach') {
+        crawlPhase = 'roam';
+        return {
+          input: { ...IDLE_PHYS_INPUT, attachCrawl: true, crawlVel: desiredVel },
+          pose: 'crawl',
+          prop: null,
+          expr: 'curious',
+          done: false,
+        };
+      }
+
+      if (c.body.mode !== 'crawl') {
+        return {
+          input: { ...IDLE_PHYS_INPUT, attachCrawl: true, crawlVel: desiredVel },
+          pose: 'crawl',
+          prop: null,
+          done: false,
+        };
+      }
+
+      if (Math.hypot(wp.x - c.body.pos.x, wp.y - c.body.pos.y) <= 52) {
+        crawlIdx++;
+      }
+
+      if (crawlIdx >= crawlWaypoints.length || crawlTime >= crawlMaxT) {
+        const chatTarget = pickChatBoxLanding(zone, c);
+        if (chatTarget && c.rng() < 0.7) {
+          crawlJumpTarget = chatTarget;
+          crawlPhase = 'coil';
+          crawlCoilT = 0;
+          return {
+            input: { ...IDLE_PHYS_INPUT, crawlVel: { x: 0, y: 0 } },
+            pose: 'crawl',
+            prop: null,
+            expr: 'focused',
+            done: false,
+          };
+        }
+        const floor = getFloor(c.surfaces);
+        const safeFloorX = findClearFloorX(c, c.body.pos.x);
+        const arc = solveBallisticJump(
+          c.body.pos,
+          { x: safeFloorX, y: floor.a.y },
+          { ceilingY: getCeilingY(c.surfaces), clearance: 38 }
+        );
+        crawlJumpTarget = null;
+        crawlPhase = 'jump-out';
+        crawlAirT = 0;
+        return {
+          input: { ...IDLE_PHYS_INPUT, launchVel: arc.vel, softLand: true, dropThroughLedges: true },
+          pose: 'jump',
+          prop: null,
+          expr: 'happy',
+          done: false,
+        };
+      }
+
+      return {
+        input: { ...IDLE_PHYS_INPUT, crawlVel: desiredVel },
+        pose: 'crawl',
+        prop: null,
+        expr: 'curious',
+        done: false,
+      };
+    },
+  };
+
+  // 21. chatbox-jump (smooth big parabolic jumps: ground <-> chatbox, roof/wall/crawl -> chatbox, with crouch anticipation & cushioned landing)
+  let cjPhase: 'prepare' | 'crouch' | 'air' | 'perch' | 'crouch-down' | 'air-down' = 'prepare';
+  let cjTarget: Vec = { x: 0, y: 0 };
+  let cjPrepareX = 0;
+  let cjTimer = 0;
+  let cjTotalT = 0;
+  let cjPerchDur = 2.2;
+  let cjGoingToGround = false;
+  const chatboxJump: Behavior = {
+    id: 'chatbox-jump',
+    cooldownMs: 7000,
+    score: (c) => {
+      if (c.parked || cozyActive(c.buffs, c.now) || c.snap.lockedIn || c.snap.state !== 'idle') return 0;
+      const energy = c.snap.stats?.energy ?? 80;
+      if (energy <= 30) return 0;
+      const zone = computeCrawlZone(c.surfaces, c.obstacles, c.bounds);
+      if (!zone.jumpBox) return 0;
+      // Extra weight when already perched on the chatbox so she jumps smoothly back down to ground!
+      const onChatRim = c.body.mode === 'ground' && c.body.surfaceId === 'ledge:chat-rim';
+      const boost = (onChatRim ? 26 : 0) + (zoomActive(c.buffs, c.now) ? 20 : 0);
+      return (36 + energy * 0.12 + boost) * daypartEnergy(c.daypart ?? 'day');
+    },
+    start(c) {
+      cjTimer = 0;
+      cjTotalT = 0;
+      cjPerchDur = 1.6 + c.rng() * 1.8;
+      const floor = getFloor(c.surfaces);
+      const zone = computeCrawlZone(c.surfaces, c.obstacles, c.bounds);
+      const jb = zone.jumpBox;
+      const onChatRim = c.body.mode === 'ground' && c.body.surfaceId === 'ledge:chat-rim';
+
+      if (!jb) {
+        cjPhase = 'perch';
+        cjPerchDur = 0.2;
+        return;
+      }
+
+      if (onChatRim) {
+        // Walk near the chosen edge of the chatbox, then leap smoothly down to clear ground.
+        cjGoingToGround = true;
+        const leftSpace = jb.x - floor.a.x;
+        const rightSpace = floor.b.x - (jb.x + jb.width);
+        const goLeft = leftSpace >= rightSpace ? leftSpace >= 80 : rightSpace < 80;
+        const desiredX = goLeft
+          ? clampToFloor(jb.x - (90 + c.rng() * 180), floor)
+          : clampToFloor(jb.x + jb.width + (90 + c.rng() * 180), floor);
+        cjTarget = { x: findClearFloorX(c, desiredX), y: floor.a.y };
+        cjPrepareX = goLeft ? jb.x + Math.min(34, jb.width * 0.2) : jb.x + jb.width - Math.min(34, jb.width * 0.2);
+        cjPhase = Math.abs(c.body.pos.x - cjPrepareX) > 28 ? 'prepare' : 'crouch';
+        return;
+      }
+
+      cjGoingToGround = false;
+      cjTarget = pickChatBoxLanding(zone, c) || { x: jb.x + jb.width / 2, y: jb.topY };
+
+      // From roof, wall, or blue-crawl: jump directly across the window to the chatbox!
+      if (isOffGround(c.body.mode)) {
+        cjPhase = 'crouch';
+        return;
+      }
+
+      // From ground: if directly inside the chatbox footprint, step clear to a takeoff spot; else launch straight from here!
+      const insideUnderChat = c.body.pos.x >= jb.x - 12 && c.body.pos.x <= jb.x + jb.width + 12;
+      if (insideUnderChat) {
+        const leftCand = clampToFloor(jb.x - 75, floor);
+        const rightCand = clampToFloor(jb.x + jb.width + 75, floor);
+        cjPrepareX =
+          Math.abs(c.body.pos.x - leftCand) <= Math.abs(c.body.pos.x - rightCand) ? leftCand : rightCand;
+        cjPhase = 'prepare';
+      } else {
+        cjPhase = 'crouch';
+      }
+    },
+    tick(c, dt) {
+      cjTotalT += dt;
+      if (cjTotalT >= 14) {
+        return {
+          input: { ...IDLE_PHYS_INPUT, release: isOffGround(c.body.mode), softLand: true },
+          pose: 'stand',
+          prop: null,
+          done: true,
+        };
+      }
+
+      if (cjPhase === 'prepare') {
+        if (Math.abs(cjPrepareX - c.body.pos.x) <= 14 || cjTotalT >= 4) {
+          cjPhase = 'crouch';
+          cjTimer = 0;
+        } else {
+          return {
+            input: moveTowardX(c.body.pos.x, cjPrepareX, true, 14),
+            pose: 'run',
+            prop: null,
+            expr: 'focused',
+            done: false,
+          };
+        }
+      }
+
+      if (cjPhase === 'crouch') {
+        cjTimer += dt;
+        const faceDir: 1 | -1 = cjTarget.x >= c.body.pos.x ? 1 : -1;
+        if (cjTimer >= 0.13) {
+          const arc = solveBallisticJump(c.body.pos, cjTarget, {
+            ceilingY: getCeilingY(c.surfaces),
+            clearance: cjGoingToGround ? 64 : undefined,
+          });
+          cjPhase = 'air';
+          cjTimer = 0;
+          return {
+            input: {
+              ...IDLE_PHYS_INPUT,
+              launchVel: arc.vel,
+              softLand: true,
+              dropThroughLedges: cjGoingToGround,
+            },
+            pose: 'jump',
+            prop: null,
+            expr: 'sparkle',
+            facing: faceDir,
+            done: false,
+          };
+        }
+        return {
+          input: c.body.mode === 'crawl' ? { ...IDLE_PHYS_INPUT, crawlVel: { x: 0, y: 0 } } : IDLE_PHYS_INPUT,
+          pose: c.body.mode === 'ground' ? 'land' : c.body.mode === 'crawl' ? 'crawl' : c.body.mode === 'ceiling' ? 'hang' : 'climb',
+          prop: null,
+          expr: 'focused',
+          facing: faceDir,
+          done: false,
+        };
+      }
+
+      if (cjPhase === 'air') {
+        cjTimer += dt;
+        if (c.body.mode === 'ground' || cjTimer >= 2.2) {
+          if (cjGoingToGround) {
+            return {
+              input: IDLE_PHYS_INPUT,
+              pose: 'land',
+              prop: null,
+              expr: 'happy',
+              done: true,
+            };
+          }
+          cjPhase = 'perch';
+          cjTimer = 0;
+          return {
+            input: IDLE_PHYS_INPUT,
+            pose: 'land',
+            prop: null,
+            expr: 'smug',
+            done: false,
+          };
+        }
+        return {
+          input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: cjGoingToGround },
+          pose: c.body.vel.y < -60 ? 'jump' : 'fall',
+          prop: null,
+          expr: 'sparkle',
+          done: false,
+        };
+      }
+
+      if (cjPhase === 'perch') {
+        cjTimer += dt;
+        if (cjTimer >= cjPerchDur) {
+          // 55% jump smoothly back down to ground right away; 45% stay perched so next behavior can crawl or sit.
+          const zone = computeCrawlZone(c.surfaces, c.obstacles, c.bounds);
+          if (zone.jumpBox && c.rng() < 0.55) {
+            const floor = getFloor(c.surfaces);
+            const jb = zone.jumpBox;
+            const leftSpace = jb.x - floor.a.x;
+            const rightSpace = floor.b.x - (jb.x + jb.width);
+            const goLeft = leftSpace >= rightSpace ? leftSpace >= 80 : rightSpace < 80;
+            const desiredX = goLeft
+              ? clampToFloor(jb.x - (95 + c.rng() * 160), floor)
+              : clampToFloor(jb.x + jb.width + (95 + c.rng() * 160), floor);
+            cjTarget = { x: findClearFloorX(c, desiredX), y: floor.a.y };
+            cjPhase = 'crouch-down';
+            cjTimer = 0;
+            return { input: IDLE_PHYS_INPUT, pose: 'land', prop: null, expr: 'focused', done: false };
+          }
+          return { input: IDLE_PHYS_INPUT, pose: 'sit-ledge', prop: null, expr: 'happy', done: true };
+        }
+        return {
+          input: IDLE_PHYS_INPUT,
+          pose: cjTimer < 0.35 ? 'land' : 'sit-ledge',
+          prop: null,
+          expr: 'happy',
+          done: false,
+        };
+      }
+
+      if (cjPhase === 'crouch-down') {
+        cjTimer += dt;
+        const faceDir: 1 | -1 = cjTarget.x >= c.body.pos.x ? 1 : -1;
+        if (cjTimer >= 0.12) {
+          const arc = solveBallisticJump(c.body.pos, cjTarget, {
+            ceilingY: getCeilingY(c.surfaces),
+            clearance: 64,
+          });
+          cjPhase = 'air-down';
+          cjTimer = 0;
+          return {
+            input: { ...IDLE_PHYS_INPUT, launchVel: arc.vel, softLand: true, dropThroughLedges: true },
+            pose: 'jump',
+            prop: null,
+            expr: 'happy',
+            facing: faceDir,
+            done: false,
+          };
+        }
+        return {
+          input: IDLE_PHYS_INPUT,
+          pose: 'land',
+          prop: null,
+          expr: 'focused',
+          facing: faceDir,
+          done: false,
+        };
+      }
+
+      // air-down
+      cjTimer += dt;
+      if (c.body.mode === 'ground' || cjTimer >= 2.0) {
+        return {
+          input: IDLE_PHYS_INPUT,
+          pose: 'land',
+          prop: null,
+          expr: 'smug',
+          done: true,
+        };
+      }
+      return {
+        input: { ...IDLE_PHYS_INPUT, softLand: true, dropThroughLedges: true },
+        pose: c.body.vel.y < -60 ? 'jump' : 'fall',
+        prop: null,
+        expr: 'happy',
+        done: false,
+      };
+    },
+  };
+
   return [
     tapGlass,
     lockIn,
@@ -1462,6 +2120,8 @@ export function createBehaviors(): Behavior[] {
     nap,
     park,
     peekInput,
+    blueCrawl,
+    chatboxJump,
     parkourHop,
     vaultPlay,
     wander,

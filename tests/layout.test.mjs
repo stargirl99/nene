@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createBrain } from '../overlay/actor/brain.ts';
 import {
   chooseAnchor,
+  computeCrawlZone,
   createLayoutMemory,
   extractObstacles,
   namedToSurfaces,
@@ -523,7 +524,7 @@ test('chooseAnchor handles repeated lookups and regex-special filenames consiste
   assert.deepEqual(second, first);
 });
 
-test('namedToSurfaces creates chat rim, sidebar/editor divider walls, stepped shelves, and extractObstacles', () => {
+test('namedToSurfaces and computeCrawlZone auto-detect solid perimeter + chatbox and blue interior crawl zone', () => {
   const base = windowSurfaces(1920, 1032);
   const rich = {
     sidebar: { x: 48, y: 35, width: 230, height: 970 },
@@ -537,17 +538,27 @@ test('namedToSurfaces creates chat rim, sidebar/editor divider walls, stepped sh
   const ids = all.map((s) => s.id);
 
   assert.ok(!ids.includes('ledge:chatInput'), 'must keep chatInput text box unobstructed');
-  assert.ok(ids.includes('ledge:chat-rim'), 'must expose safe top rim above chat box');
-  assert.ok(ids.includes('ledge:editor-top'));
-  assert.ok(ids.includes('ledge:sidePane-top'));
-  assert.ok(ids.includes('ledge:shelf-L1'), 'must create stepped sidebar shelves');
-  assert.ok(ids.includes('ledge:shelf-R1'), 'must create stepped sidePane shelves');
-  assert.ok(ids.includes('wall:sidebar'), 'must create climbable Explorer divider wall');
-  assert.ok(ids.includes('wall:sidePane'), 'must create climbable sidePane divider wall');
+  assert.ok(ids.includes('ledge:chat-rim'), 'must expose safe solid top rim above chat box');
+  assert.ok(ids.includes('wall:sidePane'), 'must keep sidePane wall for contextual lock-in');
+  assert.ok(!ids.includes('ledge:shelf-L1'), 'interior blue crawl zone must not be cluttered with fake shelves');
 
   const obs = extractObstacles(rich, [{ x: 400, y: 820, width: 220, height: 96 }]);
   assert.equal(obs.length, 2);
   assert.equal(obs[0].kind, 'chat');
   assert.equal(obs[1].kind, 'card');
+
+  const zone = computeCrawlZone(all, obs, { w: 1920, h: 1032 });
+  assert.ok(zone.bounds.width > 1200 && zone.bounds.height > 700, 'blue crawl zone spans open interior');
+  assert.ok(zone.jumpBox, 'must auto-detect solid chatbox jump target');
+  assert.equal(zone.jumpBox.surfaceId, 'ledge:chat-rim');
+  assert.equal(zone.jumpBox.topY, 890 - 18);
+  assert.equal(zone.cutouts.length, 1);
+
+  // Fallback auto-detection: even when chatInput is missing, sidePane infers ledge:chat-rim cleanly
+  const sidePaneOnly = namedToSurfaces(
+    { sidePane: { x: 1158, y: 35, width: 700, height: 960 }, editorTabs: [], approval: false },
+    base
+  );
+  assert.ok(sidePaneOnly.some((s) => s.id === 'ledge:chat-rim'));
 });
 

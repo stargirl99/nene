@@ -420,14 +420,18 @@ export class ThreeRenderer implements Renderer {
     neneX: number,
     frameY: number,
     visualY: number,
-    mukaPts: Vec[]
+    mukaPts: Vec[],
+    rotation = 0
   ): ScissorRect {
     const s = this.avatarScale;
-    let minX = neneX - 115 * s;
-    let maxX = neneX + 115 * s;
-    // Union anchor frameY and offset visualY so ceiling-hanging Nene is never clipped.
+    const rotated = Math.abs(rotation) > 20;
+    const padX = (rotated ? 165 : 115) * s;
+    const padBot = (rotated ? 165 : 46) * s;
+    let minX = neneX - padX;
+    let maxX = neneX + padX;
+    // Union anchor frameY and offset visualY so ceiling-hanging or upside-down crawling Nene is never clipped.
     let minY = Math.min(frameY, visualY) - 175 * s;
-    let maxY = Math.max(frameY, visualY) + 46 * s;
+    let maxY = Math.max(frameY, visualY) + padBot;
 
     if (Array.isArray(mukaPts)) {
       const mx = 42 * s;
@@ -492,7 +496,7 @@ export class ThreeRenderer implements Renderer {
     const isTransfer = frame.behavior === 'transfer';
     const deskVinylActive =
       this.outfit?.desk === 'desk-vinyl' &&
-      !['climb', 'hang', 'fall', 'held', 'walk', 'run', 'peek'].includes(frame.pose) &&
+      !['climb', 'crawl', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held', 'walk', 'run', 'peek'].includes(frame.pose) &&
       !isTransfer;
     const moving =
       isTransfer ||
@@ -504,6 +508,10 @@ export class ThreeRenderer implements Renderer {
       frame.pose === 'walk' ||
       frame.pose === 'run' ||
       frame.pose === 'climb' ||
+      frame.pose === 'crawl' ||
+      frame.pose === 'wall-slide' ||
+      frame.pose === 'jump' ||
+      frame.pose === 'vault' ||
       frame.pose === 'fall' ||
       frame.pose === 'land' ||
       frame.pose === 'cheer' ||
@@ -612,7 +620,8 @@ export class ThreeRenderer implements Renderer {
           this.lastNenePos.x,
           frame.pos.y,
           this.lastNenePos.y,
-          frame.muka.points
+          frame.muka.points,
+          frame.rotation
         );
     this.forceFullClear = false;
     this.sceneHandle.render(scissor);
@@ -649,9 +658,9 @@ export class ThreeRenderer implements Renderer {
       }
     }
     const nearNene =
-      Math.abs(p.x - this.lastNenePos.x) <= 95 * s &&
-      p.y >= this.lastNenePos.y - 160 * s &&
-      p.y <= this.lastNenePos.y + 150 * s;
+      Math.abs(p.x - this.lastNenePos.x) <= 140 * s &&
+      p.y >= this.lastNenePos.y - 165 * s &&
+      p.y <= this.lastNenePos.y + 165 * s;
     if (!nearMuka && !nearNene) {
       return null;
     }

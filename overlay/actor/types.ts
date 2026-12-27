@@ -52,7 +52,13 @@ export type Surface = {
   label?: string;
 };
 
-export type BodyMode = 'ground' | 'wall' | 'ceiling' | 'air' | 'held';
+export type BodyMode = 'ground' | 'wall' | 'ceiling' | 'crawl' | 'air' | 'held';
+
+export type CrawlZone = {
+  bounds: Box;
+  jumpBox: (Box & { topY: number; surfaceId: string }) | null;
+  cutouts: Box[];
+};
 
 export type Body = {
   pos: Vec;
@@ -68,6 +74,7 @@ export type PoseId =
   | 'walk'
   | 'run'
   | 'climb'
+  | 'crawl'
   | 'hang'
   | 'peek'
   | 'sit'
@@ -385,7 +392,12 @@ export type PhysInput = {
   climb: -1 | 0 | 1;
   jump: boolean;
   jumpV?: number;
+  launchVel?: Vec;
+  softLand?: boolean;
+  dropThroughLedges?: boolean;
   wallSlide?: boolean;
+  attachCrawl?: boolean;
+  crawlVel?: Vec;
   release: boolean;
   speedMul?: number;
 };

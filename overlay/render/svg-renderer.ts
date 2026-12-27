@@ -60,12 +60,24 @@ interface BabySvgEntry {
 }
 
 const LOCKED_POSES = new Set(['think', 'read', 'type', 'terminal', 'inspect']);
-const AIRBORNE_POSES = new Set(['climb', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held']);
-const MOVING_POSES = new Set(['walk', 'run', 'peek', 'climb', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held']);
+const AIRBORNE_POSES = new Set(['climb', 'crawl', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held']);
+const MOVING_POSES = new Set(['walk', 'run', 'peek', 'climb', 'crawl', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held']);
 
 function lerpExp(cur: number, target: number, rate: number, dt: number): number {
   const k = 1 - Math.exp(-rate * dt);
   return cur + (target - cur) * k;
+}
+
+function wrapDeg(deg: number): number {
+  let d = deg;
+  while (d > 180) d -= 360;
+  while (d <= -180) d += 360;
+  return d;
+}
+
+function lerpAngleDeg(cur: number, target: number, rate: number, dt: number): number {
+  const k = 1 - Math.exp(-rate * dt);
+  return wrapDeg(cur + wrapDeg(target - cur) * k);
 }
 
 export class SvgRenderer implements Renderer {
@@ -1335,6 +1347,8 @@ export class SvgRenderer implements Renderer {
       propKey = frame.prop;
     } else if (pose === 'sit-ledge') {
       propKey = 'sit';
+    } else if (pose === 'crawl' || pose === 'wall-slide') {
+      propKey = 'climb';
     } else {
       propKey = this.ovProps[pose] ? pose : 'walk';
     }
@@ -1582,6 +1596,20 @@ export class SvgRenderer implements Renderer {
       const reachY = climbMoving ? Math.sin(this.climbPhase) * 7 : 0;
       this.ovClimbL.setAttribute('transform', `translate(0 ${(-reachY).toFixed(1)})`);
       this.ovClimbR.setAttribute('transform', `translate(0 ${reachY.toFixed(1)})`);
+    } else if (pose === 'crawl') {
+      const crawlSpd = Math.hypot(vx, vy);
+      const crawlMoving = crawlSpd > 6;
+      if (crawlMoving) {
+        const rate = Math.max(0.5, Math.min(1.6, crawlSpd / 96));
+        this.climbPhase += safeDt * Math.PI * 7.6 * rate;
+      }
+      const cStep = crawlMoving ? Math.sin(this.climbPhase) * 22 : 0;
+      tLegL = cStep;
+      tLegR = -cStep;
+      const reachY = crawlMoving ? Math.sin(this.climbPhase) * 8.5 : 0;
+      const reachX = crawlMoving ? Math.cos(this.climbPhase) * 2.5 : 0;
+      this.ovClimbL.setAttribute('transform', `translate(${(-reachX).toFixed(1)} ${(-reachY).toFixed(1)})`);
+      this.ovClimbR.setAttribute('transform', `translate(${reachX.toFixed(1)} ${reachY.toFixed(1)})`);
     } else if (pose === 'jump') {
       tLegL = -22;
       tLegR = 14;
@@ -1721,8 +1749,8 @@ export class SvgRenderer implements Renderer {
         ? lerpExp(this.smoothClimbShiftX, targetClimbShift, 18, safeDt)
         : targetClimbShift;
     this.smoothRot =
-      this.hasDrawn && !isTransfer ? lerpExp(this.smoothRot, frame.rotation, 16, safeDt) : frame.rotation;
-    if (Math.abs(this.smoothRot - frame.rotation) < 0.2) this.smoothRot = frame.rotation;
+      this.hasDrawn && !isTransfer ? lerpAngleDeg(this.smoothRot, frame.rotation, 16, safeDt) : wrapDeg(frame.rotation);
+    if (Math.abs(wrapDeg(this.smoothRot - frame.rotation)) < 0.2) this.smoothRot = wrapDeg(frame.rotation);
 
     const leanShiftX = pose === 'lean' ? frame.facing * 2 : 0;
     const nx = Math.round(

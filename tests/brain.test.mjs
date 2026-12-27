@@ -858,3 +858,145 @@ test('parkour-hop and vault-play interact with ledges, shelves, and chat obstacl
   assert.ok(reachedLedge, `expected parkour-hop to land on a UI ledge, stayed on ${body2.surfaceId}`);
 });
 
+test('blue-crawl glides smoothly in 2D and chatbox-jump leaps between ground, roof, and chatbox', async () => {
+  const { namedToSurfaces, extractObstacles } = await import('../overlay/actor/layout.ts');
+  const base = windowSurfaces(1440, 900);
+  const rich = {
+    sidePane: { x: 940, y: 35, width: 480, height: 830 },
+    chatInput: { x: 960, y: 780, width: 420, height: 56 },
+    editorTabs: [],
+    approval: false,
+  };
+  const surfaces = namedToSurfaces(rich, base);
+  const obstacles = extractObstacles(rich);
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  const ceil = surfaces.find((s) => s.kind === 'ceiling');
+
+  // 1) blue-crawl enters crawl mode with smooth rotated heading and can be preempted by lock-in
+  const rng1 = mulberry32(101);
+  const brain1 = createBrain(rng1);
+  brain1.forceBehavior('blue-crawl');
+  let body1 = makeBody(surfaces, 420);
+  let sawCrawl = false;
+  let movedUpY = false;
+  for (let i = 0; i < 60 * 6; i++) {
+    const f = brain1.tick(
+      {
+        now: i * (1000 / 60),
+        snap: makeSnap({ stats: { affection: 80, energy: 90, xp: 0, level: 1, nextLevelXp: 100 } }),
+        body: body1,
+        surfaces,
+        obstacles,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng: rng1,
+      },
+      1 / 60
+    );
+    body1 = brain1.getBody();
+    if (f.pose === 'crawl' && body1.mode === 'crawl') {
+      sawCrawl = true;
+      if (body1.pos.y < floor.a.y - 120) movedUpY = true;
+    }
+  }
+  assert.ok(sawCrawl, 'expected blue-crawl to enter crawl pose and crawl mode');
+  assert.ok(movedUpY, 'expected blue-crawl to climb freely across the interior blue zone');
+
+  // Preempting blue-crawl with lock-in must detach cleanly and land on ground
+  brain1.forceBehavior(null);
+  let settledLocked = false;
+  for (let i = 0; i < 60 * 4; i++) {
+    const f = brain1.tick(
+      {
+        now: 6000 + i * (1000 / 60),
+        snap: makeSnap({ state: 'coding', lockedIn: true }),
+        body: body1,
+        surfaces,
+        obstacles,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng: rng1,
+      },
+      1 / 60
+    );
+    body1 = brain1.getBody();
+    if (f.behavior === 'lock-in' && body1.mode === 'ground') {
+      settledLocked = true;
+      break;
+    }
+  }
+  assert.ok(settledLocked, 'lock-in must detach from blue-crawl and land cleanly');
+
+  // 2) chatbox-jump: ground -> chatbox -> ground
+  const rng2 = mulberry32(202);
+  const brain2 = createBrain(rng2);
+  brain2.forceBehavior('chatbox-jump');
+  let body2 = makeBody(surfaces, 450);
+  let landedOnChat = false;
+  let jumpedBackToFloor = false;
+  for (let i = 0; i < 60 * 10; i++) {
+    brain2.tick(
+      {
+        now: i * (1000 / 60),
+        snap: makeSnap({ stats: { affection: 80, energy: 90, xp: 0, level: 1, nextLevelXp: 100 } }),
+        body: body2,
+        surfaces,
+        obstacles,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng: rng2,
+      },
+      1 / 60
+    );
+    body2 = brain2.getBody();
+    if (body2.mode === 'ground' && body2.surfaceId === 'ledge:chat-rim') {
+      landedOnChat = true;
+    } else if (landedOnChat && body2.mode === 'ground' && body2.surfaceId === 'floor') {
+      jumpedBackToFloor = true;
+      break;
+    }
+  }
+  assert.ok(landedOnChat, 'expected chatbox-jump to jump from ground onto ledge:chat-rim');
+  assert.ok(jumpedBackToFloor, 'expected chatbox-jump to jump smoothly back down from chatbox to floor');
+
+  // 3) chatbox-jump from roof (ceiling) directly to chatbox
+  const rng3 = mulberry32(303);
+  const brain3 = createBrain(rng3);
+  brain3.forceBehavior('chatbox-jump');
+  let body3 = { pos: { x: 280, y: ceil.a.y }, vel: { x: 0, y: 0 }, mode: 'ceiling', surfaceId: 'ceiling', facing: 1 };
+  let roofLandedChat = false;
+  for (let i = 0; i < 60 * 5; i++) {
+    brain3.tick(
+      {
+        now: i * (1000 / 60),
+        snap: makeSnap({ stats: { affection: 80, energy: 90, xp: 0, level: 1, nextLevelXp: 100 } }),
+        body: body3,
+        surfaces,
+        obstacles,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng: rng3,
+      },
+      1 / 60
+    );
+    body3 = brain3.getBody();
+    if (body3.mode === 'ground' && body3.surfaceId === 'ledge:chat-rim') {
+      roofLandedChat = true;
+      break;
+    }
+  }
+  assert.ok(roofLandedChat, 'expected big jump from roof directly onto ledge:chat-rim');
+});
+

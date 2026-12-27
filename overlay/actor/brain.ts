@@ -60,6 +60,7 @@ export function createBrain(rng: () => number): BrainHandle {
   let landUntil = 0;
   let poseT = 0;
   let lastPose: PoseId = 'stand';
+  let smoothCrawlRot = 0;
   let elapsedSec = 0;
   let mukaPoints: Vec[] = [];
   let mukaFacing: 1 | -1 = -1;
@@ -446,9 +447,13 @@ export function createBrain(rng: () => number): BrainHandle {
     const nextBody = physicsStep(body, c.surfaces, physInput, dt);
     recordImpact(nextBody.impact, c.now);
 
-    if (prevBodyMode === 'wall' && nextBody.mode === 'air' && physInput.jump) {
+    if (prevBodyMode === 'wall' && nextBody.mode === 'air' && (physInput.jump || physInput.launchVel)) {
       events.push({ kind: 'wall-jump', x: nextBody.pos.x, y: nextBody.pos.y });
-    } else if (prevBodyMode === 'ground' && nextBody.mode === 'air' && physInput.jump && stepRes.pose === 'vault') {
+    } else if (
+      (prevBodyMode === 'ground' || prevBodyMode === 'ceiling' || prevBodyMode === 'crawl') &&
+      nextBody.mode === 'air' &&
+      (physInput.launchVel || (physInput.jump && stepRes.pose === 'vault'))
+    ) {
       events.push({ kind: 'vault', x: nextBody.pos.x, y: nextBody.pos.y });
     }
 
@@ -480,8 +485,10 @@ export function createBrain(rng: () => number): BrainHandle {
     }
 
     let pose: PoseId = stepRes.pose;
-    if (body.mode === 'air' && pose !== 'cheer' && pose !== 'vault') {
-      pose = body.vel.y < -90 ? 'jump' : 'fall';
+    if (body.mode === 'crawl') {
+      pose = 'crawl';
+    } else if (body.mode === 'air' && pose !== 'cheer' && pose !== 'vault') {
+      pose = body.vel.y < -60 ? 'jump' : 'fall';
     } else if (body.mode === 'wall' && pose === 'wall-slide') {
       pose = 'wall-slide';
     } else if (c.now < landUntil && body.mode === 'ground' && !c.snap.lockedIn) {
@@ -506,6 +513,24 @@ export function createBrain(rng: () => number): BrainHandle {
     if (body.mode === 'wall' && (pose === 'climb' || pose === 'wall-slide')) {
       const surf = c.surfaces.find((s) => s.id === body!.surfaceId);
       rotation = surf?.kind === 'wall-left' ? 90 : -90;
+    } else if (body.mode === 'crawl') {
+      const spd = Math.hypot(body.vel.x, body.vel.y);
+      if (spd > 6) {
+        let targetDeg = (Math.atan2(body.vel.y, body.vel.x) * 180) / Math.PI + 90;
+        while (targetDeg > 180) targetDeg -= 360;
+        while (targetDeg <= -180) targetDeg += 360;
+        if (prevBodyMode !== 'crawl') {
+          smoothCrawlRot = targetDeg;
+        } else {
+          let delta = targetDeg - smoothCrawlRot;
+          while (delta > 180) delta -= 360;
+          while (delta <= -180) delta += 360;
+          smoothCrawlRot += delta * (1 - Math.exp(-dt * 12));
+          while (smoothCrawlRot > 180) smoothCrawlRot -= 360;
+          while (smoothCrawlRot <= -180) smoothCrawlRot += 360;
+        }
+      }
+      rotation = smoothCrawlRot;
     }
 
     let expr: ExprId =
@@ -568,6 +593,11 @@ export function createBrain(rng: () => number): BrainHandle {
     } else if (body.mode === 'wall') {
       const wallCenterX = Math.max(66, Math.min(c.bounds.w - 66, body.pos.x + (rotation > 0 ? 54 : -54)));
       bubbleAnchor = { x: wallCenterX, y: body.pos.y - 66 * avatarScale };
+    } else if (body.mode === 'crawl') {
+      bubbleAnchor = {
+        x: Math.max(72, Math.min(c.bounds.w - 72, body.pos.x)),
+        y: Math.max(48, body.pos.y - 78 * avatarScale),
+      };
     } else {
       bubbleAnchor = { x: body.pos.x, y: body.pos.y - scaledH };
     }

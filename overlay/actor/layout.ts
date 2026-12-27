@@ -1,7 +1,7 @@
 import { createLayoutMemory as createMemoryImpl } from '../uia-classify.mjs';
 import { layoutToNamed, type CalibratedLayout } from '../calibrate.ts';
 import { addLedges } from './surfaces.ts';
-import type { Box, Obstacle, Surface, Vec } from './types.ts';
+import type { Box, CrawlZone, Obstacle, Surface, Vec } from './types.ts';
 
 export type Rect = {
   x: number;
@@ -35,17 +35,31 @@ export function namedToSurfaces(n: NamedRects | null, base: Surface[]): Surface[
   const maxX = floor ? floor.b.x : 1219;
 
   const rects: Array<{ id: string; x: number; y: number; w: number; h: number; label?: string }> = [];
-  const shelfRects: Array<{ id: string; x: number; y: number; w: number; h: number; label?: string }> = [];
 
-  // Keep chatInput itself clear of typing; expose only the upper border rim above the text box for perching/vaulting.
+  // Keep chatInput itself clear of typing; expose only the solid top rim above the chat box for jumping/perching.
   if (n.chatInput && n.chatInput.width >= 140) {
     const rimY = n.chatInput.y - 18;
     if (rimY >= minY + 90 && rimY <= maxY - 40) {
       rects.push({
         id: 'chat-rim',
-        x: n.chatInput.x + 12,
+        x: Math.max(minX, n.chatInput.x + 12),
         y: rimY,
-        w: Math.max(120, n.chatInput.width - 24),
+        w: Math.max(120, Math.min(n.chatInput.width - 24, maxX - Math.max(minX, n.chatInput.x + 12))),
+        h: 12,
+        label: 'chat rim',
+      });
+    }
+  } else if (n.sidePane && n.sidePane.width >= 180 && n.sidePane.height >= 260) {
+    // Fallback auto-detection: infer the chat box top rim at the bottom of the detected agent pane.
+    const estX = Math.max(minX, n.sidePane.x + 16);
+    const estW = Math.min(n.sidePane.width - 32, maxX - estX);
+    const estRimY = Math.max(minY + 120, Math.min(maxY - 82, n.sidePane.y + n.sidePane.height - 96));
+    if (estW >= 140 && estRimY >= minY + 120 && estRimY <= maxY - 40) {
+      rects.push({
+        id: 'chat-rim',
+        x: estX,
+        y: estRimY,
+        w: estW,
         h: 12,
         label: 'chat rim',
       });
@@ -60,32 +74,6 @@ export function namedToSurfaces(n: NamedRects | null, base: Surface[]): Surface[
       w: n.terminal.width,
       h: n.terminal.height,
       label: 'terminal',
-    });
-  }
-  if (n.editorPane && n.editorPane.width >= 180 && n.editorPane.y >= minY && n.editorPane.y <= maxY - 120) {
-    // Only synthesize editor-top when explicit editorTabs did not already cover that top strip.
-    const hasTabsAtTop =
-      Array.isArray(n.editorTabs) &&
-      n.editorTabs.some((t) => t?.rect && Math.abs(t.rect.y - n.editorPane!.y) <= 20);
-    if (!hasTabsAtTop) {
-      rects.push({
-        id: 'editor-top',
-        x: n.editorPane.x + 12,
-        y: n.editorPane.y,
-        w: n.editorPane.width - 24,
-        h: 24,
-        label: 'editor',
-      });
-    }
-  }
-  if (n.sidePane && n.sidePane.width >= 160 && n.sidePane.y >= minY && n.sidePane.y <= maxY - 120) {
-    rects.push({
-      id: 'sidePane-top',
-      x: n.sidePane.x + 12,
-      y: n.sidePane.y,
-      w: n.sidePane.width - 24,
-      h: 24,
-      label: 'chat panel',
     });
   }
   if (Array.isArray(n.editorTabs)) {
@@ -107,104 +95,103 @@ export function namedToSurfaces(n: NamedRects | null, base: Surface[]): Surface[
     }
   }
 
-  // Stepped side shelves along detected Explorer sidebar & right sidePane (stair-stepped ~115px apart for fun parkour).
-  if (n.sidebar && n.sidebar.width >= 110 && n.sidebar.height >= 260) {
-    const sx = Math.max(minX, n.sidebar.x + 12);
-    const sw = Math.min(n.sidebar.width - 24, maxX - sx);
-    if (sw >= 84) {
-      const tiers = [0.28, 0.54, 0.78];
-      for (let i = 0; i < tiers.length; i++) {
-        const sy = Math.round(n.sidebar.y + n.sidebar.height * tiers[i]);
-        if (sy < minY + 100 || sy > maxY - 75) continue;
-        shelfRects.push({
-          id: `shelf-L${i + 1}`,
-          x: sx,
-          y: sy,
-          w: sw,
-          h: 12,
-          label: 'explorer',
-        });
-      }
-    }
-  }
+  const out = addLedges(base, rects, 120);
 
-  if (n.sidePane && n.sidePane.width >= 200 && n.sidePane.height >= 340) {
-    const spX = Math.max(minX, n.sidePane.x + 18);
-    const spW = Math.min(n.sidePane.width - 36, maxX - spX);
-    const chatClearY = n.chatInput ? n.chatInput.y - 95 : maxY - 95;
-    if (spW >= 120) {
-      const tiers = [0.36, 0.62];
-      for (let i = 0; i < tiers.length; i++) {
-        const sy = Math.round(n.sidePane.y + n.sidePane.height * tiers[i]);
-        if (sy < minY + 110 || sy > chatClearY) continue;
-        shelfRects.push({
-          id: `shelf-R${i + 1}`,
-          x: spX,
-          y: sy,
-          w: spW,
-          h: 12,
-          label: 'activity',
-        });
-      }
-    }
-  }
-
-  const withPrimary = addLedges(base, rects, 120);
-  const out = addLedges(withPrimary, shelfRects, 84);
-
-  const pushInteriorWall = (id: string, wx: number, rawTopY: number, rawBotY: number, kind: 'wall-left' | 'wall-right', label: string) => {
-    if (wx <= minX + 60 || wx >= maxX - 60) return;
-    // Skip duplicate interior walls within 24px of an existing one.
-    if (out.some((s) => (s.kind === 'wall-left' || s.kind === 'wall-right') && Math.abs(s.a.x - wx) <= 24)) {
-      return;
-    }
-    const topY = Math.max(minY, rawTopY);
-    const clampedBotY = Math.min(maxY, rawBotY);
-    const botY = maxY - clampedBotY <= 48 ? maxY : clampedBotY;
-    if (botY - topY >= 40) {
-      out.push({
-        id,
-        kind,
-        a: { x: wx, y: topY },
-        b: { x: wx, y: botY },
-        label,
-      });
-    }
-  };
-
-  // Expose sidePane left border, sidebar right border, and editorPane right border as climbable interior walls.
+  // Keep sidePane left border as an interior climbable divider for contextual lock-in navigation.
   if (n.sidePane && n.sidePane.height >= 120) {
-    pushInteriorWall(
-      'wall:sidePane',
-      n.sidePane.x,
-      n.sidePane.y,
-      n.sidePane.y + n.sidePane.height,
-      'wall-right',
-      'sidePane'
-    );
-  }
-  if (n.sidebar && n.sidebar.height >= 120) {
-    pushInteriorWall(
-      'wall:sidebar',
-      n.sidebar.x + n.sidebar.width,
-      n.sidebar.y,
-      n.sidebar.y + n.sidebar.height,
-      'wall-left',
-      'sidebar'
-    );
-  }
-  if (n.editorPane && n.editorPane.height >= 120) {
-    pushInteriorWall(
-      'wall:editor-right',
-      n.editorPane.x + n.editorPane.width,
-      n.editorPane.y,
-      n.editorPane.y + n.editorPane.height,
-      'wall-right',
-      'editor'
-    );
+    const wx = n.sidePane.x;
+    if (wx > minX + 60 && wx < maxX - 60) {
+      const topY = Math.max(minY, n.sidePane.y);
+      const clampedBotY = Math.min(maxY, n.sidePane.y + n.sidePane.height);
+      const botY = maxY - clampedBotY <= 48 ? maxY : clampedBotY;
+      if (botY - topY >= 40) {
+        out.push({
+          id: 'wall:sidePane',
+          kind: 'wall-right',
+          a: { x: wx, y: topY },
+          b: { x: wx, y: botY },
+          label: 'sidePane',
+        });
+      }
+    }
   }
 
   return out;
+}
+
+export function computeCrawlZone(
+  surfaces: Surface[],
+  obstacles?: Obstacle[],
+  bounds?: { w: number; h: number }
+): CrawlZone {
+  const floor = surfaces.find((s) => s.kind === 'floor');
+  const ceil = surfaces.find((s) => s.kind === 'ceiling');
+  const leftW = surfaces.find((s) => s.kind === 'wall-left');
+  const rightW = surfaces.find((s) => s.kind === 'wall-right');
+
+  const minX = leftW ? leftW.a.x : floor ? floor.a.x : 61;
+  const maxX = rightW ? rightW.a.x : floor ? floor.b.x : (bounds?.w ?? 1280) - 61;
+  const minY = ceil ? ceil.a.y : 32;
+  const maxY = floor ? floor.a.y : (bounds?.h ?? 800) - 24;
+
+  // Keep a comfortable inset inside the red perimeter so a rotated crawling body never clips the window edge.
+  const insetX = Math.min(56, Math.max(16, (maxX - minX) * 0.08));
+  const insetTop = Math.min(72, Math.max(24, (maxY - minY) * 0.1));
+  const insetBot = Math.min(72, Math.max(24, (maxY - minY) * 0.1));
+
+  const crawlX = minX + insetX;
+  const crawlY = minY + insetTop;
+  const crawlW = Math.max(40, maxX - minX - insetX * 2);
+  const crawlH = Math.max(40, maxY - minY - insetTop - insetBot);
+
+  const chatRim = surfaces.find((s) => s.id === 'ledge:chat-rim');
+  const chatObs = Array.isArray(obstacles) ? obstacles.find((o) => o && o.kind === 'chat') : undefined;
+
+  let jumpBox: CrawlZone['jumpBox'] = null;
+  const cutouts: Box[] = [];
+
+  if (chatRim) {
+    const jx = chatRim.a.x;
+    const jy = chatRim.a.y;
+    const jw = Math.max(80, chatRim.b.x - chatRim.a.x);
+    const jh = Math.max(44, maxY - jy);
+    jumpBox = {
+      x: jx,
+      y: jy,
+      width: jw,
+      height: jh,
+      topY: jy,
+      surfaceId: chatRim.id,
+    };
+    cutouts.push({
+      x: jx - 24,
+      y: jy - 12,
+      width: jw + 48,
+      height: jh + 24,
+    });
+  } else if (chatObs) {
+    const topY = Math.max(minY + 90, chatObs.y - 18);
+    jumpBox = {
+      x: chatObs.x + 12,
+      y: topY,
+      width: Math.max(80, chatObs.width - 24),
+      height: Math.max(44, maxY - topY),
+      topY,
+      surfaceId: 'ledge:chat-rim',
+    };
+    cutouts.push({
+      x: chatObs.x - 24,
+      y: topY - 12,
+      width: chatObs.width + 48,
+      height: Math.max(44, maxY - topY) + 24,
+    });
+  }
+
+  return {
+    bounds: { x: crawlX, y: crawlY, width: crawlW, height: crawlH },
+    jumpBox,
+    cutouts,
+  };
 }
 
 export function extractObstacles(n: NamedRects | null, extraBoxes?: Box[]): Obstacle[] {

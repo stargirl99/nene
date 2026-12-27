@@ -334,6 +334,41 @@ export const POSES: Record<PoseId, PoseDef> = {
     },
   },
 
+  crawl: {
+    base: {
+      spine: [8, 0, 0],
+      chest: [14, 0, 0],
+      head: [-20, 0, 0],
+      upperArmL: [-122, 0, -34],
+      upperArmR: [-122, 0, 34],
+      forearmL: [-24, 0, 16],
+      forearmR: [-24, 0, -16],
+      thighL: [-34, 0, -10],
+      thighR: [-34, 0, 10],
+      shinL: [46, 0, 0],
+      shinR: [46, 0, 0],
+    },
+    hz: 3.8,
+    cycle: (p) => {
+      const s = Math.sin(p);
+      const c = Math.cos(p);
+      return {
+        hips: [0, 0, s * 8],
+        spine: [8, 0, -s * 10],
+        chest: [14, 0, s * 7],
+        head: [-20, -s * 6, -s * 5],
+        upperArmL: [-122 + s * 26, 0, -34 - Math.max(0, c) * 10],
+        upperArmR: [-122 - s * 26, 0, 34 + Math.max(0, -c) * 10],
+        forearmL: [-24 - Math.max(0, s) * 16, 0, 16],
+        forearmR: [-24 - Math.max(0, -s) * 16, 0, -16],
+        thighL: [-34 - s * 24, 0, -10],
+        thighR: [-34 + s * 24, 0, 10],
+        shinL: [46 + Math.max(0, s) * 24, 0, 0],
+        shinR: [46 + Math.max(0, -s) * 24, 0, 0],
+      };
+    },
+  },
+
   hang: {
     base: {
       upperArmL: [-144, 0, -50],

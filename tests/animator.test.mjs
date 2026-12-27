@@ -10,6 +10,7 @@ const ALL_POSES = [
   'walk',
   'run',
   'climb',
+  'crawl',
   'hang',
   'peek',
   'sit',
@@ -532,6 +533,17 @@ test('Phase 8B: stretch/hang shrug shoulders clear of hair, knock raises arm hig
     animator.apply({ ...mk('wall-slide'), rotation: -90, velY: 125 }, snap, 1 / 30);
   }
   assert.ok(Math.abs(rig.root.rotation.y) < 0.25, `wall-slide should align squarely with wall (yaw ~0), got ${rig.root.rotation.y}`);
+
+  // Crawl aligns flat to glass (yaw ~0) and wraps smoothly across +/-180 deg boundary without spinning backwards
+  for (let i = 0; i < 12; i++) {
+    animator.apply({ ...mk('crawl'), rotation: 175, speedX: 20, velY: 90 }, snap, 1 / 30);
+  }
+  const rotBeforeWrap = rig.root.rotation.z;
+  animator.apply({ ...mk('crawl'), rotation: -175, speedX: -20, velY: 90 }, snap, 1 / 30);
+  const rotAfterWrap = rig.root.rotation.z;
+  const wrappedStep = Math.abs(Math.atan2(Math.sin(rotAfterWrap - rotBeforeWrap), Math.cos(rotAfterWrap - rotBeforeWrap)));
+  assert.ok(wrappedStep < 0.3, `crawl rotation should take shortest arc across +/-180deg, stepped ${wrappedStep} rad`);
+  assert.ok(Math.abs(rig.root.rotation.y) < 0.25, `crawl should align flat to window (yaw ~0), got ${rig.root.rotation.y}`);
   rig.dispose();
 });
 

@@ -40,7 +40,15 @@ export function chainFollow(points: Vec[], head: Vec, spacing = 11): Vec[] {
 
 export function mukaModeForState(state: MascotState, behaviorId: string, pose?: PoseId): MukaMode {
   // While Nene is actively locomoting, Muka always uncurls and walks behind her.
-  if (pose === 'walk' || pose === 'run' || pose === 'climb' || pose === 'hang') {
+  if (
+    pose === 'walk' ||
+    pose === 'run' ||
+    pose === 'climb' ||
+    pose === 'crawl' ||
+    pose === 'hang' ||
+    pose === 'jump' ||
+    pose === 'vault'
+  ) {
     return 'follow';
   }
   if (state === 'thinking') return 'head';
@@ -174,16 +182,37 @@ export function mukaStep(
     if (nene.pose === 'climb') {
       targetX = nene.pos.x;
       targetY = nene.pos.y + 52;
+      headSpeed = 6;
+      maxSpeed = 300;
+    } else if (nene.pose === 'crawl') {
+      // Trail organically behind Nene along her 2D crawl tangent with a subtle centipede S-wave.
+      const rad = ((nene.rotation - 90) * Math.PI) / 180;
+      const dirX = Math.cos(rad);
+      const dirY = Math.sin(rad);
+      const perpX = -dirY;
+      const perpY = dirX;
+      const sway = Math.sin(t * 7.2) * 9;
+      targetX = nene.pos.x - dirX * 54 * scale + perpX * sway;
+      targetY = nene.pos.y - dirY * 54 * scale + perpY * sway;
+      headSpeed = 7.5;
+      maxSpeed = 340;
     } else if (nene.pose === 'hang') {
       // Trail neatly beside her ceiling hands without overlapping them.
       targetX = nene.pos.x - nene.facing * 56 * scale;
       targetY = nene.pos.y + 6;
+      headSpeed = 6;
+      maxSpeed = 300;
+    } else if (nene.pose === 'jump' || nene.pose === 'vault' || nene.pose === 'fall') {
+      targetX = nene.pos.x - nene.facing * 56 * scale;
+      targetY = nene.pos.y - 6;
+      headSpeed = 9;
+      maxSpeed = 480;
     } else {
       targetX = nene.pos.x - nene.facing * 62 * scale;
       targetY = nene.pos.y - 4;
+      headSpeed = 6;
+      maxSpeed = 300;
     }
-    headSpeed = 6;
-    maxSpeed = 300;
   }
 
   const clampedTarget = clampToBounds({ x: targetX, y: targetY }, bounds);
@@ -197,7 +226,12 @@ export function mukaStep(
   const isGroundWalk =
     nearFloor &&
     (isTargetFloorWalk ||
-      ((mode === 'follow' || mode === 'beside') && nene.pose !== 'climb' && nene.pose !== 'hang'));
+      ((mode === 'follow' || mode === 'beside') &&
+        nene.pose !== 'climb' &&
+        nene.pose !== 'crawl' &&
+        nene.pose !== 'hang' &&
+        nene.pose !== 'jump' &&
+        nene.pose !== 'vault'));
 
   if (isGroundWalk) {
     const headDx = nextHead.x - cur[0].x;
