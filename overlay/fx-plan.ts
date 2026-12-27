@@ -81,6 +81,20 @@ export function planActorEventFx(ev: ActorEvent, ctx: FxCtx): { plan: FxPlan; ga
   switch (ev.kind) {
     case 'land': {
       plan.foley = { kind: 'thump', strength: clamp(ev.speed / 900, 0.2, 1) };
+      if (ev.speed >= 460) {
+        plan.squish = clamp(ev.speed / 2600, 0.14, 0.28);
+        plan.bursts = [{ kind: 'spark', count: ev.speed >= 760 ? 6 : 3, dy: -6 }];
+      }
+      break;
+    }
+    case 'vault': {
+      plan.foley = { kind: 'thump', strength: 0.32 };
+      plan.bursts = [{ kind: 'spark', count: 5, dy: -16 }];
+      break;
+    }
+    case 'wall-jump': {
+      plan.foley = { kind: 'thump', strength: 0.38 };
+      plan.bursts = [{ kind: 'spark', count: 6, dy: -46 }];
       break;
     }
     case 'bonk': {

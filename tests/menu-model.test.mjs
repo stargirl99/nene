@@ -56,11 +56,14 @@ test('buildMenuModel produces care, closet, and settings tabs with lowercase lab
   const footerIds = new Set(['calibrate', 'drop-floor', 'dismiss', 'close-stream']);
   const settingsControls = model.settings.filter((i) => !footerIds.has(i.id));
   const settingsFooter = model.settings.filter((i) => footerIds.has(i.id));
-  assert.equal(settingsControls.length, 17);
+  assert.equal(settingsControls.length, 18);
   assert.deepEqual(
     settingsFooter.map((i) => i.id),
     ['calibrate', 'drop-floor', 'dismiss']
   );
+
+  const remoteRelayItem = settingsControls.find((i) => i.id === 'remote-relay');
+  assert.deepEqual(remoteRelayItem, { kind: 'toggle', id: 'remote-relay', label: 'remote relay', on: false, section: 'companion' });
 
   const autoUpdateItem = settingsControls.find((i) => i.id === 'auto-update');
   assert.deepEqual(autoUpdateItem, { kind: 'toggle', id: 'auto-update', label: 'auto-update', on: true, section: 'stream' });

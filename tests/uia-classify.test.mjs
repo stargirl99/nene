@@ -125,3 +125,24 @@ test('classifyUia supports Antigravity App single-column chatInput and left-of-c
   assert.equal(ideRes.approval, false);
 });
 
+test('classifyUia extracts sidebar, editorPane, and runningControl (Stop/Cancel) cleanly', () => {
+  const win = { x: 0, y: 0, width: 1920, height: 1032 };
+  const els = [
+    { role: 'Group', name: 'Explorer', aid: 'workbench.parts.sidebar', cls: 'part sidebar', rect: [48, 35, 220, 975] },
+    { role: 'Group', name: 'Editor', aid: 'workbench.parts.editor', cls: 'part editor', rect: [268, 35, 920, 975] },
+    { role: 'Document', name: 'Agent', aid: 'active-frame', cls: '', rect: [1188, 35, 732, 975] },
+    { role: 'Button', name: 'Stop generating', aid: '', cls: 'agy-btn', rect: [1820, 910, 44, 34] },
+  ];
+  const res = classifyUia(els, win, DEFAULT_UIA_RULES, 1, { targetKind: 'ide' });
+  assert.equal(res.sidebar?.width, 220);
+  assert.equal(res.editorPane?.width, 920);
+  assert.equal(res.runningControl, true);
+
+  // Stop button outside sidePane in IDE (e.g. debug toolbar) must not trigger runningControl
+  const debugStop = [
+    { role: 'Document', name: 'Agent', aid: 'active-frame', cls: '', rect: [1188, 35, 732, 975] },
+    { role: 'Button', name: 'Stop', aid: '', cls: 'debug-action', rect: [540, 45, 32, 28] },
+  ];
+  assert.equal(classifyUia(debugStop, win, DEFAULT_UIA_RULES, 1, { targetKind: 'ide' }).runningControl, false);
+});
+

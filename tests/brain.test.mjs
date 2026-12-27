@@ -775,3 +775,86 @@ test('window transfer preempts intro/wander and returns cleanly to active brain 
   assert.equal(resumed.behavior, 'lock-in');
 });
 
+test('parkour-hop and vault-play interact with ledges, shelves, and chat obstacles cleanly', async () => {
+  const { namedToSurfaces, extractObstacles } = await import('../overlay/actor/layout.ts');
+  const base = windowSurfaces(1440, 900);
+  const rich = {
+    sidebar: { x: 40, y: 35, width: 220, height: 830 },
+    editorPane: { x: 260, y: 35, width: 680, height: 830 },
+    sidePane: { x: 940, y: 35, width: 480, height: 830 },
+    chatInput: { x: 960, y: 780, width: 420, height: 56 },
+    editorTabs: [],
+    approval: false,
+  };
+  const surfaces = namedToSurfaces(rich, base);
+  const obstacles = extractObstacles(rich, [{ x: 480, y: 780, width: 160, height: 64 }]);
+
+  // 1) vault-play hurdles an obstacle with vault pose and emits a vault event
+  const rng1 = mulberry32(31);
+  const brain1 = createBrain(rng1);
+  brain1.forceBehavior('vault-play');
+  let body1 = makeBody(surfaces, 340);
+  let sawVaultPose = false;
+  let sawVaultEvent = false;
+  for (let i = 0; i < 60 * 10; i++) {
+    const f = brain1.tick(
+      {
+        now: i * (1000 / 60),
+        snap: makeSnap({ stats: { affection: 80, energy: 90, xp: 0, level: 1, nextLevelXp: 100 } }),
+        body: body1,
+        surfaces,
+        obstacles,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng: rng1,
+      },
+      1 / 60
+    );
+    body1 = brain1.getBody();
+    if (f.pose === 'vault') sawVaultPose = true;
+    for (const ev of brain1.drainEvents()) {
+      if (ev.kind === 'vault') sawVaultEvent = true;
+    }
+    if (sawVaultPose && sawVaultEvent) break;
+  }
+  assert.ok(sawVaultPose, 'expected vault-play to enter vault pose');
+  assert.ok(sawVaultEvent, 'expected vault-play to emit vault actor event');
+
+  // 2) parkour-hop climbs/hops onto elevated ledges and lands cleanly
+  const rng2 = mulberry32(47);
+  const brain2 = createBrain(rng2);
+  brain2.forceBehavior('parkour-hop');
+  let body2 = makeBody(surfaces, 180);
+  let reachedLedge = false;
+  let sawJump = false;
+  for (let i = 0; i < 60 * 18; i++) {
+    const f = brain2.tick(
+      {
+        now: i * (1000 / 60),
+        snap: makeSnap({ stats: { affection: 80, energy: 90, xp: 0, level: 1, nextLevelXp: 100 } }),
+        body: body2,
+        surfaces,
+        obstacles,
+        bounds: { w: 1440, h: 900 },
+        cursor: null,
+        cursorMovedMs: 9999,
+        hoverMs: 0,
+        anchor: null,
+        rng: rng2,
+      },
+      1 / 60
+    );
+    body2 = brain2.getBody();
+    if (f.pose === 'jump') sawJump = true;
+    if (body2.mode === 'ground' && body2.surfaceId?.startsWith('ledge:')) {
+      reachedLedge = true;
+      break;
+    }
+  }
+  assert.ok(sawJump || reachedLedge, 'expected parkour-hop to leap onto elevated ledges');
+  assert.ok(reachedLedge, `expected parkour-hop to land on a UI ledge, stayed on ${body2.surfaceId}`);
+});
+

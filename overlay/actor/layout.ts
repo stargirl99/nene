@@ -1,7 +1,7 @@
 import { createLayoutMemory as createMemoryImpl } from '../uia-classify.mjs';
 import { layoutToNamed, type CalibratedLayout } from '../calibrate.ts';
 import { addLedges } from './surfaces.ts';
-import type { Surface, Vec } from './types.ts';
+import type { Box, Obstacle, Surface, Vec } from './types.ts';
 
 export type Rect = {
   x: number;
@@ -13,9 +13,12 @@ export type Rect = {
 export type NamedRects = {
   chatInput?: Rect;
   sidePane?: Rect;
+  sidebar?: Rect;
+  editorPane?: Rect;
   terminal?: Rect;
   editorTabs: Array<{ label: string; rect: Rect }>;
   approval: boolean;
+  runningControl?: boolean;
 };
 
 export function createLayoutMemory(): (n: NamedRects) => NamedRects {
@@ -32,8 +35,23 @@ export function namedToSurfaces(n: NamedRects | null, base: Surface[]): Surface[
   const maxX = floor ? floor.b.x : 1219;
 
   const rects: Array<{ id: string; x: number; y: number; w: number; h: number; label?: string }> = [];
+  const shelfRects: Array<{ id: string; x: number; y: number; w: number; h: number; label?: string }> = [];
 
-  // Keep chatInput clear as an avoid zone rather than a perchable ledge so Nene never blocks typing.
+  // Keep chatInput itself clear of typing; expose only the upper border rim above the text box for perching/vaulting.
+  if (n.chatInput && n.chatInput.width >= 140) {
+    const rimY = n.chatInput.y - 18;
+    if (rimY >= minY + 90 && rimY <= maxY - 40) {
+      rects.push({
+        id: 'chat-rim',
+        x: n.chatInput.x + 12,
+        y: rimY,
+        w: Math.max(120, n.chatInput.width - 24),
+        h: 12,
+        label: 'chat rim',
+      });
+    }
+  }
+
   if (n.terminal && n.terminal.y >= minY && n.terminal.y <= maxY) {
     rects.push({
       id: 'terminal',
@@ -42,6 +60,32 @@ export function namedToSurfaces(n: NamedRects | null, base: Surface[]): Surface[
       w: n.terminal.width,
       h: n.terminal.height,
       label: 'terminal',
+    });
+  }
+  if (n.editorPane && n.editorPane.width >= 180 && n.editorPane.y >= minY && n.editorPane.y <= maxY - 120) {
+    // Only synthesize editor-top when explicit editorTabs did not already cover that top strip.
+    const hasTabsAtTop =
+      Array.isArray(n.editorTabs) &&
+      n.editorTabs.some((t) => t?.rect && Math.abs(t.rect.y - n.editorPane!.y) <= 20);
+    if (!hasTabsAtTop) {
+      rects.push({
+        id: 'editor-top',
+        x: n.editorPane.x + 12,
+        y: n.editorPane.y,
+        w: n.editorPane.width - 24,
+        h: 24,
+        label: 'editor',
+      });
+    }
+  }
+  if (n.sidePane && n.sidePane.width >= 160 && n.sidePane.y >= minY && n.sidePane.y <= maxY - 120) {
+    rects.push({
+      id: 'sidePane-top',
+      x: n.sidePane.x + 12,
+      y: n.sidePane.y,
+      w: n.sidePane.width - 24,
+      h: 24,
+      label: 'chat panel',
     });
   }
   if (Array.isArray(n.editorTabs)) {
@@ -63,25 +107,132 @@ export function namedToSurfaces(n: NamedRects | null, base: Surface[]): Surface[
     }
   }
 
-  const out = addLedges(base, rects, 120);
-
-  // Expose sidePane left border as a climbable interior wall appended after outer window walls.
-  if (n.sidePane && n.sidePane.x > minX + 60 && n.sidePane.x < maxX - 60 && n.sidePane.height >= 120) {
-    const topY = Math.max(minY, n.sidePane.y);
-    const rawBotY = Math.min(maxY, n.sidePane.y + n.sidePane.height);
-    // Snap near-floor sidePane borders down to the floor so Nene can attach cleanly without stalling.
-    const botY = maxY - rawBotY <= 48 ? maxY : rawBotY;
-    if (botY - topY >= 40) {
-      out.push({
-        id: 'wall:sidePane',
-        kind: 'wall-right',
-        a: { x: n.sidePane.x, y: topY },
-        b: { x: n.sidePane.x, y: botY },
-        label: 'sidePane',
-      });
+  // Stepped side shelves along detected Explorer sidebar & right sidePane (stair-stepped ~115px apart for fun parkour).
+  if (n.sidebar && n.sidebar.width >= 110 && n.sidebar.height >= 260) {
+    const sx = Math.max(minX, n.sidebar.x + 12);
+    const sw = Math.min(n.sidebar.width - 24, maxX - sx);
+    if (sw >= 84) {
+      const tiers = [0.28, 0.54, 0.78];
+      for (let i = 0; i < tiers.length; i++) {
+        const sy = Math.round(n.sidebar.y + n.sidebar.height * tiers[i]);
+        if (sy < minY + 100 || sy > maxY - 75) continue;
+        shelfRects.push({
+          id: `shelf-L${i + 1}`,
+          x: sx,
+          y: sy,
+          w: sw,
+          h: 12,
+          label: 'explorer',
+        });
+      }
     }
   }
 
+  if (n.sidePane && n.sidePane.width >= 200 && n.sidePane.height >= 340) {
+    const spX = Math.max(minX, n.sidePane.x + 18);
+    const spW = Math.min(n.sidePane.width - 36, maxX - spX);
+    const chatClearY = n.chatInput ? n.chatInput.y - 95 : maxY - 95;
+    if (spW >= 120) {
+      const tiers = [0.36, 0.62];
+      for (let i = 0; i < tiers.length; i++) {
+        const sy = Math.round(n.sidePane.y + n.sidePane.height * tiers[i]);
+        if (sy < minY + 110 || sy > chatClearY) continue;
+        shelfRects.push({
+          id: `shelf-R${i + 1}`,
+          x: spX,
+          y: sy,
+          w: spW,
+          h: 12,
+          label: 'activity',
+        });
+      }
+    }
+  }
+
+  const withPrimary = addLedges(base, rects, 120);
+  const out = addLedges(withPrimary, shelfRects, 84);
+
+  const pushInteriorWall = (id: string, wx: number, rawTopY: number, rawBotY: number, kind: 'wall-left' | 'wall-right', label: string) => {
+    if (wx <= minX + 60 || wx >= maxX - 60) return;
+    // Skip duplicate interior walls within 24px of an existing one.
+    if (out.some((s) => (s.kind === 'wall-left' || s.kind === 'wall-right') && Math.abs(s.a.x - wx) <= 24)) {
+      return;
+    }
+    const topY = Math.max(minY, rawTopY);
+    const clampedBotY = Math.min(maxY, rawBotY);
+    const botY = maxY - clampedBotY <= 48 ? maxY : clampedBotY;
+    if (botY - topY >= 40) {
+      out.push({
+        id,
+        kind,
+        a: { x: wx, y: topY },
+        b: { x: wx, y: botY },
+        label,
+      });
+    }
+  };
+
+  // Expose sidePane left border, sidebar right border, and editorPane right border as climbable interior walls.
+  if (n.sidePane && n.sidePane.height >= 120) {
+    pushInteriorWall(
+      'wall:sidePane',
+      n.sidePane.x,
+      n.sidePane.y,
+      n.sidePane.y + n.sidePane.height,
+      'wall-right',
+      'sidePane'
+    );
+  }
+  if (n.sidebar && n.sidebar.height >= 120) {
+    pushInteriorWall(
+      'wall:sidebar',
+      n.sidebar.x + n.sidebar.width,
+      n.sidebar.y,
+      n.sidebar.y + n.sidebar.height,
+      'wall-left',
+      'sidebar'
+    );
+  }
+  if (n.editorPane && n.editorPane.height >= 120) {
+    pushInteriorWall(
+      'wall:editor-right',
+      n.editorPane.x + n.editorPane.width,
+      n.editorPane.y,
+      n.editorPane.y + n.editorPane.height,
+      'wall-right',
+      'editor'
+    );
+  }
+
+  return out;
+}
+
+export function extractObstacles(n: NamedRects | null, extraBoxes?: Box[]): Obstacle[] {
+  const out: Obstacle[] = [];
+  if (n?.chatInput && n.chatInput.width >= 80 && n.chatInput.height >= 24) {
+    out.push({
+      id: 'chatInput',
+      x: n.chatInput.x,
+      y: n.chatInput.y,
+      width: n.chatInput.width,
+      height: n.chatInput.height,
+      kind: 'chat',
+    });
+  }
+  if (Array.isArray(extraBoxes)) {
+    for (let i = 0; i < extraBoxes.length; i++) {
+      const b = extraBoxes[i];
+      if (!b || b.width < 48 || b.height < 24) continue;
+      out.push({
+        id: `box:${i}`,
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
+        kind: 'card',
+      });
+    }
+  }
   return out;
 }
 
@@ -185,7 +336,9 @@ export function chooseAnchor(
 
 export function hasAnyLayoutRegion(n: NamedRects | null): boolean {
   if (!n) return false;
-  return Boolean(n.chatInput || n.sidePane || n.terminal || (n.editorTabs && n.editorTabs.length > 0));
+  return Boolean(
+    n.chatInput || n.sidePane || n.sidebar || n.editorPane || n.terminal || (n.editorTabs && n.editorTabs.length > 0)
+  );
 }
 
 export function resolveEffectiveLayout(opts: {
@@ -217,9 +370,12 @@ export function resolveEffectiveLayout(opts: {
     return {
       chatInput: opts.uiaLayout.chatInput ?? fb.chatInput,
       sidePane: opts.uiaLayout.sidePane ?? fb.sidePane,
+      sidebar: opts.uiaLayout.sidebar,
+      editorPane: opts.uiaLayout.editorPane,
       terminal: opts.uiaLayout.terminal ?? fb.terminal,
       editorTabs: opts.uiaLayout.editorTabs.length > 0 ? opts.uiaLayout.editorTabs : fb.editorTabs,
       approval: opts.uiaLayout.approval,
+      runningControl: opts.uiaLayout.runningControl,
     };
   }
 

@@ -1,5 +1,6 @@
 import { getItem, isItemUnlocked } from '../overlay/wardrobe.mjs';
 import { addNote, clearDoneNotes, removeNote, toggleNote } from './notes.mjs';
+import { parseRemoteWorkspace } from './remote-context.mjs';
 import { redact } from './redact.mjs';
 import { applyStickersToStats, evaluateStickers } from './stickers.mjs';
 import { extractFileTarget, toWorkItem } from './work-items.mjs';
@@ -995,6 +996,20 @@ function reduceInPlace(next, ev) {
     if (ev.prompt) next.lastUserInput = ev.prompt;
     if (ev.ws) next.workspacePath = ev.ws;
     if (typeof ev.model === 'string' && ev.model) next.activeModel = ev.model;
+    const remoteWs = parseRemoteWorkspace(ev.ws || next.workspacePath || '', {
+      forceRemote: Boolean(ev.remote),
+      remoteHost: ev.remoteHost || '',
+    });
+    if (ev.remote || remoteWs.isRemote) {
+      next.remote = {
+        active: true,
+        source: ev.remoteSource || 'hook',
+        host: ev.remoteHost || remoteWs.host || '',
+        updatedAt: ts,
+      };
+    } else if (ev.kind === 'session' || (ev.kind === 'invoke' && ev.ws && !remoteWs.isRemote)) {
+      next.remote = null;
+    }
   }
 
   let nextState = next.liveState;

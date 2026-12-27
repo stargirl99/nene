@@ -59,6 +59,32 @@ function readStdin() {
   });
 }
 
+async function forwardRemoteEvent(ev) {
+  const rawUrl = typeof process.env.MUKA_REMOTE_URL === 'string' ? process.env.MUKA_REMOTE_URL.trim() : '';
+  if (!rawUrl || !ev || typeof globalThis.fetch !== 'function') return false;
+  const token = typeof process.env.MUKA_REMOTE_TOKEN === 'string' ? process.env.MUKA_REMOTE_TOKEN.trim() : '';
+  const remoteHost =
+    (typeof process.env.MUKA_REMOTE_HOST === 'string' && process.env.MUKA_REMOTE_HOST.trim()) ||
+    os.hostname() ||
+    'remote';
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const resp = await globalThis.fetch(rawUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ...ev, remote: true, remoteHost }),
+      signal:
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(1200)
+          : undefined,
+    });
+    return Boolean(resp && resp.ok);
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const raw = await readStdin();
   let payload = {};
@@ -74,6 +100,9 @@ async function main() {
   try {
     const dataDir = resolveHookDataDir();
     const ev = toEvent(payload, Date.now());
+    const hasRemoteUrl = Boolean(process.env.MUKA_REMOTE_URL && process.env.MUKA_REMOTE_URL.trim());
+    const remoteOnly = process.env.MUKA_REMOTE_ONLY === '1';
+
     if (ev) {
       // Lazy-load open-file only for edit_file/replace_file pre-hooks to keep cold start fast.
       if (ev.kind === 'tool_pre' && EDIT_HINT_RE.test(ev.tool || '')) {
@@ -87,11 +116,16 @@ async function main() {
           // edit line hint is best-effort
         }
       }
-      appendEvent(dataDir, ev);
+      if (hasRemoteUrl) {
+        await forwardRemoteEvent(ev);
+      }
+      if (!remoteOnly) {
+        appendEvent(dataDir, ev);
+      }
     }
     const isSessionStart = eventName === 'SessionStart';
     const isFirstTurn = eventName === 'PreInvocation' && Number(payload.invocationNum || 0) === 0;
-    if (isSessionStart || isFirstTurn) {
+    if (!remoteOnly && (isSessionStart || isFirstTurn)) {
       const { ensureOverlay } = await import('../overlay/launcher.mjs');
       const pluginRoot =
         process.env.PLUGIN_ROOT && process.env.PLUGIN_ROOT.trim()

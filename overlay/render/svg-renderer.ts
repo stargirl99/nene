@@ -60,8 +60,8 @@ interface BabySvgEntry {
 }
 
 const LOCKED_POSES = new Set(['think', 'read', 'type', 'terminal', 'inspect']);
-const AIRBORNE_POSES = new Set(['climb', 'hang', 'fall', 'held']);
-const MOVING_POSES = new Set(['walk', 'run', 'peek', 'climb', 'hang', 'fall', 'held']);
+const AIRBORNE_POSES = new Set(['climb', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held']);
+const MOVING_POSES = new Set(['walk', 'run', 'peek', 'climb', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held']);
 
 function lerpExp(cur: number, target: number, rate: number, dt: number): number {
   const k = 1 - Math.exp(-rate * dt);
@@ -1472,11 +1472,11 @@ export class SvgRenderer implements Renderer {
       this.lastFacing = frame.facing;
     }
 
-    // Squish + airborne vertical stretch on jump/fling arcs
+    // Squish + airborne vertical stretch on jump/vault/fling arcs
     const landSquish = pose === 'land' ? 0.18 * Math.max(0, 1 - frame.poseT / 0.3) : 0;
     let airStretch = 0;
-    if (pose === 'fall') {
-      if (vy < -180) airStretch = Math.min(0.11, (-vy - 180) / 1400);
+    if (pose === 'fall' || pose === 'jump' || pose === 'vault') {
+      if (vy < -160) airStretch = Math.min(0.12, (-vy - 160) / 1300);
       else if (vy > 360) airStretch = Math.min(0.08, (vy - 360) / 2200);
     }
     const totalSquish = this.squish + landSquish;
@@ -1582,6 +1582,25 @@ export class SvgRenderer implements Renderer {
       const reachY = climbMoving ? Math.sin(this.climbPhase) * 7 : 0;
       this.ovClimbL.setAttribute('transform', `translate(0 ${(-reachY).toFixed(1)})`);
       this.ovClimbR.setAttribute('transform', `translate(0 ${reachY.toFixed(1)})`);
+    } else if (pose === 'jump') {
+      tLegL = -22;
+      tLegR = 14;
+      tShinL = 24;
+      tArmL = -36;
+      tArmR = 26;
+    } else if (pose === 'vault') {
+      tLegL = -34;
+      tLegR = -22;
+      tShinL = 34;
+      tShinR = 28;
+      tArmL = 22;
+      tArmR = -44;
+    } else if (pose === 'wall-slide') {
+      tLegL = -16;
+      tLegR = 10;
+      tShinL = 22;
+      this.ovClimbL.setAttribute('transform', 'translate(0 -4)');
+      this.ovClimbR.setAttribute('transform', 'translate(0 -2)');
     } else if (pose === 'hang') {
       const swing = Math.sin(t * Math.PI * 3.6) * 12;
       tLegL = swing;

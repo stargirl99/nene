@@ -4,6 +4,7 @@ import { createBrain } from '../overlay/actor/brain.ts';
 import {
   chooseAnchor,
   createLayoutMemory,
+  extractObstacles,
   namedToSurfaces,
   resolveEffectiveLayout,
 } from '../overlay/actor/layout.ts';
@@ -520,5 +521,33 @@ test('chooseAnchor handles repeated lookups and regex-special filenames consiste
   const second = chooseAnchor('coding', named, { file: 'src/app+v2[1].ts' });
   assert.deepEqual(first, { x: 290, y: 36 });
   assert.deepEqual(second, first);
+});
+
+test('namedToSurfaces creates chat rim, sidebar/editor divider walls, stepped shelves, and extractObstacles', () => {
+  const base = windowSurfaces(1920, 1032);
+  const rich = {
+    sidebar: { x: 48, y: 35, width: 230, height: 970 },
+    editorPane: { x: 278, y: 35, width: 880, height: 970 },
+    sidePane: { x: 1158, y: 35, width: 760, height: 970 },
+    chatInput: { x: 1180, y: 890, width: 680, height: 64 },
+    editorTabs: [],
+    approval: false,
+  };
+  const all = namedToSurfaces(rich, base);
+  const ids = all.map((s) => s.id);
+
+  assert.ok(!ids.includes('ledge:chatInput'), 'must keep chatInput text box unobstructed');
+  assert.ok(ids.includes('ledge:chat-rim'), 'must expose safe top rim above chat box');
+  assert.ok(ids.includes('ledge:editor-top'));
+  assert.ok(ids.includes('ledge:sidePane-top'));
+  assert.ok(ids.includes('ledge:shelf-L1'), 'must create stepped sidebar shelves');
+  assert.ok(ids.includes('ledge:shelf-R1'), 'must create stepped sidePane shelves');
+  assert.ok(ids.includes('wall:sidebar'), 'must create climbable Explorer divider wall');
+  assert.ok(ids.includes('wall:sidePane'), 'must create climbable sidePane divider wall');
+
+  const obs = extractObstacles(rich, [{ x: 400, y: 820, width: 220, height: 96 }]);
+  assert.equal(obs.length, 2);
+  assert.equal(obs[0].kind, 'chat');
+  assert.equal(obs[1].kind, 'card');
 });
 

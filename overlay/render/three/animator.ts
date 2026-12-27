@@ -284,9 +284,9 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
         currentPose = frame.pose;
         blendT = 0;
 
-        // Subtle anticipation/follow-through impulse on jump launch or landing.
-        if (currentPose === 'fall' && vy < -200) {
-          squishSpring.value = -0.1;
+        // Subtle anticipation/follow-through impulse on jump launch, vault, or landing.
+        if ((currentPose === 'fall' || currentPose === 'jump' || currentPose === 'vault') && vy < -180) {
+          squishSpring.value = currentPose === 'vault' ? -0.13 : -0.1;
           squishSpring.vel = 0;
         }
 
@@ -392,7 +392,9 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
 
       const landSquish = frame.pose === 'land' ? 0.18 * Math.max(0, 1 - frame.poseT / 0.3) : 0;
       const airStretch =
-        frame.pose === 'fall' ? -Math.min(0.08, Math.max(0, (Math.abs(vy) - 180) / 4500)) : 0;
+        frame.pose === 'fall' || frame.pose === 'jump' || frame.pose === 'vault'
+          ? -Math.min(0.1, Math.max(0, (Math.abs(vy) - 160) / 4000))
+          : 0;
       const sq = squishSpring.step(0, safeDt) + landSquish + airStretch;
       const tapScale = frame.behavior === 'tap-glass' && frame.pose === 'knock' ? 1.15 : 1;
       rig.root.scale.set(
@@ -402,11 +404,11 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       );
 
       const targetYaw =
-        frame.pose === 'climb'
+        frame.pose === 'climb' || frame.pose === 'wall-slide'
           ? 0
           : frame.pose === 'peek'
             ? -frame.facing * 22 * DEG2RAD
-            : frame.pose === 'walk' || frame.pose === 'run'
+            : frame.pose === 'walk' || frame.pose === 'run' || frame.pose === 'jump' || frame.pose === 'vault'
               ? frame.facing * 52 * DEG2RAD
               : frame.facing * 25 * DEG2RAD;
       rig.root.rotation.y += (targetYaw - rig.root.rotation.y) * Math.min(1, safeDt * 14);
@@ -422,10 +424,12 @@ export function createAnimator(rig: NeneRig): AnimatorHandle {
       hasApplied = true;
 
       // Desk props stay anchored on stationary grounded poses and never skate along during walk/run.
-      const grounded = !['climb', 'hang', 'fall', 'held'].includes(frame.pose);
+      const grounded = !['climb', 'wall-slide', 'hang', 'jump', 'vault', 'fall', 'held'].includes(frame.pose);
       const locomoting =
         frame.pose === 'walk' ||
         frame.pose === 'run' ||
+        frame.pose === 'jump' ||
+        frame.pose === 'vault' ||
         frame.pose === 'peek' ||
         frame.behavior === 'transfer';
       rig.setGrounded(grounded);

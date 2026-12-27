@@ -13,7 +13,7 @@ const MAX_SPAWN_SEEN_IDS = 128;
 const MAX_CONTEXT_DELTAS = 8;
 const FULL_SCAN_MAX_BYTES = 2 * 1024 * 1024;
 const LARGE_TAIL_BYTES = 512 * 1024;
-const WORKER_PEEK_BYTES = 8 * 1024;
+const WORKER_PEEK_BYTES = 32 * 1024;
 
 const EXIT_RE = /Command exited with code (\d+)/;
 const UUID_RE_G = /"conversation(?:Id|_id)"\s*:\s*"([0-9a-f-]{8,64})"/gi;
@@ -723,7 +723,14 @@ export function peekWorkerTranscriptState(transcriptPath) {
 
   const rawLines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
   const firstIdx = startPos > 0 ? 1 : 0;
-  let result = { state: 'thinking', detail: 'working', updatedAt: Math.round(stat.mtimeMs) };
+  const fallbackUpdatedAt = Math.round(stat.mtimeMs);
+  let lastRec = null;
+  let lastRecMs = 0;
+  let turnStartedAt = 0;
+  let state = 'thinking';
+  let detail = 'working';
+  let turnEnded = false;
+  let resolvedActivity = false;
 
   for (let i = rawLines.length - 1; i >= firstIdx; i--) {
     const line = rawLines[i].trim();
@@ -734,25 +741,72 @@ export function peekWorkerTranscriptState(transcriptPath) {
     } catch {
       continue;
     }
-    if (rec?.type === 'ERROR_MESSAGE') {
-      result = { state: 'error', detail: 'hit an error', updatedAt: Math.round(stat.mtimeMs) };
-      break;
+    if (!rec || typeof rec !== 'object') continue;
+
+    const parsedMs =
+      typeof rec.created_at === 'string' && rec.created_at ? Date.parse(rec.created_at) : NaN;
+    const recMs = Number.isNaN(parsedMs) ? 0 : parsedMs;
+
+    if (!lastRec) {
+      lastRec = rec;
+      lastRecMs = recMs;
     }
-    if (rec?.type === 'PLANNER_RESPONSE') {
+
+    if (!turnStartedAt && (rec.type === 'USER_INPUT' || rec.type === 'SYSTEM_MESSAGE')) {
+      turnStartedAt = recMs || fallbackUpdatedAt;
+    }
+
+    if (resolvedActivity) {
+      if (turnStartedAt) break;
+      continue;
+    }
+
+    if (rec.type === 'USER_INPUT' || rec.type === 'SYSTEM_MESSAGE') {
+      state = 'thinking';
+      detail = 'starting turn';
+      turnEnded = false;
+      resolvedActivity = true;
+      if (turnStartedAt) break;
+      continue;
+    }
+
+    if (rec.type === 'ERROR_MESSAGE') {
+      state = 'error';
+      detail = 'hit an error';
+      turnEnded = false;
+      resolvedActivity = true;
+      continue;
+    }
+
+    if (rec.type === 'PLANNER_RESPONSE') {
       if (Array.isArray(rec.tool_calls) && rec.tool_calls.length) {
         const lastCall = rec.tool_calls[rec.tool_calls.length - 1];
         const info = classifyWorkerToolName(lastCall?.name, lastCall?.args);
-        result = {
-          state: info.state,
-          detail: redact(info.detail).text.slice(0, 48),
-          updatedAt: Math.round(stat.mtimeMs),
-        };
-      } else if (typeof rec.content === 'string' && rec.content.trim()) {
-        result = { state: 'thinking', detail: 'wrapping up', updatedAt: Math.round(stat.mtimeMs) };
+        state = info.state;
+        detail = redact(info.detail).text.slice(0, 48);
+        turnEnded = false;
+      } else if (rec === lastRec) {
+        // A terminal PLANNER_RESPONSE without tool_calls means the subagent finished its turn.
+        state = 'idle';
+        detail = 'finished';
+        turnEnded = true;
+      } else {
+        state = 'thinking';
+        detail = 'working';
+        turnEnded = false;
       }
-      break;
+      resolvedActivity = true;
     }
   }
+
+  const result = {
+    state,
+    detail,
+    updatedAt: fallbackUpdatedAt,
+    lastRecordAt: lastRecMs || fallbackUpdatedAt,
+    turnStartedAt,
+    turnEnded,
+  };
 
   workerPeekCache.set(transcriptPath, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, result });
   if (workerPeekCache.size > 48) {

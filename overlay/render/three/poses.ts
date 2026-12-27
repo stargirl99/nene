@@ -382,6 +382,87 @@ export const POSES: Record<PoseId, PoseDef> = {
     },
   },
 
+  jump: {
+    base: {
+      spine: [-4, 0, 0],
+      chest: [-6, 0, 0],
+      head: [-8, 0, 0],
+      upperArmL: [-118, 0, -28],
+      upperArmR: [-92, 0, 24],
+      forearmL: [-34, 0, 0],
+      forearmR: [-42, 0, 0],
+      thighL: [-54, 0, -6],
+      thighR: [-14, 0, 6],
+      shinL: [68, 0, 0],
+      shinR: [22, 0, 0],
+      footL: [14, 0, 0],
+      footR: [24, 0, 0],
+    },
+    hipsY: 2,
+    hz: 2.2,
+    cycle: (p) => {
+      const s = Math.sin(p);
+      return {
+        upperArmL: [-118 + s * 6, 0, -28],
+        upperArmR: [-92 - s * 6, 0, 24],
+        shinL: [68 + s * 6, 0, 0],
+      };
+    },
+  },
+
+  vault: {
+    base: {
+      spine: [16, 0, 0],
+      chest: [22, 0, 0],
+      head: [-14, 0, 0],
+      upperArmL: [-36, 0, -22],
+      upperArmR: [24, 0, 32],
+      forearmL: [-18, 0, 0],
+      forearmR: [-52, 0, 0],
+      thighL: [-76, 0, -8],
+      thighR: [-58, 0, 8],
+      shinL: [92, 0, 0],
+      shinR: [84, 0, 0],
+      footL: [18, 0, 0],
+      footR: [18, 0, 0],
+    },
+    hipsY: 4,
+    hz: 3.4,
+    cycle: (p) => {
+      const s = Math.sin(p);
+      return {
+        thighL: [-76 + s * 8, 0, -8],
+        thighR: [-58 - s * 8, 0, 8],
+        upperArmR: [24 + s * 10, 0, 32],
+      };
+    },
+  },
+
+  'wall-slide': {
+    base: {
+      spine: [6, 0, 0],
+      chest: [8, 0, 0],
+      head: [12, 0, 0],
+      upperArmL: [-126, 0, -18],
+      upperArmR: [-116, 0, 18],
+      forearmL: [-28, 0, 0],
+      forearmR: [-36, 0, 0],
+      thighL: [-42, 0, -6],
+      thighR: [-16, 0, 6],
+      shinL: [54, 0, 0],
+      shinR: [28, 0, 0],
+    },
+    hz: 3.6,
+    cycle: (p) => {
+      const s = Math.sin(p) * 3.5;
+      return {
+        head: [12 + s * 0.5, 0, s],
+        shinL: [54 + s, 0, 0],
+        shinR: [28 - s, 0, 0],
+      };
+    },
+  },
+
   held: {
     base: {
       upperArmL: [-70, 0, -56],

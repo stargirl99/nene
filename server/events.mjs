@@ -126,6 +126,15 @@ export function toEvent(payload, now = Date.now()) {
   if (typeof payload.stepIdx === 'number' && Number.isFinite(payload.stepIdx)) {
     ev.stepIdx = Math.floor(payload.stepIdx);
   }
+  if (payload.remote === true) {
+    ev.remote = true;
+  }
+  if (typeof payload.remoteHost === 'string' && payload.remoteHost.trim()) {
+    ev.remoteHost = redactText(payload.remoteHost.trim()).slice(0, 64);
+  }
+  if (typeof payload.remoteSource === 'string' && payload.remoteSource.trim()) {
+    ev.remoteSource = payload.remoteSource.trim().slice(0, 24);
+  }
 
   if (kind === 'invoke') {
     ev.inv = Number(payload.invocationNum || 0);

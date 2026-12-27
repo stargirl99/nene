@@ -17,6 +17,7 @@ const overlayBridge = {
   getUpdateStatus: () => ipcRenderer.invoke('muka:update-status'),
   checkUpdate: () => ipcRenderer.invoke('muka:update-check'),
   loadUpdate: () => ipcRenderer.invoke('muka:update-load'),
+  copyRemoteSetup: () => ipcRenderer.invoke('muka:copy-remote-setup'),
   sprintAction: (payload) => ipcRenderer.invoke('muka:sprint-action', payload || {}),
   openPane: () => ipcRenderer.invoke('muka:open-pane'),
   openAgentWindow: (id) => ipcRenderer.invoke('muka:open-agent-window', String(id || '')),

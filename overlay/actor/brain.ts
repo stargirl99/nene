@@ -442,8 +442,15 @@ export function createBrain(rng: () => number): BrainHandle {
       zoomed && stepRes.pose === 'walk'
         ? { ...stepRes.input, speedMul: ZOOM_SPEED_MUL }
         : stepRes.input;
+    const prevBodyMode = body.mode;
     const nextBody = physicsStep(body, c.surfaces, physInput, dt);
     recordImpact(nextBody.impact, c.now);
+
+    if (prevBodyMode === 'wall' && nextBody.mode === 'air' && physInput.jump) {
+      events.push({ kind: 'wall-jump', x: nextBody.pos.x, y: nextBody.pos.y });
+    } else if (prevBodyMode === 'ground' && nextBody.mode === 'air' && physInput.jump && stepRes.pose === 'vault') {
+      events.push({ kind: 'vault', x: nextBody.pos.x, y: nextBody.pos.y });
+    }
 
     if (prevMode === 'air' && nextBody.mode === 'ground') {
       landUntil = c.now + 300;
@@ -473,8 +480,10 @@ export function createBrain(rng: () => number): BrainHandle {
     }
 
     let pose: PoseId = stepRes.pose;
-    if (body.mode === 'air' && pose !== 'cheer') {
-      pose = 'fall';
+    if (body.mode === 'air' && pose !== 'cheer' && pose !== 'vault') {
+      pose = body.vel.y < -90 ? 'jump' : 'fall';
+    } else if (body.mode === 'wall' && pose === 'wall-slide') {
+      pose = 'wall-slide';
     } else if (c.now < landUntil && body.mode === 'ground' && !c.snap.lockedIn) {
       pose = 'land';
     } else if (
@@ -494,7 +503,7 @@ export function createBrain(rng: () => number): BrainHandle {
     }
 
     let rotation = 0;
-    if (body.mode === 'wall' && pose === 'climb') {
+    if (body.mode === 'wall' && (pose === 'climb' || pose === 'wall-slide')) {
       const surf = c.surfaces.find((s) => s.id === body!.surfaceId);
       rotation = surf?.kind === 'wall-left' ? 90 : -90;
     }

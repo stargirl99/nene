@@ -14,6 +14,9 @@ const ALL_POSES = [
   'peek',
   'sit',
   'sit-ledge',
+  'jump',
+  'vault',
+  'wall-slide',
   'fall',
   'held',
   'land',
@@ -519,6 +522,16 @@ test('Phase 8B: stretch/hang shrug shoulders clear of hair, knock raises arm hig
   animator.setSpeaking(true);
   assert.equal(animator.isSettling(), true, 'setSpeaking(true) must wake isSettling() for lip-sync');
   animator.setSpeaking(false);
+
+  // Jump, vault, and wall-slide blend cleanly with expected orientation & stretch
+  for (let i = 0; i < 12; i++) {
+    animator.apply({ ...mk('vault'), velY: -500, speedX: 190 }, snap, 1 / 30);
+  }
+  assert.ok(rig.root.scale.y > 1.0, `expected vertical stretch during vault launch, got ${rig.root.scale.y}`);
+  for (let i = 0; i < 15; i++) {
+    animator.apply({ ...mk('wall-slide'), rotation: -90, velY: 125 }, snap, 1 / 30);
+  }
+  assert.ok(Math.abs(rig.root.rotation.y) < 0.25, `wall-slide should align squarely with wall (yaw ~0), got ${rig.root.rotation.y}`);
   rig.dispose();
 });
 

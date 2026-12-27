@@ -55,9 +55,12 @@ export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1, opts
   const out = {
     chatInput: undefined,
     sidePane: undefined,
+    sidebar: undefined,
+    editorPane: undefined,
     terminal: undefined,
     editorTabs: [],
     approval: false,
+    runningControl: false,
   };
 
   if (!Array.isArray(els)) return out;
@@ -68,6 +71,7 @@ export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1, opts
   let editorClip = null;
   const rawTabs = [];
   const approvalCandidates = [];
+  const runningCandidates = [];
 
   for (const el of els) {
     if (!el || typeof el !== 'object') continue;
@@ -96,6 +100,14 @@ export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1, opts
         if (!out.sidePane || rect.height > out.sidePane.height) {
           out.sidePane = rect;
         }
+      } else if (rule.region === 'sidebar') {
+        if (!out.sidebar || rect.height > out.sidebar.height) {
+          out.sidebar = rect;
+        }
+      } else if (rule.region === 'editorPane') {
+        if (!out.editorPane || rect.width * rect.height > out.editorPane.width * out.editorPane.height) {
+          out.editorPane = rect;
+        }
       } else if (rule.region === 'terminal') {
         if (!out.terminal || rect.width * rect.height > out.terminal.width * out.terminal.height) {
           out.terminal = rect;
@@ -107,6 +119,8 @@ export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1, opts
         }
       } else if (rule.region === 'approvalButton') {
         approvalCandidates.push(rect);
+      } else if (rule.region === 'runningControl') {
+        runningCandidates.push(rect);
       }
       break;
     }
@@ -135,24 +149,30 @@ export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1, opts
     }
   }
 
-  // Scope approval buttons to sidePane in IDE (avoiding CodeLens Run buttons); in Antigravity App
-  // the conversation fills the main canvas without a VS Code sidePane, so accept approvals across it.
-  for (const r of approvalCandidates) {
+  const inAgentRegion = (r) => {
     const cx = r.x + r.width / 2;
     const cy = r.y + r.height / 2;
     if (out.sidePane) {
       const sp = out.sidePane;
-      if (cx >= sp.x && cx <= sp.x + sp.width && cy >= sp.y && cy <= sp.y + sp.height) {
-        out.approval = true;
-        break;
-      }
-    } else if (targetKind === 'app') {
-      if (cx >= winW * 0.15 && cx <= winW * 0.95 && cy >= winH * 0.15 && cy <= winH * 0.95) {
-        out.approval = true;
-        break;
-      }
-    } else if (cx >= winW * 0.45) {
+      return cx >= sp.x && cx <= sp.x + sp.width && cy >= sp.y && cy <= sp.y + sp.height;
+    }
+    if (targetKind === 'app') {
+      return cx >= winW * 0.15 && cx <= winW * 0.95 && cy >= winH * 0.15 && cy <= winH * 0.95;
+    }
+    return cx >= winW * 0.45;
+  };
+
+  // Scope approval and Stop/Cancel controls to sidePane in IDE (avoiding CodeLens / debug toolbar buttons);
+  // in Antigravity App the conversation fills the main canvas without a VS Code sidePane.
+  for (const r of approvalCandidates) {
+    if (inAgentRegion(r)) {
       out.approval = true;
+      break;
+    }
+  }
+  for (const r of runningCandidates) {
+    if (inAgentRegion(r)) {
+      out.runningControl = true;
       break;
     }
   }
@@ -161,14 +181,14 @@ export function classifyUia(els, win, rules = DEFAULT_UIA_RULES, scale = 1, opts
 }
 
 export function createLayoutMemory() {
-  const misses = { chatInput: 0, sidePane: 0, terminal: 0 };
-  const held = { chatInput: undefined, sidePane: undefined, terminal: undefined };
+  const misses = { chatInput: 0, sidePane: 0, sidebar: 0, editorPane: 0, terminal: 0 };
+  const held = { chatInput: undefined, sidePane: undefined, sidebar: undefined, editorPane: undefined, terminal: undefined };
   const tabState = new Map();
 
   return function remember(next) {
     const src = next && typeof next === 'object' ? next : { editorTabs: [], approval: false };
 
-    for (const key of ['chatInput', 'sidePane', 'terminal']) {
+    for (const key of ['chatInput', 'sidePane', 'sidebar', 'editorPane', 'terminal']) {
       if (src[key]) {
         held[key] = src[key];
         misses[key] = 0;
@@ -201,9 +221,12 @@ export function createLayoutMemory() {
     return {
       chatInput: held.chatInput,
       sidePane: held.sidePane,
+      sidebar: held.sidebar,
+      editorPane: held.editorPane,
       terminal: held.terminal,
       editorTabs: [...tabState.values()].map((e) => ({ label: e.label, rect: e.rect })),
       approval: Boolean(src.approval),
+      runningControl: Boolean(src.runningControl),
     };
   };
 }

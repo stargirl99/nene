@@ -16,6 +16,8 @@ test('classifyAntigravityProcess distinguishes IDE vs App across OS process name
   assert.equal(classifyAntigravityProcess({ name: 'Antigravity' }), 'app');
   assert.equal(classifyAntigravityProcess({ name: 'Antigravity App' }), 'app');
   assert.equal(classifyAntigravityProcess({ name: 'antigravity-app' }), 'app');
+  assert.equal(classifyAntigravityProcess({ name: 'Antigravity Desktop' }), 'app');
+  assert.equal(classifyAntigravityProcess({ name: 'antigravity-desktop' }), 'app');
   assert.equal(classifyAntigravityProcess({ bundleId: 'com.google.antigravity.ide' }), 'ide');
   assert.equal(classifyAntigravityProcess({ bundleId: 'com.google.antigravity' }), 'app');
   assert.equal(classifyAntigravityProcess({ name: 'Antigravity Helper (Renderer)' }), '');

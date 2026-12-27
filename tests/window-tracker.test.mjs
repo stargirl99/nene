@@ -639,3 +639,12 @@ test('AntigravityWindowTracker sanitizes workspace names, validates hwnd, and fa
   assert.equal(syncThrowCount, 2);
   noListenerSync.stop();
 });
+
+test('window-tracker.ps1 filters DWM-cloaked frames and keeps Antigravity App focused on owned popups', () => {
+  const ps1 = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'window-tracker.ps1'), 'utf8');
+  assert.match(ps1, /DWMWA_CLOAKED\s*=\s*14/);
+  assert.match(ps1, /IsCloakedWindow/);
+  assert.match(ps1, /GA_ROOTOWNER\s*=\s*3/);
+  assert.match(ps1, /IsForegroundOwnedByTarget/);
+  assert.match(ps1, /antigravity desktop/);
+});

@@ -41,6 +41,7 @@ public class AgyTracker {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -53,8 +54,11 @@ public class AgyTracker {
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
   private const uint GW_OWNER = 4;
+  private const uint GA_ROOTOWNER = 3;
+  private const int DWMWA_CLOAKED = 14;
   private const int GWL_EXSTYLE = -20;
   private const int WS_EX_TOOLWINDOW = 0x00000080;
   private const byte VK_MENU = 0x12;
@@ -137,7 +141,8 @@ public class AgyTracker {
         (low.StartsWith("antigravity") && low.Contains("ide"))) {
       return "ide";
     }
-    if (low == "antigravity" || low == "antigravity app" || low == "antigravity-app" || low == "antigravity_app") {
+    if (low == "antigravity" || low == "antigravity app" || low == "antigravity-app" || low == "antigravity_app" ||
+        low == "antigravity desktop" || low == "antigravity-desktop" || low == "antigravity_desktop") {
       return "app";
     }
     return "";
@@ -154,11 +159,23 @@ public class AgyTracker {
     return false;
   }
 
+  private static bool IsCloakedWindow(IntPtr hWnd) {
+    int cloaked = 0;
+    try {
+      int hr = DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int)));
+      return hr == 0 && cloaked != 0;
+    } catch {
+      return false;
+    }
+  }
+
   private static bool IsAntigravityWindow(IntPtr hWnd, out string kind, out string title) {
     kind = "";
     title = "";
     if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd)) return false;
-    // Ignore owned popups/dialogs and tool windows so IDE modals do not steal overlay bounds.
+    // Skip DWM-cloaked frames (virtual desktop / hidden UWP / WebView2 host shells).
+    if (IsCloakedWindow(hWnd)) return false;
+    // Ignore owned popups/dialogs and tool windows so App/IDE modals do not steal overlay bounds.
     if (GetWindow(hWnd, GW_OWNER) != IntPtr.Zero) return false;
     if ((GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return false;
 
@@ -362,13 +379,47 @@ public class AgyTracker {
     return false;
   }
 
+  private static bool IsForegroundOwnedByTarget(IntPtr fg, uint fgPid, WinInfo target) {
+    if (fg == IntPtr.Zero || target.Minimized) return false;
+    if (fg == target.Hwnd) return true;
+    try {
+      if (GetWindow(fg, GW_OWNER) == target.Hwnd) return true;
+      if (GetAncestor(fg, GA_ROOTOWNER) == target.Hwnd) return true;
+    } catch { }
+    // Antigravity App modals, WebView2 popups, or file/command dialogs can belong to the same app process.
+    string fgProcKind = ClassifyAntigravityProc(GetProcName(fgPid));
+    if (fgProcKind.Length > 0 && fgProcKind == target.Kind && !IsOwnNeneTitle(GetTitle(fg))) {
+      return true;
+    }
+    return false;
+  }
+
   public static string Poll(int selfPid) {
     IntPtr fg = GetForegroundWindow();
     uint fgPid = 0;
     if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out fgPid);
 
     var wins = CollectWindows(fg);
-    int idx = SelectTargetIndex(wins, fg);
+    // If foreground is an owned popup/modal of one of our Antigravity windows, map focus to its owner.
+    IntPtr effectiveFg = fg;
+    if (fg != IntPtr.Zero && wins.Count > 0) {
+      bool directMatch = false;
+      for (int i = 0; i < wins.Count; i++) {
+        if (wins[i].Hwnd == fg) { directMatch = true; break; }
+      }
+      if (!directMatch) {
+        IntPtr owner = GetWindow(fg, GW_OWNER);
+        IntPtr rootOwner = GetAncestor(fg, GA_ROOTOWNER);
+        for (int i = 0; i < wins.Count; i++) {
+          if (wins[i].Hwnd == owner || wins[i].Hwnd == rootOwner) {
+            effectiveFg = wins[i].Hwnd;
+            break;
+          }
+        }
+      }
+    }
+
+    int idx = SelectTargetIndex(wins, effectiveFg);
 
     if (idx < 0) {
       lock (_stateLock) { _lastTargetHwnd = IntPtr.Zero; }
@@ -379,10 +430,11 @@ public class AgyTracker {
     lock (_stateLock) { _lastTargetHwnd = target.Hwnd; }
 
     bool selfFocused = ((int)fgPid == selfPid);
-    bool isShellToast = !target.Focused && !selfFocused && IsNotificationShellWindow(fg, fgPid);
-    bool isShellOther = !target.Focused && !selfFocused && !isShellToast && IsOtherShellPopupWindow(fg, fgPid);
+    bool targetOwnedFocused = target.Focused || IsForegroundOwnedByTarget(fg, fgPid, target);
+    bool isShellToast = !targetOwnedFocused && !selfFocused && IsNotificationShellWindow(fg, fgPid);
+    bool isShellOther = !targetOwnedFocused && !selfFocused && !isShellToast && IsOtherShellPopupWindow(fg, fgPid);
 
-    string fgKind = target.Focused
+    string fgKind = targetOwnedFocused
       ? "target"
       : selfFocused
         ? "self"
@@ -392,8 +444,8 @@ public class AgyTracker {
             ? "shell-other"
             : "other-app";
 
-    // Preserve focused state when a transient Windows notification shell intercepts foreground.
-    bool effectiveFocused = target.Focused || (isShellToast && !target.Minimized);
+    // Preserve focused state when a transient Windows notification shell or owned App modal intercepts foreground.
+    bool effectiveFocused = targetOwnedFocused || (isShellToast && !target.Minimized);
 
     var sb = new StringBuilder(512);
     sb.Append("{\"found\":true,\"hwnd\":").Append(target.Hwnd.ToInt64())

@@ -51,6 +51,17 @@ export function applyAlwaysOnTop(win, platform = process.platform, level = 'pop-
   win.setAlwaysOnTop?.(true, level);
 }
 
+export function raiseOverlayAboveStage(win, platform = process.platform, level = 'pop-up-menu') {
+  if (!win) return;
+  applyAlwaysOnTop(win, platform, level);
+  // Re-assert topmost z-order without stealing focus; prevents hardware-accelerated App windows from burying the overlay.
+  try {
+    win.moveTop?.();
+  } catch {
+    // ignore unsupported platform moveTop errors
+  }
+}
+
 export function trayIconSize(platform = process.platform) {
   if (platform === 'darwin' || platform === 'linux') {
     return { width: 22, height: 22 };

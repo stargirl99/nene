@@ -105,6 +105,7 @@ export interface MenuState {
   streamMode?: boolean;
   autostart: boolean;
   autoUpdate?: boolean;
+  remoteRelay?: boolean;
   updatePhase?: string;
   updateAvailable?: boolean;
   updateCount?: number;
@@ -449,6 +450,13 @@ export function buildMenuModel(s: MenuState): Record<MenuTab, MenuItem[]> {
             id: 'autostart',
             label: 'launch with antigravity',
             on: s.autostart,
+            section: 'companion' as const,
+          },
+          {
+            kind: 'toggle' as const,
+            id: 'remote-relay',
+            label: 'remote relay',
+            on: Boolean(s.remoteRelay),
             section: 'companion' as const,
           },
         ]

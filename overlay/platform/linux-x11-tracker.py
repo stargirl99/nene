@@ -114,6 +114,9 @@ def _classify_candidate(raw):
         "antigravity app",
         "antigravity-app",
         "antigravity_app",
+        "antigravity desktop",
+        "antigravity-desktop",
+        "antigravity_desktop",
         "com.google.antigravity",
         "com.google.antigravity.app",
     ):
@@ -325,6 +328,7 @@ class X11Client:
                 "_NET_WM_WINDOW_TYPE",
                 "_NET_WM_WINDOW_TYPE_NOTIFICATION",
                 "_NET_FRAME_EXTENTS",
+                "WM_TRANSIENT_FOR",
             )
         }
 
@@ -385,6 +389,12 @@ class X11Client:
 
     def get_pid(self, win):
         _, _, vals = self._get_prop(win, self.atoms["_NET_WM_PID"], XA_CARDINAL, 2)
+        if isinstance(vals, list) and vals:
+            return int(vals[0])
+        return 0
+
+    def get_transient_for(self, win):
+        _, _, vals = self._get_prop(win, self.atoms["WM_TRANSIENT_FOR"], XA_WINDOW, 2)
         if isinstance(vals, list) and vals:
             return int(vals[0])
         return 0
@@ -574,6 +584,24 @@ def main():
             win_map[int(xid)] = entry
         return wins, win_map
 
+    def is_fg_owned_by_target(active_xid, fg_pid, target):
+        if active_xid <= 0 or target["minimized"]:
+            return False
+        if active_xid == target["hwnd"]:
+            return True
+        if is_own_nene_title(x11.get_title(active_xid)):
+            return False
+        transient = x11.get_transient_for(active_xid)
+        if transient > 0 and transient == target["hwnd"]:
+            return True
+        if fg_pid > 0 and fg_pid == target["pid"]:
+            return True
+        if fg_pid > 0:
+            comm, cmdline = proc_cache.get(fg_pid)
+            if classify_antigravity_proc(comm, cmdline) == target["kind"]:
+                return True
+        return False
+
     def is_fg_notification(active_xid, fg_pid):
         if active_xid > 0:
             wtypes = x11.get_atom_list(active_xid, "_NET_WM_WINDOW_TYPE")
@@ -640,9 +668,10 @@ def main():
 
                 fg_pid = x11.get_pid(active_xid) if active_xid > 0 else 0
                 self_focused = self_pid > 0 and fg_pid == self_pid
-                is_toast = (not target["focused"]) and (not self_focused) and is_fg_notification(active_xid, fg_pid)
+                owned_popup = (not target["focused"]) and (not self_focused) and is_fg_owned_by_target(active_xid, fg_pid, target)
+                is_toast = (not target["focused"]) and (not self_focused) and (not owned_popup) and is_fg_notification(active_xid, fg_pid)
 
-                if target["focused"]:
+                if target["focused"] or owned_popup:
                     fg_kind = "target"
                 elif self_focused:
                     fg_kind = "self"
@@ -651,7 +680,7 @@ def main():
                 else:
                     fg_kind = "other-app"
 
-                effective_focused = target["focused"] or (is_toast and not target["minimized"])
+                effective_focused = target["focused"] or owned_popup or (is_toast and not target["minimized"])
                 out_wins = [
                     {
                         "hwnd": w["hwnd"],

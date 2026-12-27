@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { getDiaryEntry } from './diary.mjs';
 import { appendEvent } from './events.mjs';
 import { openFileInEditor } from './open-file.mjs';
+import { createRemoteConversationPoller } from './remote-context.mjs';
 import { readAgentDetail } from './swarm-watcher.mjs';
 import { applyUpdate, checkForUpdates, getInitialUpdateStatus } from './updater.mjs';
 import { ensureOverlay, isOverlayRunning } from '../overlay/launcher.mjs';
@@ -589,6 +590,20 @@ try {
 } catch {
   // fail open
 }
+const remotePoller = createRemoteConversationPoller({
+  dataDir: DATA_DIR,
+  getLastLocalEventAt: () => {
+    try {
+      const { state } = loadSnapshot(DATA_DIR, { foldDiary: false });
+      return state?.remote?.source === 'api' ? 0 : state?.liveUpdatedAt || 0;
+    } catch {
+      return 0;
+    }
+  },
+});
+remotePoller.start();
+process.on('exit', () => remotePoller.stop());
+
 setTimeout(() => {
   try {
     ensureOverlay({ pluginRoot: PLUGIN_ROOT, dataDir: DATA_DIR, reason: 'mcp-boot' });

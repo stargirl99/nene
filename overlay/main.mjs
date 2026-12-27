@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
   app,
   BrowserWindow,
+  clipboard,
   globalShortcut,
   ipcMain,
   Menu,
@@ -28,6 +29,12 @@ import { watchEvents, watchPrefs } from '../server/event-watcher.mjs';
 import { diaryStreakDays, pickMemoryLine } from '../server/memory.mjs';
 import { isSpawnToolEvent, reduce } from '../server/reducer.mjs';
 import { openFileInEditorAsync } from '../server/open-file.mjs';
+import { canAccessLocalWorkspace, parseRemoteWorkspace } from '../server/remote-context.mjs';
+import {
+  createRemoteRelay,
+  formatRemoteSetupSnippet,
+  generateRemoteRelayToken,
+} from '../server/remote-relay.mjs';
 import {
   deriveSnapshot,
   hydrateSnapshot,
@@ -78,6 +85,7 @@ import {
   applyAppReadyPlatform,
   isCursorInGrabZone,
   platformOverlayWindowOpts,
+  raiseOverlayAboveStage,
   resolveWaylandFallbackBounds,
   supportsForwardClickThrough,
   trayIconSize,
@@ -173,6 +181,8 @@ let avatarRefreshTimer = null;
 let quitting = false;
 let restartingForUpdate = false;
 let updateController = null;
+let remoteRelay = null;
+let remoteRelayKey = '';
 
 let prefs = loadPrefs(dataDir);
 let lastLocalPrefsRev = prefs.rev || 0;
@@ -227,6 +237,7 @@ const MAX_TOAST_ICON_CACHE = 12;
 const PENDING_CMD_MAX_CONVS = 8;
 const PENDING_CMD_TTL_MS = 10 * 60_000;
 let uiaApproval = false;
+let uiaRunning = false;
 let approvalNotified = false;
 let latestLayout = null;
 let layoutMemory = createLayoutMemory();
@@ -309,6 +320,7 @@ function buildLiveSnapshot() {
   const autoExecMode = readAutoExecutionMode();
   const snap = deriveSnapshot(currentState, now, {
     uiaApproval,
+    uiaRunning,
     autoExecMode,
   });
   const hydrated = hydrateSnapshot(snap, {
@@ -551,7 +563,7 @@ function rebuildTrayMenu(force = false) {
     updPhase === 'building' ||
     updPhase === 'installing' ||
     updPhase === 'restarting';
-  const sig = `${lv}|${st}|${userHidden ? 1 : 0}|${prefs.focusMode ? 1 : 0}|${prefs.dockEnabled ? 1 : 0}|${prefs.autoUpdate ? 1 : 0}|${updPhase}|${updAvail ? 1 : 0}|${updCount}|${sprintRunning ? 1 : 0}|${sprintPaused ? 1 : 0}|${prefs.sprintPreset || 25}|${avatarScale}`;
+  const sig = `${lv}|${st}|${userHidden ? 1 : 0}|${prefs.focusMode ? 1 : 0}|${prefs.dockEnabled ? 1 : 0}|${prefs.autoUpdate ? 1 : 0}|${prefs.remoteRelayEnabled ? 1 : 0}|${updPhase}|${updAvail ? 1 : 0}|${updCount}|${sprintRunning ? 1 : 0}|${sprintPaused ? 1 : 0}|${prefs.sprintPreset || 25}|${avatarScale}`;
   if (!force && sig === lastTrayMenuSig) return;
   lastTrayMenuSig = sig;
   tray.setToolTip(`Nene & Muka · lv ${lv} · ${st}`);
@@ -659,6 +671,44 @@ function rebuildTrayMenu(force = false) {
     },
     { type: 'separator' },
     {
+      label: `Remote Relay (127.0.0.1:${prefs.remoteRelayPort || 18765})`,
+      type: 'checkbox',
+      checked: Boolean(prefs.remoteRelayEnabled),
+      click: () => {
+        const nextOn = !prefs.remoteRelayEnabled;
+        const token = prefs.remoteRelayToken || generateRemoteRelayToken();
+        const saved = saveOverlayPrefs({ remoteRelayEnabled: nextOn, remoteRelayToken: token });
+        if (nextOn) {
+          try {
+            clipboard.writeText(
+              formatRemoteSetupSnippet({ port: saved.remoteRelayPort, token: saved.remoteRelayToken })
+            );
+          } catch {
+            // ignore clipboard failure
+          }
+        }
+      },
+    },
+    ...(prefs.remoteRelayEnabled
+      ? [
+          {
+            label: 'Copy Remote SSH Setup',
+            click: () => {
+              const token = prefs.remoteRelayToken || generateRemoteRelayToken();
+              if (!prefs.remoteRelayToken) saveOverlayPrefs({ remoteRelayToken: token });
+              try {
+                clipboard.writeText(
+                  formatRemoteSetupSnippet({ port: prefs.remoteRelayPort, token })
+                );
+              } catch {
+                // ignore clipboard failure
+              }
+            },
+          },
+        ]
+      : []),
+    { type: 'separator' },
+    {
       label: `Focus Antigravity IDE (${focusAccel})`,
       click: () => {
         void focusAntigravity();
@@ -699,6 +749,42 @@ function createTray() {
   }
 }
 
+function syncRemoteRelay() {
+  const enabled = Boolean(prefs.remoteRelayEnabled);
+  if (!enabled) {
+    if (remoteRelay) {
+      void remoteRelay.stop();
+      remoteRelay = null;
+      remoteRelayKey = '';
+    }
+    return;
+  }
+  const token = prefs.remoteRelayToken || generateRemoteRelayToken();
+  if (!prefs.remoteRelayToken) {
+    prefs = savePrefs(dataDir, { remoteRelayToken: token }, { updatedBy: 'overlay' });
+    lastLocalPrefsRev = Math.max(lastLocalPrefsRev, prefs.rev || 0);
+  }
+  const port = prefs.remoteRelayPort || 18765;
+  const key = `${port}:${token}`;
+  if (remoteRelay && remoteRelayKey === key) return;
+  if (remoteRelay) {
+    void remoteRelay.stop();
+    remoteRelay = null;
+  }
+  remoteRelayKey = key;
+  remoteRelay = createRemoteRelay({
+    dataDir,
+    port,
+    token,
+    onError: (err) => logOverlay(`remote-relay error: ${err?.message || err}`),
+  });
+  remoteRelay.start().catch((err) => {
+    logOverlay(`remote-relay failed to listen on 127.0.0.1:${port}: ${err?.message || err}`);
+    remoteRelay = null;
+    remoteRelayKey = '';
+  });
+}
+
 function applyPrefsUpdate(nextPrefs, { fromExternal = false } = {}) {
   prefs = nextPrefs;
   if (!prefs.dockEnabled) {
@@ -708,6 +794,7 @@ function applyPrefsUpdate(nextPrefs, { fromExternal = false } = {}) {
     lastLocalPrefsRev = Math.max(lastLocalPrefsRev, prefs.rev || 0);
   }
   syncStreamWindow();
+  syncRemoteRelay();
   sprintController.sync(prefs);
   updateController?.syncAutoEnabled?.(Boolean(prefs.autoUpdate));
   broadcast('muka:prefs-changed', prefs);
@@ -973,10 +1060,14 @@ function syncGitWatcher(ws) {
     gitDirtyPoller = null;
   }
   watchedWs = nextWs;
-  tracker?.setWorkspace?.(nextWs);
+  const remoteWs = parseRemoteWorkspace(nextWs);
+  tracker?.setWorkspace?.(remoteWs.isRemote ? remoteWs.projectName || '' : nextWs);
   if (gitDirtyCount !== 0) {
     gitDirtyCount = 0;
     broadcast('muka:git-dirty', { count: 0 });
+  }
+  if (!canAccessLocalWorkspace(nextWs)) {
+    return;
   }
   const handleDirty = (count) => {
     const safe = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
@@ -1544,12 +1635,16 @@ function positionDockForCursor(animate = false) {
   dockMoveTimer.unref();
 }
 
-function clearPendingTransfer() {
+function clearPendingTransfer(notifyCancel = false) {
+  const hadTransfer = Boolean(pendingTransfer);
   if (transferTimer) {
     clearTimeout(transferTimer);
     transferTimer = null;
   }
   pendingTransfer = null;
+  if (notifyCancel && hadTransfer && win && !win.isDestroyed()) {
+    win.webContents.send('muka:window-transfer', { phase: 'cancel' });
+  }
 }
 
 function finishWindowTransfer(overrideInfo = null) {
@@ -1565,8 +1660,9 @@ function finishWindowTransfer(overrideInfo = null) {
   // Reset cross-window UIA memory so stale IDE tabs/panels never leak onto Antigravity App.
   layoutMemory = createLayoutMemory();
   latestLayout = null;
-  if (uiaApproval) {
+  if (uiaApproval || uiaRunning) {
     uiaApproval = false;
+    uiaRunning = false;
     pushState(false);
   }
 
@@ -1582,6 +1678,7 @@ function finishWindowTransfer(overrideInfo = null) {
   cachedStageBounds = toRect;
 
   win.setBounds(toRect, false);
+  raiseOverlayAboveStage(win);
   win.webContents.send('muka:bounds', { width: toRect.width, height: toRect.height });
   win.webContents.send('muka:layout', { editorTabs: [], approval: false });
   uiaTracker?.requestScan?.();
@@ -1680,6 +1777,9 @@ function syncStageBounds(info) {
   ) {
     cachedStageBounds = targetBounds;
     win.setBounds(targetBounds, false);
+    if (win.isVisible()) {
+      raiseOverlayAboveStage(win);
+    }
     win.webContents.send('muka:bounds', {
       width: targetBounds.width,
       height: targetBounds.height,
@@ -1741,7 +1841,7 @@ function clearPendingTransition() {
   pendingTransition = null;
 }
 
-function finishShowStage() {
+function finishShowStage(recoveredFromExit = false) {
   if (dockWin && !dockWin.isDestroyed() && dockWin.isVisible()) {
     dockWin.hide();
   }
@@ -1750,12 +1850,15 @@ function finishShowStage() {
     const wasHidden = !win.isVisible();
     if (wasHidden) {
       win.showInactive();
-      applyAlwaysOnTop(win);
+      raiseOverlayAboveStage(win);
       setWinIgnoreMouse(winIgnoreMouse, true, 'show-stage', true);
       lastPolledCursor = null;
+    } else {
+      raiseOverlayAboveStage(win);
     }
     win.webContents.send('muka:visibility', true);
-    if (wasHidden) {
+    if (wasHidden || recoveredFromExit) {
+      // Always send muka:enter when cancelling an in-flight stage->dock fade so opacity never stays at 0.
       win.webContents.send('muka:enter');
     }
     pushState(true);
@@ -1800,6 +1903,7 @@ function finishHideAll() {
 function applyPresence(next) {
   if (next === currentPresence && !pendingTransition) return;
   const prev = currentPresence;
+  const hadStageExit = pendingTransition?.kind === 'stage->dock';
   currentPresence = next;
   clearPendingTransition();
 
@@ -1835,7 +1939,7 @@ function applyPresence(next) {
     return;
   }
 
-  if (next === 'stage') finishShowStage();
+  if (next === 'stage') finishShowStage(hadStageExit);
   else if (next === 'dock') finishShowDock();
 }
 
@@ -1948,7 +2052,7 @@ function applyWindowTrack(info) {
     clearMissingQuitTimer();
   } else {
     forceDock = false;
-    clearPendingTransfer();
+    clearPendingTransfer(true);
     if (agEverSeen && agMissingSince === null) {
       agMissingSince = Date.now();
       clearMissingQuitTimer();
@@ -1999,11 +2103,15 @@ function applyWindowTrack(info) {
   if (agActive) {
     forceDock = false;
     uiaTracker?.resume();
+    if (currentPresence === 'stage' && win && !win.isDestroyed() && win.isVisible()) {
+      raiseOverlayAboveStage(win);
+    }
   } else {
-    if (pendingTransfer) clearPendingTransfer();
+    if (pendingTransfer) clearPendingTransfer(true);
     uiaTracker?.pause();
-    if (uiaApproval) {
+    if (uiaApproval || uiaRunning) {
       uiaApproval = false;
+      uiaRunning = false;
       pushState(false);
     }
   }
@@ -2042,11 +2150,13 @@ function handleUiaScan(scan) {
   const named = layoutMemory(raw);
   latestLayout = named;
   const prevApproval = uiaApproval;
+  const prevRunning = uiaRunning;
   uiaApproval = Boolean(named.approval);
+  uiaRunning = Boolean(named.runningControl);
   if (win && !win.isDestroyed()) {
     win.webContents.send('muka:layout', named);
   }
-  if (uiaApproval !== prevApproval) {
+  if (uiaApproval !== prevApproval || uiaRunning !== prevRunning) {
     pushState(true);
   }
 }
@@ -2326,6 +2436,11 @@ function cleanup() {
     updateController.stop();
     updateController = null;
   }
+  if (remoteRelay) {
+    void remoteRelay.stop();
+    remoteRelay = null;
+    remoteRelayKey = '';
+  }
   if (stopGitWatch) {
     stopGitWatch();
     stopGitWatch = null;
@@ -2515,6 +2630,7 @@ function createWindow() {
 
   syncGitWatcher(currentState.workspacePath);
   syncStreamWindow();
+  syncRemoteRelay();
   sprintController.sync(prefs);
 
   updateController = createUpdateController({
@@ -2952,6 +3068,23 @@ ipcMain.handle('muka:update-load', async (e) => {
   return updateController
     ? await updateController.loadNow()
     : { ok: false, updated: false, error: 'updater unavailable' };
+});
+
+ipcMain.handle('muka:copy-remote-setup', (e) => {
+  if (streamWin && !streamWin.isDestroyed() && e.sender === streamWin.webContents) {
+    return { ok: false, error: 'disabled in stream mode' };
+  }
+  const token = prefs.remoteRelayToken || generateRemoteRelayToken();
+  if (!prefs.remoteRelayToken) {
+    saveOverlayPrefs({ remoteRelayToken: token });
+  }
+  const snippet = formatRemoteSetupSnippet({ port: prefs.remoteRelayPort || 18765, token });
+  try {
+    clipboard.writeText(snippet);
+    return { ok: true, port: prefs.remoteRelayPort || 18765 };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'clipboard unavailable' };
+  }
 });
 
 ipcMain.handle('muka:focus-ag', () => focusAntigravity());

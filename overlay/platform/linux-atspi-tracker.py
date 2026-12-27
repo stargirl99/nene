@@ -92,6 +92,9 @@ def _classify_candidate(raw):
         "antigravity app",
         "antigravity-app",
         "antigravity_app",
+        "antigravity desktop",
+        "antigravity-desktop",
+        "antigravity_desktop",
         "com.google.antigravity",
         "com.google.antigravity.app",
     ):

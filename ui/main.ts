@@ -279,6 +279,12 @@ interface PetSnapshot {
   activeWorkersCount?: number;
   lastWorkerEvent?: WorkerEventInfo | null;
   swarm?: SwarmSummary;
+  remote?: {
+    active: boolean;
+    source: string;
+    host: string;
+    label: string;
+  };
   context?: ExtendedContextSnapshot;
   usage?: ExtendedUsageSnapshot;
   appearance?: {
@@ -1075,27 +1081,32 @@ function renderContextRibbon(snap: PetSnapshot) {
   const name = proj?.name?.trim().toLowerCase() || '';
   const arch = proj?.archetype?.trim().toLowerCase() || '';
   const branch = proj?.branch?.trim() || '';
+  const remoteLabel = snap.remote?.active ? (snap.remote.label || 'remote').toLowerCase() : '';
   const wordsToday = typeof writing?.wordsWrittenToday === 'number' && writing.wordsWrittenToday > 0 ? writing.wordsWrittenToday : 0;
   const fileWords = typeof writing?.activeFileWords === 'number' && writing.activeFileWords > 0 ? writing.activeFileWords : 0;
   const intent = act?.why?.trim().toLowerCase() || act?.intent?.trim().toLowerCase() || '';
   const activeFile = snap.activeFile?.fullPath ? snap.activeFile : null;
   latestActiveFile = activeFile;
 
-  const sig = `${name}|${branch}|${arch}|${wordsToday}:${fileWords}|${intent}|${activeFile?.file || ''}:${activeFile?.line || ''}`;
+  const sig = `${name}|${branch}|${remoteLabel}|${arch}|${wordsToday}:${fileWords}|${intent}|${activeFile?.file || ''}:${activeFile?.line || ''}`;
   if (sig === lastContextSignature) return;
   lastContextSignature = sig;
 
-  if (!name && !arch) {
+  if (!name && !arch && !remoteLabel) {
     el.contextRibbon.hidden = true;
     return;
   }
   el.contextRibbon.hidden = false;
   el.ctxArchDot.dataset.arch = arch || 'code';
-  el.ctxProjName.textContent = name || 'workspace';
+  el.ctxProjName.textContent = name || (remoteLabel ? 'remote' : 'workspace');
   el.ctxProjName.title = proj?.summary || name || 'workspace';
 
   if (el.ctxProjBranch) {
-    if (branch) {
+    if (remoteLabel) {
+      el.ctxProjBranch.hidden = false;
+      el.ctxProjBranch.textContent = remoteLabel;
+      el.ctxProjBranch.title = `remote task (${snap.remote?.source || 'remote'})`;
+    } else if (branch) {
       el.ctxProjBranch.hidden = false;
       el.ctxProjBranch.textContent = branch;
       el.ctxProjBranch.title = `git branch: ${branch}`;
@@ -1391,8 +1402,9 @@ function renderSwarmRoster(babies?: Record<string, BabySnapshotRecord>, swarm?: 
   lastSwarmSignature = sig;
 
   el.swarmRoster.hidden = false;
-  const titleSuffix = swarm?.title ? ` · ${swarm.title.toLowerCase()}` : '';
-  el.swarmRosterTitle.textContent = `⋔ swarm · ${active.length} active${titleSuffix}`;
+  const hasSwarm = Boolean(swarm?.active) || active.some((b) => b.kind === 'swarm');
+  const titleSuffix = hasSwarm && swarm?.title ? ` · ${swarm.title.toLowerCase()}` : '';
+  el.swarmRosterTitle.textContent = `⋔ ${hasSwarm ? 'swarm' : 'agents'} · ${active.length} active${titleSuffix}`;
   el.swarmRosterToggle.setAttribute('aria-expanded', String(swarmRosterExpanded));
   el.swarmRosterCaret.textContent = swarmRosterExpanded ? '▾' : '▸';
   el.swarmRosterList.hidden = !swarmRosterExpanded;

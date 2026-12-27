@@ -5,6 +5,15 @@ export type Vec = { x: number; y: number };
 
 export type Box = { x: number; y: number; width: number; height: number };
 
+export type Obstacle = {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind: 'chat' | 'card' | 'box';
+};
+
 export type Impact = { surface: 'wall' | 'ceiling' | 'floor'; speed: number };
 
 export type TransferDirection = 'left' | 'right' | 'up' | 'down';
@@ -28,6 +37,8 @@ export type ActorEvent =
   | { kind: 'muka-nudge' }
   | { kind: 'muka-munched' }
   | { kind: 'muka-toy-bat' }
+  | { kind: 'vault'; x: number; y: number }
+  | { kind: 'wall-jump'; x: number; y: number }
   | { kind: 'transfer-depart-done'; direction: TransferDirection }
   | { kind: 'transfer-land'; x: number; y: number; direction: TransferDirection };
 
@@ -61,6 +72,9 @@ export type PoseId =
   | 'peek'
   | 'sit'
   | 'sit-ledge'
+  | 'jump'
+  | 'vault'
+  | 'wall-slide'
   | 'fall'
   | 'held'
   | 'land'
@@ -346,6 +360,12 @@ export type PetSnapshot = {
   activeWorkersCount?: number;
   lastWorkerEvent?: LastWorkerEvent | null;
   swarm?: SwarmSummary;
+  remote?: {
+    active: boolean;
+    source: string;
+    host: string;
+    label: string;
+  };
   context?: ProjectContextSnapshot;
   usage?: UsageMetricsSnapshot;
   appearance?: {
@@ -364,6 +384,8 @@ export type PhysInput = {
   run: boolean;
   climb: -1 | 0 | 1;
   jump: boolean;
+  jumpV?: number;
+  wallSlide?: boolean;
   release: boolean;
   speedMul?: number;
 };
@@ -404,6 +426,7 @@ export type BrainCtx = {
   hoverMs: number;
   anchor: Vec | null;
   avoidRects?: Box[];
+  obstacles?: Obstacle[];
   daypart?: Daypart;
   muka?: MukaHints;
   buffs?: BuffState;

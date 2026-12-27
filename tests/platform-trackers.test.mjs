@@ -1103,6 +1103,8 @@ test('linux-x11-tracker.py satisfies libX11, EWMH, notification daemon, and synt
   assert.match(src, /_NET_WM_WINDOW_TYPE/);
   assert.match(src, /_NET_WM_WINDOW_TYPE_NOTIFICATION/);
   assert.match(src, /_NET_FRAME_EXTENTS/);
+  assert.match(src, /WM_TRANSIENT_FOR/);
+  assert.match(src, /is_fg_owned_by_target/);
   assert.match(src, /XGetGeometry/);
   assert.match(src, /XTranslateCoordinates/);
   assert.match(src, /XSendEvent/);

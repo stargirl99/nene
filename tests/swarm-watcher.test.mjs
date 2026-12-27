@@ -10,6 +10,8 @@ import {
   markBabyHome,
   readAgentDetail,
   readSwarmSnapshot,
+  SUBAGENT_STALE_MS,
+  SWARM_STALE_MS,
 } from '../server/swarm-watcher.mjs';
 import { clearStateCaches, createDefaultState, deriveSnapshot, hydrateSnapshot } from '../server/state.mjs';
 import { reduce } from '../server/reducer.mjs';
@@ -806,6 +808,230 @@ test('regular parent Stop followed by a long subagent (>14s) still triggers all_
     const s3 = hydrateSnapshot(deriveSnapshot(st, t0 + 42_000), { rawState: st, stateRef: st });
     assert.equal(s3.turnCompletion, 'idle');
     assert.equal(s3.state, 'idle');
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('historical finished SUBAGENT_STATE_ALIVE subagents do not resurrect as active or fire returning notifications', () => {
+  clearSwarmWatcherCache();
+  clearTranscriptCache();
+  const fx = makeBrainFixture();
+  try {
+    const oldSubId = 'dead1111-2222-3333-4444-555555555555';
+    fs.writeFileSync(
+      path.join(fx.sysGen, 'subagents', `${oldSubId}.json`),
+      JSON.stringify({
+        conversationId: oldSubId,
+        subagentDescriptor: { typeName: 'browser', role: 'Browser Game Debugger' },
+        state: 'SUBAGENT_STATE_ALIVE',
+      }),
+      'utf8'
+    );
+
+    const subLogs = path.join(fx.brainRoot, oldSubId, '.system_generated', 'logs');
+    fs.mkdirSync(subLogs, { recursive: true });
+    const subTr = path.join(subLogs, 'transcript.jsonl');
+    fs.writeFileSync(
+      subTr,
+      [
+        JSON.stringify({ type: 'SYSTEM_MESSAGE', created_at: '2026-12-15T16:25:07Z', content: 'debug game' }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-15T16:25:16Z',
+          tool_calls: [],
+          content: 'Reported findings to calling agent.',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const oldDate = new Date('2026-12-15T16:25:19Z');
+    fs.utimesSync(subTr, oldDate, oldDate);
+
+    // Note: parent transcript has NO sender=<oldSubId> (simulating >2MB tail truncation).
+    const now = Date.parse('2026-12-26T17:10:00Z');
+    const snap = readSwarmSnapshot({
+      transcriptPath: fx.coordTranscript,
+      activeConv: fx.coordId,
+      now,
+    });
+
+    assert.equal(snap.babies[oldSubId], undefined, 'finished old subagent must not spawn as active or returning');
+    assert.equal(snap.activeWorkersCount, 0);
+    assert.equal(snap.lastWorkerEvent, null);
+    const known = snap.knownAgents.find((a) => a.id === oldSubId);
+    assert.ok(known);
+    assert.equal(known.active, false);
+    assert.equal(known.workerStatus, 'done');
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('live subagent departs on turnEnded and re-hatches cleanly when revived after an earlier parent report', () => {
+  clearSwarmWatcherCache();
+  clearTranscriptCache();
+  const fx = makeBrainFixture();
+  try {
+    const subId = 'beef1111-2222-3333-4444-555555555555';
+    fs.writeFileSync(
+      path.join(fx.sysGen, 'subagents', `${subId}.json`),
+      JSON.stringify({
+        conversationId: subId,
+        subagentDescriptor: { typeName: 'research', role: 'Audit Scout' },
+        state: 'SUBAGENT_STATE_ALIVE',
+      }),
+      'utf8'
+    );
+
+    const subLogs = path.join(fx.brainRoot, subId, '.system_generated', 'logs');
+    fs.mkdirSync(subLogs, { recursive: true });
+    const subTr = path.join(subLogs, 'transcript.jsonl');
+    const t0 = Date.parse('2026-12-26T12:00:00Z');
+
+    fs.writeFileSync(
+      subTr,
+      [
+        JSON.stringify({ type: 'SYSTEM_MESSAGE', created_at: '2026-12-26T12:00:00Z', content: 'round 1' }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-26T12:00:02Z',
+          tool_calls: [{ name: 'read_file', args: { Path: 'f:/repo/a.mjs' } }],
+          content: '',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.utimesSync(subTr, new Date(t0 + 2000), new Date(t0 + 2000));
+
+    // Poll 1: actively reading
+    const p1 = readSwarmSnapshot({ transcriptPath: fx.coordTranscript, activeConv: fx.coordId, now: t0 + 3000 });
+    assert.equal(p1.babies[subId].workerStatus, 'working');
+    assert.equal(p1.babies[subId].state, 'reading');
+
+    // Poll 2: finishes round 1 via tool-less PLANNER_RESPONSE + parent report
+    fs.appendFileSync(
+      subTr,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-26T12:00:10Z',
+        tool_calls: [],
+        content: 'Round 1 done.',
+      }) + '\n',
+      'utf8'
+    );
+    fs.utimesSync(subTr, new Date(t0 + 10_000), new Date(t0 + 10_000));
+    fs.appendFileSync(
+      fx.coordTranscript,
+      JSON.stringify({
+        type: 'SYSTEM_MESSAGE',
+        created_at: '2026-12-26T12:00:10Z',
+        content: `[Message] sender=${subId} content=round 1 report`,
+      }) + '\n',
+      'utf8'
+    );
+
+    const p2 = readSwarmSnapshot({ transcriptPath: fx.coordTranscript, activeConv: fx.coordId, now: t0 + 11_000 });
+    assert.equal(p2.babies[subId].phase, 'returning');
+    assert.equal(p2.lastWorkerEvent?.id, subId);
+
+    // Poll 3: departs after grace
+    const p3 = readSwarmSnapshot({
+      transcriptPath: fx.coordTranscript,
+      activeConv: fx.coordId,
+      now: t0 + 11_000 + DEPART_GRACE_MS + 1000,
+    });
+    assert.equal(p3.babies[subId], undefined);
+
+    // Poll 4: parent revives subagent with round 2 SYSTEM_MESSAGE -> re-hatches despite round 1 report in parent transcript!
+    const tRevive = t0 + 60_000;
+    fs.appendFileSync(
+      subTr,
+      JSON.stringify({
+        type: 'SYSTEM_MESSAGE',
+        created_at: new Date(tRevive).toISOString(),
+        content: 'round 2 follow-up',
+      }) + '\n',
+      'utf8'
+    );
+    fs.utimesSync(subTr, new Date(tRevive), new Date(tRevive));
+
+    const p4 = readSwarmSnapshot({ transcriptPath: fx.coordTranscript, activeConv: fx.coordId, now: tRevive + 500 });
+    assert.ok(p4.babies[subId], 'revived subagent must re-hatch cleanly');
+    assert.equal(p4.babies[subId].phase, 'hatching');
+    assert.equal(p4.babies[subId].workerStatus, 'working');
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('stale crashed subagents and abandoned historical swarms do not stay active', () => {
+  clearSwarmWatcherCache();
+  clearTranscriptCache();
+  const fx = makeBrainFixture();
+  try {
+    const crashedSub = 'cafe1111-2222-3333-4444-555555555555';
+    const staleWorker = 'f00d1111-2222-3333-4444-555555555555';
+    const pastMs = Date.parse('2026-12-26T10:00:00Z');
+    const pastDate = new Date(pastMs);
+
+    const subJson = path.join(fx.sysGen, 'subagents', `${crashedSub}.json`);
+    fs.writeFileSync(
+      subJson,
+      JSON.stringify({
+        conversationId: crashedSub,
+        subagentDescriptor: { typeName: 'research', role: 'Crashed Scout' },
+        state: 'SUBAGENT_STATE_ALIVE',
+      }),
+      'utf8'
+    );
+    const subLogs = path.join(fx.brainRoot, crashedSub, '.system_generated', 'logs');
+    fs.mkdirSync(subLogs, { recursive: true });
+    const subTr = path.join(subLogs, 'transcript.jsonl');
+    fs.writeFileSync(
+      subTr,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-26T10:00:00Z',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }],
+      }) + '\n',
+      'utf8'
+    );
+    fs.utimesSync(subTr, pastDate, pastDate);
+    fs.utimesSync(subJson, pastDate, pastDate);
+
+    const membersPath = path.join(fx.sysGen, 'swarm', 'members.json');
+    fs.writeFileSync(
+      membersPath,
+      JSON.stringify({
+        title: 'Abandoned Swarm',
+        members: {
+          coordinator: { conversation_id: fx.coordId, role: 'coordinator', phase: 'RUNNING', killed: false },
+          'core-arch': {
+            conversation_id: staleWorker,
+            role: 'worker',
+            phase: 'RUNNING',
+            wake_mode: 'working',
+            killed: false,
+          },
+        },
+      }),
+      'utf8'
+    );
+    fs.utimesSync(membersPath, pastDate, pastDate);
+
+    const now = pastMs + Math.max(SUBAGENT_STALE_MS, SWARM_STALE_MS) + 60_000;
+    const snap = readSwarmSnapshot({
+      transcriptPath: fx.coordTranscript,
+      activeConv: fx.coordId,
+      now,
+    });
+
+    assert.equal(snap.babies[crashedSub], undefined, 'stale crashed subagent must not stay active');
+    assert.equal(snap.babies[staleWorker], undefined, 'abandoned swarm worker must not stay active');
+    assert.equal(snap.swarm.active, false);
+    assert.equal(snap.activeWorkersCount, 0);
+    assert.equal(snap.lastWorkerEvent, null);
   } finally {
     fs.rmSync(fx.root, { recursive: true, force: true });
   }

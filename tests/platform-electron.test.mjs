@@ -7,6 +7,7 @@ import {
   applyAppReadyPlatform,
   isCursorInGrabZone,
   platformOverlayWindowOpts,
+  raiseOverlayAboveStage,
   resolveWaylandFallbackBounds,
   supportsForwardClickThrough,
   trayIconSize,
@@ -268,5 +269,48 @@ test('resolveWaylandFallbackBounds prefers cursor display workArea and falls bac
       { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
     ),
     null
+  );
+});
+
+test('raiseOverlayAboveStage re-asserts topmost z-order and moveTop across platforms', () => {
+  const winCalls = [];
+  raiseOverlayAboveStage(
+    {
+      setAlwaysOnTop: (on, level) => winCalls.push(['aot', on, level]),
+      moveTop: () => winCalls.push(['top']),
+    },
+    'win32'
+  );
+  assert.deepEqual(winCalls, [
+    ['aot', true, 'pop-up-menu'],
+    ['top'],
+  ]);
+
+  const macCalls = [];
+  raiseOverlayAboveStage(
+    {
+      setVisibleOnAllWorkspaces: (on, opts) => macCalls.push(['ws', on, opts]),
+      setAlwaysOnTop: (on, level) => macCalls.push(['aot', on, level]),
+      moveTop: () => macCalls.push(['top']),
+    },
+    'darwin'
+  );
+  assert.deepEqual(macCalls, [
+    ['ws', true, { visibleOnFullScreen: true }],
+    ['aot', true, 'pop-up-menu'],
+    ['top'],
+  ]);
+
+  assert.doesNotThrow(() => raiseOverlayAboveStage(null, 'win32'));
+  assert.doesNotThrow(() =>
+    raiseOverlayAboveStage(
+      {
+        setAlwaysOnTop: () => {},
+        moveTop: () => {
+          throw new Error('unsupported');
+        },
+      },
+      'linux'
+    )
   );
 });

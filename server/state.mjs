@@ -7,6 +7,7 @@ import { digestError, extractErrorLocation } from './error-digest.mjs';
 import { EVENTS_FILE, EVENTS_PREV_FILE } from './events.mjs';
 import { normalizeNoteDailyStars, normalizeNotes } from './notes.mjs';
 import { resolveProjectContext } from './project-context.mjs';
+import { parseRemoteWorkspace } from './remote-context.mjs';
 import {
   DEPART_GRACE_MS,
   WORKER_EVENT_HOLD_MS,
@@ -594,6 +595,7 @@ export function createDefaultState(now = Date.now()) {
     activeConv: '',
     activeConvUpdatedAt: 0,
     activeModel: '',
+    remote: null,
     children: {},
     babies: {},
     lastSpawnAt: {},
@@ -736,6 +738,7 @@ function hydrateState(parsed) {
     ...base,
     ...parsed,
     activeModel: typeof parsed.activeModel === 'string' ? parsed.activeModel : '',
+    remote: parsed.remote && typeof parsed.remote === 'object' ? { ...parsed.remote } : null,
     names: { ...base.names, ...(parsed.names || {}) },
     children: { ...(parsed.children || {}) },
     babies: parsed.babies && typeof parsed.babies === 'object' ? structuredClone(parsed.babies) : {},
@@ -1201,9 +1204,24 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
   let effectiveDetail = state.liveDetail || 'cozy at the desk';
   let effectiveReasoning = state.liveReasoning || '';
   let isPreview = false;
+  let remoteMeta = null;
 
   const sinceUpdate = now - (state.liveUpdatedAt || now);
   const sinceActivity = now - (state.lastActivityAt || now);
+
+  const parsedRemoteWs = parseRemoteWorkspace(state.workspacePath || '', {
+    forceRemote: Boolean(state.remote?.active),
+    remoteHost: state.remote?.host || '',
+  });
+  if (state.remote?.active || parsedRemoteWs.isRemote) {
+    const host = state.remote?.host || parsedRemoteWs.host || '';
+    remoteMeta = {
+      active: true,
+      source: state.remote?.source || 'hook',
+      host,
+      label: host ? `remote · ${host}` : 'remote',
+    };
+  }
 
   const activeBabies = {};
   for (const [id, b] of Object.entries(state.babies || {})) {
@@ -1261,6 +1279,22 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
           : 'dozed off while waiting for the next prompt';
       effectiveReasoning = '';
     }
+
+    // Zero-config remote fallback: when Antigravity UI shows an active Stop/Cancel control while local hooks are idle,
+    // treat the session as an active remote task so Nene locks in and stays awake.
+    if (
+      Boolean(opts?.uiaRunning) &&
+      (effectiveState === 'idle' || effectiveState === 'sleeping')
+    ) {
+      effectiveState = 'thinking';
+      effectiveDetail = remoteMeta?.host
+        ? `working on remote task (${remoteMeta.host})...`
+        : 'working on remote task...';
+      effectiveReasoning = 'tracking an active remote Antigravity run.';
+      if (!remoteMeta) {
+        remoteMeta = { active: true, source: 'uia', host: '', label: 'remote' };
+      }
+    }
   }
 
   let activeReaction = null;
@@ -1290,6 +1324,7 @@ export function deriveSnapshot(rawState, now = Date.now(), opts = {}) {
     activeConv: state.activeConv || '',
     activeModel: state.activeModel || '',
     workspacePath: state.workspacePath || '',
+    ...(remoteMeta ? { remote: remoteMeta } : {}),
     state: effectiveState,
     lockedIn,
     awaitingApproval,

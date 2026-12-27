@@ -26,6 +26,9 @@ function classifyCandidate(raw) {
     low === 'antigravity app' ||
     low === 'antigravity-app' ||
     low === 'antigravity_app' ||
+    low === 'antigravity desktop' ||
+    low === 'antigravity-desktop' ||
+    low === 'antigravity_desktop' ||
     low === 'com.google.antigravity' ||
     low === 'com.google.antigravity.app'
   ) {

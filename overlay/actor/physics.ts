@@ -6,7 +6,11 @@ export const PHYS = {
   WALK: 54,
   RUN: 190,
   CLIMB: 70,
+  WALL_SLIDE: 125,
   JUMP_V: 620,
+  WALL_JUMP_VX: 240,
+  WALL_JUMP_VY: 540,
+  MANTLE_TOL: 26,
   MAX_FALL: 1400,
   RESTITUTION: 0.25,
   GROUND_FRICTION: 14,
@@ -154,7 +158,11 @@ export function physicsStep(
     } else if (input.jump) {
       mode = 'air';
       surfaceId = null;
-      vy = -PHYS.JUMP_V;
+      const jv =
+        typeof input.jumpV === 'number' && Number.isFinite(input.jumpV)
+          ? Math.max(300, Math.min(820, input.jumpV))
+          : PHYS.JUMP_V;
+      vy = -jv;
     } else if (input.release && curSurf && curSurf.kind === 'ledge') {
       mode = 'air';
       surfaceId = null;
@@ -170,19 +178,35 @@ export function physicsStep(
     }
   } else if (mode === 'wall') {
     const wall = surfaces.find((s) => s.id === surfaceId);
-    if (!wall || input.release) {
+    if (!wall) {
+      mode = 'air';
+      surfaceId = null;
+    } else if (input.jump) {
+      // Wall-jump kicks away from the wall with an angled athletic launch.
+      const awayDir: 1 | -1 =
+        input.moveX !== 0 ? input.moveX : wall.kind === 'wall-right' ? -1 : 1;
+      const wjv =
+        typeof input.jumpV === 'number' && Number.isFinite(input.jumpV)
+          ? Math.max(340, Math.min(720, input.jumpV))
+          : PHYS.WALL_JUMP_VY;
+      mode = 'air';
+      surfaceId = null;
+      vx = awayDir * PHYS.WALL_JUMP_VX;
+      vy = -wjv;
+      facing = awayDir;
+    } else if (input.release) {
       mode = 'air';
       surfaceId = null;
       if (input.moveX !== 0) {
         vx = input.moveX * PHYS.RUN;
         vy = -340;
       } else {
-        vx = wall?.kind === 'wall-right' ? -40 : wall?.kind === 'wall-left' ? 40 : 0;
+        vx = wall.kind === 'wall-right' ? -40 : wall.kind === 'wall-left' ? 40 : 0;
       }
     } else {
       x = wall.a.x;
       vx = 0;
-      vy = -input.climb * PHYS.CLIMB;
+      vy = input.wallSlide ? PHYS.WALL_SLIDE : -input.climb * PHYS.CLIMB;
       y += vy * dt;
 
       // Only transition to ceiling/floor when the wall physically meets them; interior walls release instead of teleporting.
@@ -292,6 +316,29 @@ export function physicsStep(
             if (!landed || t < landed.t) {
               landed = { surf: s, hitX: Math.max(s.a.x, Math.min(s.b.x, hitX)), hitY: sy, t };
             }
+          }
+        }
+      }
+    }
+
+    // Ledge mantle: if airborne near a ledge lip while actively moving horizontally toward it,
+    // catch and pull cleanly onto the ledge instead of clipping just under it.
+    if (!landed && !input.release && input.moveX !== 0 && vy >= -120 && vy <= 420) {
+      for (const s of surfaces) {
+        if (s.kind !== 'ledge') continue;
+        const sy = s.a.y;
+        if (nextY > sy && nextY <= sy + PHYS.MANTLE_TOL) {
+          const nearLeftLip = input.moveX > 0 && nextX >= s.a.x - 10 && nextX <= s.a.x + 28;
+          const nearRightLip = input.moveX < 0 && nextX <= s.b.x + 10 && nextX >= s.b.x - 28;
+          const overSpan = nextX >= s.a.x && nextX <= s.b.x;
+          if (nearLeftLip || nearRightLip || (overSpan && vy > 0)) {
+            landed = {
+              surf: s,
+              hitX: Math.max(s.a.x, Math.min(s.b.x, nextX)),
+              hitY: sy,
+              t: 1,
+            };
+            break;
           }
         }
       }

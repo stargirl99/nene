@@ -18,6 +18,7 @@ import { actorHitBox, isPointInBox, isPointOnNene } from './actor/hit.ts';
 import { INTRO_PEEK_LINES } from './actor/intro.ts';
 import {
   chooseAnchor,
+  extractObstacles,
   hasAnyLayoutRegion,
   namedToSurfaces,
   resolveEffectiveLayout,
@@ -156,6 +157,8 @@ interface OverlayPrefs {
   streamBg?: 'transparent' | 'chroma' | 'dark';
   autostart?: boolean;
   autoUpdate?: boolean;
+  remoteRelayEnabled?: boolean;
+  remoteRelayPort?: number;
   renderer?: 'svg' | '3d';
   avatarScale?: AvatarScale;
   outfit?: ExtendedOutfit;
@@ -198,8 +201,8 @@ interface TestSummary {
 }
 
 interface WindowTransferPayload {
-  phase: 'depart' | 'arrive';
-  direction: 'left' | 'right' | 'up' | 'down';
+  phase: 'depart' | 'arrive' | 'cancel';
+  direction?: 'left' | 'right' | 'up' | 'down';
   entryEdge?: 'left' | 'right' | 'top' | 'bottom';
   fromRect?: { x: number; y: number; width: number; height: number };
   toRect?: { x: number; y: number; width: number; height: number };
@@ -253,6 +256,7 @@ interface OverlayApi {
   getUpdateStatus?: () => Promise<UpdateStatusPayload | null>;
   checkUpdate?: () => Promise<UpdateStatusPayload | null>;
   loadUpdate?: () => Promise<{ ok?: boolean; updated?: boolean; busy?: boolean; status?: UpdateStatusPayload; error?: string }>;
+  copyRemoteSetup?: () => Promise<{ ok: boolean; port?: number; error?: string }>;
   sprintAction?: (payload: {
     action: 'start' | 'pause' | 'resume' | 'break' | 'end';
     presetMin?: SprintPreset;
@@ -486,6 +490,7 @@ let streamWindowEnabled = false;
 let streamBg: 'transparent' | 'chroma' | 'dark' = 'transparent';
 let autostartEnabled = true;
 let autoUpdateEnabled = true;
+let remoteRelayEnabled = false;
 let updateStatus: UpdateStatusPayload | null = null;
 let updateWelcomeShown = false;
 let outfitPresets: Array<OutfitPreset | null> = [null, null, null];
@@ -2594,6 +2599,7 @@ function tick(now: number) {
     isWaitingOnTeam(snap) && snap.state === 'celebrating'
       ? { ...snap, state: 'delegating' }
       : snap;
+  const frameObstacles = extractObstacles(effectiveLayout, cardRect ? [cardRect] : undefined);
 
   while (accumulator >= FIXED_DT) {
     simNowMs += FIXED_DT * 1000;
@@ -2608,6 +2614,7 @@ function tick(now: number) {
       hoverMs,
       anchor: frameAnchor,
       avoidRects,
+      obstacles: frameObstacles,
       daypart,
       muka: mukaHints,
       buffs,
@@ -3332,6 +3339,7 @@ function getMenuModel() {
     streamMode: isStreamMode,
     autostart: autostartEnabled,
     autoUpdate: autoUpdateEnabled,
+    remoteRelay: remoteRelayEnabled,
     updatePhase: updateStatus?.phase || 'idle',
     updateAvailable: Boolean(updateStatus?.available),
     updateCount: updateStatus?.updateCount || 0,
@@ -3585,6 +3593,18 @@ async function activateMenuItem(item: MenuItem, segValue?: string) {
     } else if (item.id === 'auto-update') {
       autoUpdateEnabled = !autoUpdateEnabled;
       fireIpc(window.mukaOverlay?.setPrefs({ autoUpdate: autoUpdateEnabled }));
+    } else if (item.id === 'remote-relay') {
+      remoteRelayEnabled = !remoteRelayEnabled;
+      fireIpc(window.mukaOverlay?.setPrefs({ remoteRelayEnabled }));
+      if (remoteRelayEnabled) {
+        void window.mukaOverlay?.copyRemoteSetup?.().then((res) => {
+          if (res?.ok && showBubble && !focusMode) {
+            reactionKind = 'pet';
+            reactionText = `remote relay on (port ${res.port || 18765} · ssh cmd copied!)`;
+            reactionUntil = performance.now() + 4200;
+          }
+        });
+      }
     }
     renderMenu(true);
     return;
@@ -5077,6 +5097,7 @@ function applyPrefs(p: OverlayPrefs, initial = false) {
   streamWindowEnabled = Boolean(p.streamWindow);
   autostartEnabled = p.autostart !== false;
   autoUpdateEnabled = p.autoUpdate !== false;
+  remoteRelayEnabled = Boolean(p.remoteRelayEnabled);
   if (Array.isArray(p.outfitPresets)) {
     outfitPresets = [p.outfitPresets[0] ?? null, p.outfitPresets[1] ?? null, p.outfitPresets[2] ?? null];
   }
@@ -5237,12 +5258,30 @@ window.mukaOverlay?.onEnter(() => {
   document.body.classList.remove('is-transferring');
   exiting = false;
   renderer.setOpacity?.(1);
+  // Recover body inside visible bounds if an aborted depart left Nene off-edge.
+  const b = brain.getBody();
+  if (b.pos.x < 10 || b.pos.x > boundsW - 10 || b.pos.y < 10 || b.pos.y > boundsH + 20) {
+    brain.summon(clampPosToWindow({ x: boundsW * 0.65, y: floorY() }));
+  }
   if (!snap.lockedIn) {
     clearWorkCards(true);
   }
 });
 window.mukaOverlay?.onWindowTransfer?.((ev) => {
   if (!ev || isStreamMode) return;
+  if (ev.phase === 'cancel') {
+    cancelExitTimer();
+    clearTransferSafetyTimer();
+    transferPhase = 'idle';
+    document.body.classList.remove('is-transferring');
+    exiting = false;
+    renderer.setOpacity?.(1);
+    const b = brain.getBody();
+    if (b.pos.x < 10 || b.pos.x > boundsW - 10 || b.pos.y < 10 || b.pos.y > boundsH + 20) {
+      brain.summon(clampPosToWindow({ x: boundsW * 0.65, y: floorY() }));
+    }
+    return;
+  }
   if (ev.phase === 'depart') {
     cancelExitTimer();
     clearTransferSafetyTimer();
@@ -5447,8 +5486,19 @@ window.mukaOverlay?.onVisibility((visible) => {
   syncAmbientAudio();
   if (visible) {
     if (firstVisibleAt === 0) firstVisibleAt = Date.now();
+    cancelExitTimer();
+    clearTransferSafetyTimer();
+    exiting = false;
+    if (transferPhase !== 'arrive') {
+      transferPhase = 'idle';
+      document.body.classList.remove('is-transferring');
+    }
     if (!snap.lockedIn) clearWorkCards(true);
     renderer.setOpacity?.(1);
+    const b = brain.getBody();
+    if (transferPhase === 'idle' && (b.pos.x < 10 || b.pos.x > boundsW - 10 || b.pos.y < 10 || b.pos.y > boundsH + 20)) {
+      brain.summon(clampPosToWindow({ x: boundsW * 0.65, y: floorY() }));
+    }
     if (!hasPlayedSessionIntro && !isStreamMode) {
       hasPlayedSessionIntro = true;
       startSessionIntro();

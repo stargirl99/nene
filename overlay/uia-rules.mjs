@@ -27,6 +27,17 @@ export const DEFAULT_UIA_RULES = [
     maxWidthFrac: 0.85,
   },
   {
+    region: 'sidebar',
+    role: 'Group|Pane|Custom',
+    aidRe: '^workbench\\.parts\\.sidebar$',
+    maxWidthFrac: 0.45,
+  },
+  {
+    region: 'editorPane',
+    role: 'Group|Pane|Custom',
+    aidRe: '^workbench\\.parts\\.editor$',
+  },
+  {
     region: 'terminal',
     role: 'Group|Pane',
     aidRe: '^workbench\\.parts\\.panel$',
@@ -48,5 +59,10 @@ export const DEFAULT_UIA_RULES = [
     region: 'approvalButton',
     role: 'Button',
     nameRe: '^(accept|allow|run|approve|always allow)\\b',
+  },
+  {
+    region: 'runningControl',
+    role: 'Button',
+    nameRe: '^(stop|cancel|stop generating|cancel generation|abort)\\b',
   },
 ];

@@ -12,6 +12,7 @@ import {
   findSpawnedConversation,
   findToolOutput,
   hydrateCommandsFromTranscript,
+  peekWorkerTranscriptState,
 } from '../server/transcript.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -420,6 +421,65 @@ test('transcript supports IDE RUN_COMMAND records and multi-UUID swarm add respo
       spawns.map((s) => s.conversationId).sort(),
       ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222']
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('peekWorkerTranscriptState detects terminal tool-less PLANNER_RESPONSE and revived turns', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-peek-'));
+  try {
+    clearTranscriptCache();
+    const p = path.join(dir, 'transcript.jsonl');
+
+    // Active tool call turn
+    fs.writeFileSync(
+      p,
+      [
+        JSON.stringify({ type: 'SYSTEM_MESSAGE', created_at: '2026-12-26T10:00:00Z', content: 'start task' }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-26T10:00:05Z',
+          tool_calls: [{ name: 'read_file', args: { Path: 'f:/repo/app.mjs' } }],
+          content: '',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const active = peekWorkerTranscriptState(p);
+    assert.equal(active.turnEnded, false);
+    assert.equal(active.state, 'reading');
+    assert.equal(active.turnStartedAt, Date.parse('2026-12-26T10:00:00Z'));
+
+    // Subagent finishes with send_message result + terminal tool-less PLANNER_RESPONSE
+    fs.appendFileSync(
+      p,
+      [
+        JSON.stringify({ type: 'GENERIC', created_at: '2026-12-26T10:00:10Z', content: 'Message sent to parent' }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-26T10:00:11Z',
+          tool_calls: [],
+          content: 'Reported findings to parent.',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const finished = peekWorkerTranscriptState(p);
+    assert.equal(finished.turnEnded, true);
+    assert.equal(finished.state, 'idle');
+    assert.equal(finished.lastRecordAt, Date.parse('2026-12-26T10:00:11Z'));
+
+    // Reviving the subagent via a new SYSTEM_MESSAGE clears turnEnded and advances turnStartedAt
+    fs.appendFileSync(
+      p,
+      JSON.stringify({ type: 'SYSTEM_MESSAGE', created_at: '2026-12-26T10:15:00Z', content: 'follow-up task' }) + '\n',
+      'utf8'
+    );
+    const revived = peekWorkerTranscriptState(p);
+    assert.equal(revived.turnEnded, false);
+    assert.equal(revived.state, 'thinking');
+    assert.equal(revived.turnStartedAt, Date.parse('2026-12-26T10:15:00Z'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

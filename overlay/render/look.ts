@@ -11,6 +11,7 @@ export const LOOK_POSES: ReadonlySet<PoseId> = new Set([
   'inspect',
   'terminal',
   'lean',
+  'wall-slide',
 ]);
 
 function clamp(v: number, lo: number, hi: number): number {

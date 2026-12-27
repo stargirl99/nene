@@ -12,6 +12,8 @@ import { estimateCallCostUsd, resolveModelSpec } from './usage-metrics.mjs';
 
 export const DEPART_GRACE_MS = 9000;
 export const WORKER_EVENT_HOLD_MS = 8000;
+export const SUBAGENT_STALE_MS = 20 * 60 * 1000;
+export const SWARM_STALE_MS = 30 * 60 * 1000;
 
 const MEMBERS_CACHE = new Map();
 const BOARD_CACHE = new Map();
@@ -28,7 +30,8 @@ const MAX_KNOWN_AGENTS = 16;
 const MAX_DETAIL_STEPS = 30;
 const DETAIL_TAIL_BYTES = 64 * 1024;
 const HATCH_MS = 1200;
-const MAX_BIRTH_SKEW_MS = 24 * 60 * 60 * 1000;
+const MIN_PLAUSIBLE_EPOCH_MS = 1_000_000_000_000;
+const MAX_FUTURE_SKEW_MS = 60 * 1000;
 const DONE_TAG_RE = /^\s*(?:@[a-z0-9][a-z0-9_-]{0,24}\s+)*\[done\](?:\s|$|[:.,!-])/i;
 const ERROR_TAG_RE = /^\s*(?:@[a-z0-9][a-z0-9_-]{0,24}\s+)*\[(?:error|blocked|failed)\](?:\s|$|[:.,!-])/i;
 const MENTION_RE = /@([a-z0-9][a-z0-9_-]{0,24})/gi;
@@ -123,11 +126,26 @@ function isMarkedHome(resolvedConvDir, convId, life, homedMap, returningAt) {
   );
 }
 
+function isExistingActive(existing) {
+  return Boolean(
+    existing &&
+      existing.phase !== 'returning' &&
+      existing.phase !== 'home' &&
+      existing.phase !== 'done' &&
+      existing.workerStatus !== 'done' &&
+      existing.workerStatus !== 'killed'
+  );
+}
+
 function getLifecycle(scopeKey, { existing, createdAtCandidate = 0, now }) {
   let rec = LIFECYCLE_CACHE.get(scopeKey);
   if (!rec) {
     let spawnedAt = existing?.spawnedAt || 0;
-    if (!spawnedAt && createdAtCandidate > 0 && createdAtCandidate <= now && now - createdAtCandidate <= MAX_BIRTH_SKEW_MS) {
+    if (
+      !spawnedAt &&
+      createdAtCandidate >= MIN_PLAUSIBLE_EPOCH_MS &&
+      createdAtCandidate <= now + MAX_FUTURE_SKEW_MS
+    ) {
       spawnedAt = Math.floor(createdAtCandidate);
     }
     if (!spawnedAt) spawnedAt = now;
@@ -139,6 +157,7 @@ function getLifecycle(scopeKey, { existing, createdAtCandidate = 0, now }) {
       homedAt: 0,
       completionAnnouncedAt: 0,
       wasDeparted: false,
+      wasSeenActive: isExistingActive(existing),
     };
     LIFECYCLE_CACHE.set(scopeKey, rec);
     if (LIFECYCLE_CACHE.size > MAX_LIFECYCLE_ENTRIES) {
@@ -150,6 +169,9 @@ function getLifecycle(scopeKey, { existing, createdAtCandidate = 0, now }) {
     LIFECYCLE_CACHE.set(scopeKey, rec);
     if (existing?.returningAt && !rec.returningAt) {
       rec.returningAt = existing.returningAt;
+    }
+    if (isExistingActive(existing)) {
+      rec.wasSeenActive = true;
     }
   }
   return rec;
@@ -209,7 +231,7 @@ export function resolveBrainPaths({ convDir = '', transcriptPath = '', activeCon
   return null;
 }
 
-function readJsonCached(cache, filePath) {
+function readJsonCachedEntry(cache, filePath) {
   const st = statSafe(filePath);
   if (!st || !st.isFile() || st.size === 0) {
     cache.delete(filePath);
@@ -217,19 +239,24 @@ function readJsonCached(cache, filePath) {
   }
   const hit = cache.get(filePath);
   if (hit && hit.ino === st.ino && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
-    return hit.data;
+    return hit;
   }
   try {
     const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    cache.set(filePath, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, data });
+    const entry = { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, data };
+    cache.set(filePath, entry);
     if (cache.size > 32) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
-    return data;
+    return entry;
   } catch {
-    return hit ? hit.data : null;
+    return hit || null;
   }
+}
+
+function readJsonCached(cache, filePath) {
+  return readJsonCachedEntry(cache, filePath)?.data ?? null;
 }
 
 function parseBoardTimeMs(timeStr, fallbackMs) {
@@ -402,9 +429,10 @@ function readSubagentsDir(subagentsDir) {
 
   const items = [];
   for (const name of names) {
-    const parsed = readJsonCached(SUBAGENTS_FILE_CACHE, path.join(subagentsDir, name));
+    const entry = readJsonCachedEntry(SUBAGENTS_FILE_CACHE, path.join(subagentsDir, name));
+    const parsed = entry?.data;
     if (parsed && typeof parsed.conversationId === 'string' && parsed.conversationId) {
-      items.push(parsed);
+      items.push({ sub: parsed, fileMtimeMs: entry.mtimeMs || 0 });
     }
   }
   return items;
@@ -501,7 +529,8 @@ export function readSwarmSnapshot({
   const effectiveParentTranscript =
     transcriptPath || path.join(sysGenDir, 'logs', 'transcript.jsonl');
   const swarmDir = path.join(sysGenDir, 'swarm');
-  const membersData = readJsonCached(MEMBERS_CACHE, path.join(swarmDir, 'members.json'));
+  const membersEntry = readJsonCachedEntry(MEMBERS_CACHE, path.join(swarmDir, 'members.json'));
+  const membersData = membersEntry?.data ?? null;
   const planData = readJsonCached(MEMBERS_CACHE, path.join(swarmDir, 'plan.json'));
   const board = readBoardIncremental(path.join(swarmDir, 'board.jsonl'));
   const subagents = readSubagentsDir(path.join(sysGenDir, 'subagents'));
@@ -518,6 +547,9 @@ export function readSwarmSnapshot({
 
   if (membersData && membersData.members && typeof membersData.members === 'object') {
     const planTasks = planData?.tasks && typeof planData.tasks === 'object' ? planData.tasks : {};
+    const memberEntries = [];
+    let latestSwarmMtime = Math.max(membersEntry?.mtimeMs || 0, board.mtimeMs || 0);
+
     for (const [name, member] of Object.entries(membersData.members)) {
       if (!member || typeof member !== 'object') continue;
       const role = inferRoleKind(name, member.role);
@@ -526,11 +558,24 @@ export function readSwarmSnapshot({
       const convId = typeof member.conversation_id === 'string' ? member.conversation_id.trim() : '';
       if (!convId) continue;
 
+      const workerTranscript = path.join(brainRoot, convId, '.system_generated', 'logs', 'transcript.jsonl');
+      const wtStat = statSafe(workerTranscript);
+      const isKilled = Boolean(member.killed) || String(member.phase || '').toUpperCase() === 'KILLED';
+      if (!isKilled && wtStat?.isFile() && wtStat.mtimeMs > latestSwarmMtime) {
+        latestSwarmMtime = wtStat.mtimeMs;
+      }
+      memberEntries.push({ name, member, role, convId, workerTranscript, wtStat, isKilled });
+    }
+
+    const isSwarmStale =
+      latestSwarmMtime >= MIN_PLAUSIBLE_EPOCH_MS &&
+      latestSwarmMtime <= now &&
+      now - latestSwarmMtime > SWARM_STALE_MS;
+
+    for (const { name, member, role, convId, workerTranscript, wtStat, isKilled } of memberEntries) {
       swarmMemberIds.add(convId);
       childIds.add(convId);
 
-      const workerTranscript = path.join(brainRoot, convId, '.system_generated', 'logs', 'transcript.jsonl');
-      const wtStat = statSafe(workerTranscript);
       if (wtStat?.isFile()) {
         workerTranscripts.push({ convId, path: workerTranscript, name });
       }
@@ -546,7 +591,6 @@ export function readSwarmSnapshot({
         now,
       });
 
-      const isKilled = Boolean(member.killed) || String(member.phase || '').toUpperCase() === 'KILLED';
       const wakeMode = String(member.wake_mode || '').toLowerCase();
       const doneSeq = board.doneByAgent.get(name) || 0;
       const errorSeq = board.errorByAgent.get(name) || 0;
@@ -554,8 +598,9 @@ export function readSwarmSnapshot({
       const coordDoneSeq = board.coordDoneSeq || 0;
       const isWorkerDone =
         !isKilled &&
-        wakeMode !== 'working' &&
-        ((doneSeq > 0 && doneSeq >= assignSeq) || (coordDoneSeq > 0 && coordDoneSeq >= assignSeq));
+        (isSwarmStale ||
+          (wakeMode !== 'working' &&
+            ((doneSeq > 0 && doneSeq >= assignSeq) || (coordDoneSeq > 0 && coordDoneSeq >= assignSeq))));
 
       let workerStatus = 'working';
       if (isKilled) workerStatus = 'killed';
@@ -572,8 +617,10 @@ export function readSwarmSnapshot({
       const isTaskFinished = isKilled || isWorkerDone;
       const spawnedAt = life.spawnedAt;
       let returningAt = life.returningAt || 0;
+      let isHistoricalFinish = false;
 
       if (!isTaskFinished) {
+        life.wasSeenActive = true;
         // Re-hatch cleanly when a previously departed worker wakes for a new assignment.
         if (wakeMode === 'working' && (life.wasDeparted || life.returningAt || life.homedAt)) {
           life.returningAt = 0;
@@ -590,7 +637,33 @@ export function readSwarmSnapshot({
         }
         returningAt = 0;
       } else {
-        if (!returningAt) {
+        let finishedAtCandidate = 0;
+        if (doneSeq > 0 && doneSeq >= assignSeq) {
+          finishedAtCandidate = board.lastPostByAgent.get(name)?.ts || 0;
+        } else if (coordDoneSeq > 0 && coordDoneSeq >= assignSeq) {
+          finishedAtCandidate = board.lastPostByAgent.get('coordinator')?.ts || 0;
+        }
+        if (!finishedAtCandidate && isSwarmStale) {
+          finishedAtCandidate = latestSwarmMtime;
+        }
+        if (!finishedAtCandidate && wtStat?.mtimeMs) {
+          finishedAtCandidate = wtStat.mtimeMs;
+        }
+
+        if (
+          !returningAt &&
+          !existing &&
+          !life.wasSeenActive &&
+          finishedAtCandidate >= MIN_PLAUSIBLE_EPOCH_MS &&
+          finishedAtCandidate <= now &&
+          now - finishedAtCandidate > DEPART_GRACE_MS
+        ) {
+          returningAt = Math.floor(finishedAtCandidate);
+          life.returningAt = returningAt;
+          life.wasDeparted = true;
+          life.completionAnnouncedAt = returningAt;
+          isHistoricalFinish = true;
+        } else if (!returningAt) {
           returningAt = now;
           life.returningAt = now;
         }
@@ -604,7 +677,7 @@ export function readSwarmSnapshot({
       if (isTaskFinished) {
         resultStatus = errorSeq > doneSeq ? 'error' : 'ok';
         liveState = resultStatus === 'error' ? 'error' : 'celebrating';
-        if (workerStatus === 'done' && !detail) detail = 'posted [done]';
+        if (workerStatus === 'done' && !detail) detail = isSwarmStale ? 'inactive' : 'posted [done]';
         lastActiveAt = returningAt || now;
       } else if (workerStatus === 'waiting') {
         liveState = 'idle';
@@ -623,9 +696,9 @@ export function readSwarmSnapshot({
       const model = String(member.applied_model || member.model || '');
 
       const homed = isTaskFinished && isMarkedHome(resolvedConvDir, convId, life, homedMap, returningAt);
-      const departed = isTaskFinished && (homed || now - returningAt > DEPART_GRACE_MS);
+      const departed = isTaskFinished && (isHistoricalFinish || homed || now - returningAt > DEPART_GRACE_MS);
 
-      if (isTaskFinished && !life.completionAnnouncedAt && !life.wasDeparted) {
+      if (isTaskFinished && !isHistoricalFinish && !isSwarmStale && !life.completionAnnouncedAt && !life.wasDeparted) {
         life.completionAnnouncedAt = now;
         newlyCompleted.push({
           id: convId,
@@ -683,7 +756,7 @@ export function readSwarmSnapshot({
     }
   }
 
-  for (const sub of subagents) {
+  for (const { sub, fileMtimeMs } of subagents) {
     const convId = sub.conversationId;
     if (!convId || swarmMemberIds.has(convId)) continue;
     childIds.add(convId);
@@ -703,11 +776,35 @@ export function readSwarmSnapshot({
       now,
     });
 
-    const reportSinceIso = new Date(Math.max(0, life.spawnedAt - 5000)).toISOString();
+    const peek = peekWorkerTranscriptState(subTranscript);
+    const activityMtime = stSub?.isFile() ? stSub.mtimeMs || 0 : fileMtimeMs || 0;
+    const isSubStale =
+      activityMtime >= MIN_PLAUSIBLE_EPOCH_MS &&
+      activityMtime <= now &&
+      now - activityMtime > SUBAGENT_STALE_MS;
+
+    const baseSinceMs = life.spawnedAt > 0 ? life.spawnedAt - 5000 : 0;
+    const turnSinceMs =
+      peek?.turnStartedAt && peek.turnStartedAt <= now + MAX_FUTURE_SKEW_MS
+        ? peek.turnStartedAt - 2000
+        : 0;
+    const reportSinceIso = new Date(Math.max(0, baseSinceMs, turnSinceMs)).toISOString();
     const reportedBack = Boolean(
       effectiveParentTranscript && findChildReport(effectiveParentTranscript, convId, reportSinceIso)
     );
-    const isSubDone = !stateAlive || reportedBack || existing?.phase === 'returning';
+    const turnEnded = Boolean(peek?.turnEnded);
+    const revivedSinceReturn = Boolean(
+      stateAlive &&
+        !turnEnded &&
+        !isSubStale &&
+        !reportedBack &&
+        peek?.turnStartedAt &&
+        life.returningAt &&
+        peek.turnStartedAt >= life.returningAt
+    );
+    const isSubDone =
+      !revivedSinceReturn &&
+      (!stateAlive || reportedBack || turnEnded || isSubStale || existing?.phase === 'returning');
 
     const rawRole = sub.subagentDescriptor?.role || sub.subagentDescriptor?.typeName || 'Helper';
     const cleanLabel =
@@ -715,18 +812,44 @@ export function readSwarmSnapshot({
       redact(String(rawRole).replace(/^Swarm Worker \(([^)]+)\)$/i, '$1')).text.slice(0, 32) ||
       'Helper';
     const subRole = String(sub.subagentDescriptor?.typeName || 'subagent');
-    const peek = peekWorkerTranscriptState(subTranscript);
-    const lastActiveAt = Math.max(life.lastActiveAt || 0, peek?.updatedAt || 0, life.spawnedAt);
+    const lastActiveAt = Math.max(
+      life.lastActiveAt || 0,
+      peek?.lastRecordAt || 0,
+      peek?.updatedAt || 0,
+      life.spawnedAt
+    );
 
     if (isSubDone) {
-      if (!life.returningAt) life.returningAt = existing?.returningAt || now;
+      const finishedAtCandidate =
+        peek?.lastRecordAt ||
+        peek?.updatedAt ||
+        (stSub?.isFile() ? stSub.mtimeMs : 0) ||
+        (isSubStale ? fileMtimeMs : 0);
+      let isHistoricalFinish = false;
+
+      if (
+        !life.returningAt &&
+        !existing &&
+        !life.wasSeenActive &&
+        finishedAtCandidate >= MIN_PLAUSIBLE_EPOCH_MS &&
+        finishedAtCandidate <= now &&
+        now - finishedAtCandidate > DEPART_GRACE_MS
+      ) {
+        life.returningAt = Math.floor(finishedAtCandidate);
+        life.wasDeparted = true;
+        life.completionAnnouncedAt = life.returningAt;
+        isHistoricalFinish = true;
+      } else if (!life.returningAt) {
+        life.returningAt = existing?.returningAt || now;
+      }
+
       const returningAt = life.returningAt;
       const resultStatus =
         existing?.resultStatus || (existing?.state === 'error' || peek?.state === 'error' ? 'error' : 'ok');
       const homed = isMarkedHome(resolvedConvDir, convId, life, homedMap, returningAt);
-      const departed = homed || now - returningAt > DEPART_GRACE_MS;
+      const departed = isHistoricalFinish || homed || now - returningAt > DEPART_GRACE_MS;
 
-      if (!life.completionAnnouncedAt && !life.wasDeparted) {
+      if (!isHistoricalFinish && !isSubStale && !life.completionAnnouncedAt && !life.wasDeparted) {
         life.completionAnnouncedAt = now;
         newlyCompleted.push({
           id: convId,
@@ -777,6 +900,15 @@ export function readSwarmSnapshot({
       continue;
     }
 
+    if (life.wasDeparted || life.returningAt || life.homedAt) {
+      life.returningAt = 0;
+      life.firstSeenAt = now;
+      life.wasDeparted = false;
+      life.homedAt = 0;
+      life.completionAnnouncedAt = 0;
+      HOMED_BABIES.delete(convId);
+    }
+    life.wasSeenActive = true;
     life.lastActiveAt = Math.max(life.lastActiveAt || 0, now);
     const phase =
       existing?.phase && existing.phase !== 'hatch' && existing.phase !== 'hatching'

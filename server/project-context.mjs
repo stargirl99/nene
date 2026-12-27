@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseRemoteWorkspace } from './remote-context.mjs';
 import { isSensitiveFile, redact } from './redact.mjs';
 import { extractEditPairs } from './work-items.mjs';
 
@@ -170,6 +171,25 @@ function propHintForArchetype(archetype) {
 }
 
 function scanWorkspaceFingerprint(ws) {
+  const remoteInfo = parseRemoteWorkspace(ws);
+  if (remoteInfo.isRemote) {
+    const label = remoteInfo.projectName || remoteInfo.host || 'remote';
+    const stack = remoteInfo.kind && remoteInfo.kind !== 'remote' ? [remoteInfo.kind] : ['Remote'];
+    return {
+      project: {
+        name: label,
+        rootName: label,
+        archetype: 'code',
+        summary: remoteInfo.host ? `remote workspace on ${remoteInfo.host}` : 'remote workspace',
+        stack,
+        branch: '',
+        propHint: 'coffee-code',
+        remote: true,
+        remoteHost: remoteInfo.host || '',
+      },
+      mtimes: {},
+    };
+  }
   const rootName = path.basename(ws.replace(/[\\/]+$/, '')) || 'workspace';
   const entries = [];
   const fileNames = new Set();

@@ -223,3 +223,53 @@ test('speedMul scales ground walk speed and clamps to [0.5, 2]', () => {
   assert.ok(Math.abs(slow.vel.x - PHYS.WALK * 0.5) < 0.01);
 });
 
+test('variable jumpV, wall-slide, wall-jump, and ledge mantle behave realistically', () => {
+  const base = windowSurfaces(1280, 800);
+  const surfaces = addLedges(base, [{ id: 'shelf', x: 300, y: 560, w: 220, h: 16 }]);
+  const floorY = base.find((x) => x.kind === 'floor').a.y;
+
+  // Variable jumpV controls launch speed cleanly
+  const lowJump = physicsStep(
+    { pos: { x: 400, y: floorY }, vel: { x: 0, y: 0 }, mode: 'ground', surfaceId: 'floor', facing: 1 },
+    surfaces,
+    { ...IDLE_INPUT, jump: true, jumpV: 420 },
+    1 / 120
+  );
+  assert.equal(lowJump.mode, 'air');
+  assert.equal(lowJump.vel.y, -420);
+
+  // Wall-slide descends at PHYS.WALL_SLIDE (125 px/s)
+  const rightWallX = base.find((x) => x.kind === 'wall-right').a.x;
+  const sliding = physicsStep(
+    { pos: { x: rightWallX, y: 300 }, vel: { x: 0, y: 0 }, mode: 'wall', surfaceId: 'wall-right', facing: 1 },
+    surfaces,
+    { ...IDLE_INPUT, wallSlide: true },
+    1 / 10
+  );
+  assert.equal(sliding.mode, 'wall');
+  assert.ok(Math.abs(sliding.pos.y - (300 + PHYS.WALL_SLIDE * 0.1)) < 0.5);
+
+  // Wall-jump kicks diagonally away from wall-right
+  const kicked = physicsStep(
+    { pos: { x: rightWallX, y: 300 }, vel: { x: 0, y: 0 }, mode: 'wall', surfaceId: 'wall-right', facing: 1 },
+    surfaces,
+    { ...IDLE_INPUT, jump: true },
+    1 / 120
+  );
+  assert.equal(kicked.mode, 'air');
+  assert.equal(kicked.facing, -1);
+  assert.ok(kicked.vel.x < -200);
+  assert.ok(kicked.vel.y <= -500);
+
+  // Ledge mantle catches body moving into a ledge lip within MANTLE_TOL below its top
+  const mantled = physicsStep(
+    { pos: { x: 294, y: 576 }, vel: { x: 180, y: 40 }, mode: 'air', surfaceId: null, facing: 1 },
+    surfaces,
+    { ...IDLE_INPUT, moveX: 1, run: true },
+    1 / 60
+  );
+  assert.equal(mantled.mode, 'ground');
+  assert.equal(mantled.surfaceId, 'ledge:shelf');
+  assert.equal(mantled.pos.y, 560);
+});
+

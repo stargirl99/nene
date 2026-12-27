@@ -48,6 +48,9 @@ export const DEFAULT_PREFS = {
   breakNudges: true,
   autostart: true,
   autoUpdate: true,
+  remoteRelayEnabled: false,
+  remoteRelayPort: 18765,
+  remoteRelayToken: '',
   dismissedAt: 0,
   lastMemoryDate: '',
   sprintEndsAt: 0,
@@ -160,6 +163,16 @@ export function mergePrefs(base, patch) {
   merged.breakNudges = Boolean(merged.breakNudges);
   merged.autostart = Boolean(merged.autostart);
   merged.autoUpdate = Boolean(merged.autoUpdate);
+  merged.remoteRelayEnabled = Boolean(merged.remoteRelayEnabled);
+  merged.remoteRelayPort =
+    typeof merged.remoteRelayPort === 'number' &&
+    Number.isFinite(merged.remoteRelayPort) &&
+    merged.remoteRelayPort >= 1024 &&
+    merged.remoteRelayPort <= 65535
+      ? Math.floor(merged.remoteRelayPort)
+      : DEFAULT_PREFS.remoteRelayPort;
+  merged.remoteRelayToken =
+    typeof merged.remoteRelayToken === 'string' ? merged.remoteRelayToken.trim().slice(0, 96) : '';
   merged.dismissedAt =
     typeof merged.dismissedAt === 'number' && Number.isFinite(merged.dismissedAt) && merged.dismissedAt >= 0
       ? merged.dismissedAt
