@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { UiaTracker, parseUiaScanLine, physToWindowCss } from '../overlay/uia-tracker.mjs';
+import {
+  UiaTracker,
+  parseUiaScanLine,
+  physToWindowCss,
+  selectAccessibilityDriver,
+} from '../overlay/uia-tracker.mjs';
 
 test('physToWindowCss converts physical screen rect to window-relative CSS px at 1.25 and 1.5 scale', () => {
   const win = { x: 100, y: 50, width: 1500, height: 900 };
@@ -91,5 +97,105 @@ test('UiaTracker swallows stdin EPIPE, resets buf on restart, and ignores stale 
   assert.equal(scans[0].win.width, 1280);
 
   tracker.stop();
+});
+
+test('selectAccessibilityDriver routes win32, darwin (cached Swift binary or null), and linux AT-SPI2', () => {
+  const baseDir = path.resolve('overlay');
+
+  const winDriver = selectAccessibilityDriver('win32', {}, '', baseDir);
+  assert.equal(winDriver.kind, 'win32');
+  assert.equal(winDriver.cmd, 'powershell.exe');
+  assert.ok(winDriver.args.includes(path.join(baseDir, 'uia-tracker.ps1')));
+
+  // macOS without dataDir fails open cleanly.
+  assert.equal(selectAccessibilityDriver('darwin', {}, '', baseDir), null);
+
+  // macOS when swiftc / binary unavailable fails open cleanly.
+  const macMissing = selectAccessibilityDriver('darwin', {}, '/tmp/nene-data', baseDir, {
+    resolveMacAxBinary: () => null,
+  });
+  assert.equal(macMissing, null);
+
+  // macOS with resolved Swift AX binary returns executable driver.
+  let seenOpts = null;
+  const macOk = selectAccessibilityDriver('darwin', {}, '/tmp/nene-data', baseDir, {
+    resolveMacAxBinary: (o) => {
+      seenOpts = o;
+      return { binPath: '/tmp/nene-data/bin/muka-mac-ax-12345678' };
+    },
+  });
+  assert.equal(seenOpts.dataDir, '/tmp/nene-data');
+  assert.equal(seenOpts.scriptPath, path.join(baseDir, 'platform', 'macos-ax-helper.swift'));
+  assert.deepEqual(macOk, {
+    kind: 'darwin',
+    cmd: '/tmp/nene-data/bin/muka-mac-ax-12345678',
+    args: [],
+  });
+
+  // Linux routes to python3 + linux-atspi-tracker.py.
+  const linuxDriver = selectAccessibilityDriver('linux', {}, '', baseDir);
+  assert.equal(linuxDriver.kind, 'linux');
+  assert.equal(linuxDriver.cmd, 'python3');
+  assert.deepEqual(linuxDriver.args, [path.join(baseDir, 'platform', 'linux-atspi-tracker.py')]);
+
+  // Unsupported platform returns null.
+  assert.equal(selectAccessibilityDriver('freebsd', {}, '', baseDir), null);
+});
+
+test('UiaTracker stops restarting on clean code 0 exit and handles synchronous spawn errors fail-open', () => {
+  // Clean exit 0 on Linux (e.g. AT-SPI2 disabled) must not schedule a restart.
+  const linuxProcs = [];
+  const linuxTracker = new UiaTracker({
+    platform: 'linux',
+    spawn: (cmd, args) => {
+      const p = makeFakeProc();
+      p.cmd = cmd;
+      p.args = args;
+      linuxProcs.push(p);
+      return p;
+    },
+  });
+  linuxTracker.start();
+  assert.equal(linuxProcs.length, 1);
+  assert.equal(linuxProcs[0].cmd, 'python3');
+  linuxProcs[0].emit('exit', 0, null);
+  assert.equal(linuxTracker.proc, null);
+  assert.equal(linuxTracker.restartTimer, null);
+  assert.equal(linuxTracker.crashCount, 0);
+  linuxTracker.stop();
+
+  // Non-zero exit schedules restart.
+  const crashProcs = [];
+  const crashTracker = new UiaTracker({
+    platform: 'darwin',
+    dataDir: '/tmp/nene-data',
+    resolveMacAxBinary: () => ({ binPath: '/tmp/nene-data/bin/muka-mac-ax-abcdef12' }),
+    spawn: (cmd, args) => {
+      const p = makeFakeProc();
+      p.cmd = cmd;
+      p.args = args;
+      crashProcs.push(p);
+      return p;
+    },
+  });
+  crashTracker.start();
+  assert.equal(crashProcs.length, 1);
+  assert.equal(crashProcs[0].cmd, '/tmp/nene-data/bin/muka-mac-ax-abcdef12');
+  crashProcs[0].emit('exit', 1, null);
+  assert.equal(crashTracker.proc, null);
+  assert.ok(crashTracker.restartTimer !== null);
+  assert.equal(crashTracker.crashCount, 1);
+  crashTracker.stop();
+
+  // Synchronous spawn failure fails open without throwing.
+  const failTracker = new UiaTracker({
+    platform: 'linux',
+    spawn: () => {
+      throw new Error('spawn ENOENT');
+    },
+  });
+  assert.doesNotThrow(() => failTracker.start());
+  assert.equal(failTracker.proc, null);
+  failTracker.stop();
 });
 

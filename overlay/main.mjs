@@ -2471,7 +2471,7 @@ function createWindow() {
   tracker.on('error', (err) => logOverlay(`window-tracker error: ${err?.message || err}`));
   tracker.start();
 
-  uiaTracker = new UiaTracker();
+  uiaTracker = new UiaTracker({ dataDir });
   uiaTracker.on('scan', handleUiaScan);
   uiaTracker.start();
 
