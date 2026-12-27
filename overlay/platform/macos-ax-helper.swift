@@ -265,9 +265,9 @@ private func safeRect(_ pt: CGPoint, _ sz: CGSize) -> (l: Int, t: Int, w: Int, h
 private func findWindowId(pid: pid_t, x: Int, y: Int, w: Int, h: Int) -> Int {
   let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
   guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
-    return Int(pid)
+    return 0
   }
-  var bestId = Int(pid)
+  var bestId = 0
   var bestDist = Int.max
   for info in list {
     guard let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, ownerPid == pid else { continue }

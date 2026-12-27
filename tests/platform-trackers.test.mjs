@@ -87,6 +87,7 @@ test('resolveMacAxBinary caches compiled binary by script hash, prunes stale has
     // Compiles once with expected swiftc flags and reuses cached binary on second call.
     const calls = [];
     const fakeCompile = (cmd, args) => {
+      if (cmd === 'xcode-select') return '';
       calls.push({ cmd, args: [...args] });
       const outIdx = args.indexOf('-o');
       fs.writeFileSync(args[outIdx + 1], 'binary', 'utf8');
@@ -123,7 +124,8 @@ test('resolveMacAxBinary caches compiled binary by script hash, prunes stale has
     // Failed swiftc that writes partial output must leave neither binPath nor .tmp-* behind.
     fs.writeFileSync(script, 'print("v3-broken")\n', 'utf8');
     let writtenTmp = '';
-    const failingPartialCompile = (_cmd, args) => {
+    const failingPartialCompile = (cmd, args) => {
+      if (cmd === 'xcode-select') return '';
       writtenTmp = args[args.indexOf('-o') + 1];
       fs.writeFileSync(writtenTmp, 'corrupt-partial', 'utf8');
       throw new Error('compile failed');
@@ -148,6 +150,53 @@ test('resolveMacAxBinary caches compiled binary by script hash, prunes stale has
   }
 });
 
+test('resolveMacAxBinary gates swiftc behind xcode-select -p on darwin', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-mac-clt-'));
+  try {
+    const script = path.join(dir, 'macos-ax-helper.swift');
+    fs.writeFileSync(script, 'print("clt-check")\n', 'utf8');
+
+    // When xcode-select -p fails on darwin, swiftc must never be invoked.
+    const cmdsWithoutClt = [];
+    const noClt = resolveMacAxBinary({
+      scriptPath: script,
+      dataDir: dir,
+      platform: 'darwin',
+      execFileSyncFn: (cmd, args) => {
+        cmdsWithoutClt.push({ cmd, args: [...args] });
+        if (cmd === 'xcode-select') {
+          const err = new Error('xcode-select: error: unable to get active developer directory');
+          err.status = 2;
+          throw err;
+        }
+        throw new Error('swiftc must not be called when CLT is absent');
+      },
+    });
+    assert.equal(noClt, null);
+    assert.deepEqual(cmdsWithoutClt, [{ cmd: 'xcode-select', args: ['-p'] }]);
+
+    // When xcode-select -p succeeds on darwin, swiftc runs after it and produces the binary.
+    const cmdsWithClt = [];
+    const withClt = resolveMacAxBinary({
+      scriptPath: script,
+      dataDir: dir,
+      platform: 'darwin',
+      execFileSyncFn: (cmd, args) => {
+        cmdsWithClt.push({ cmd, args: [...args] });
+        if (cmd === 'xcode-select') return '/Library/Developer/CommandLineTools\n';
+        const outIdx = args.indexOf('-o');
+        fs.writeFileSync(args[outIdx + 1], 'binary', 'utf8');
+      },
+    });
+    assert.ok(withClt?.binPath);
+    assert.equal(cmdsWithClt.length, 2);
+    assert.deepEqual(cmdsWithClt[0], { cmd: 'xcode-select', args: ['-p'] });
+    assert.equal(cmdsWithClt[1].cmd, 'swiftc');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('macos-window-helper.js has valid syntax and satisfies NDJSON, permission, and shell-toast contracts', () => {
   const src = fs.readFileSync(path.resolve('overlay/platform/macos-window-helper.js'), 'utf8');
   assert.doesNotThrow(() => new Function(src));
@@ -157,7 +206,8 @@ test('macos-window-helper.js has valid syntax and satisfies NDJSON, permission, 
   assert.match(src, /ObjC\.import\(['"]ApplicationServices['"]\)/);
   assert.match(src, /ObjC\.import\(['"]Foundation['"]\)/);
   assert.doesNotMatch(src, /ObjC\.import\(['"]fcntl['"]\)/);
-  assert.match(src, /ObjC\.bindFunction\(['"]fcntl['"]/);
+  assert.doesNotMatch(src, /ObjC\.bindFunction\(['"]fcntl['"]/);
+  assert.match(src, /ObjC\.bindFunction\(['"]poll['"]/);
   assert.match(src, /ObjC\.bindFunction\(['"]read['"]/);
   assert.match(src, /ObjC\.bindFunction\(['"]getppid['"]/);
   assert.match(src, /CFRelease/);
@@ -174,7 +224,7 @@ test('macos-window-helper.js has valid syntax and satisfies NDJSON, permission, 
   assert.match(src, /focusResult/);
 });
 
-test('macos-ax-helper.swift satisfies AX trust gate, role mapping, bounds, and stdin command contracts', () => {
+test('macos-ax-helper.swift satisfies AX trust gate, role mapping, bounds, hwnd fallback, and stdin command contracts', () => {
   const src = fs.readFileSync(path.resolve('overlay/platform/macos-ax-helper.swift'), 'utf8');
   assert.match(src, /AXIsProcessTrusted\(\)/);
   assert.match(src, /AXUIElementCopyAttributeValue/);
@@ -191,6 +241,11 @@ test('macos-ax-helper.swift satisfies AX trust gate, role mapping, bounds, and s
   assert.match(src, /"idle"/);
   assert.match(src, /"scan"/);
   assert.match(src, /"quit"/);
+  const findWinMatch = src.match(/private func findWindowId[\s\S]*?return bestId\s*\}/);
+  assert.ok(findWinMatch, 'findWindowId function must exist');
+  assert.match(findWinMatch[0], /return 0\b/);
+  assert.match(findWinMatch[0], /var bestId = 0\b/);
+  assert.doesNotMatch(findWinMatch[0], /Int\(pid\)/);
 });
 
 test('macos-window-helper.js runtime handles empty titles, shell-toast, minimized apps, focus, and quit', () => {
@@ -296,10 +351,26 @@ test('macos-window-helper.js runtime handles empty titles, shell-toast, minimize
     },
   };
 
+  function wrapMockData(backing) {
+    return {
+      _buf: backing,
+      mutableBytes: backing,
+      setData(other) {
+        other._buf.copy(backing, 0);
+      },
+      subdataWithRange(range) {
+        return wrapMockData(backing.subarray(range.loc, range.loc + range.len));
+      },
+      base64EncodedStringWithOptions() {
+        return backing.toString('base64');
+      },
+    };
+  }
+
+  let pollCalls = 0;
+  let readCalls = 0;
+
   const $ = {
-    F_GETFL: 3,
-    F_SETFL: 4,
-    O_NONBLOCK: 4,
     NSUTF8StringEncoding: 4,
     NSAutoreleasePool: {
       alloc: {
@@ -335,8 +406,15 @@ test('macos-window-helper.js runtime handles empty titles, shell-toast, minimize
         };
       },
       alloc: {
-        initWithDataEncoding(buf) {
-          return Buffer.from(buf).toString('utf8');
+        initWithDataEncoding(data) {
+          return Buffer.from(data._buf || data).toString('utf8');
+        },
+      },
+    },
+    NSData: {
+      alloc: {
+        initWithBase64EncodedStringOptions(b64) {
+          return wrapMockData(Buffer.from(String(b64), 'base64'));
         },
       },
     },
@@ -345,13 +423,10 @@ test('macos-window-helper.js runtime handles empty titles, shell-toast, minimize
     },
     NSMutableData: {
       dataWithLength(len) {
-        const backing = Buffer.alloc(len);
-        return {
-          mutableBytes: backing,
-          subdataWithRange(range) {
-            return backing.subarray(range.loc, range.loc + range.len);
-          },
-        };
+        return wrapMockData(Buffer.alloc(len));
+      },
+      dataWithData(other) {
+        return wrapMockData(Buffer.from(other._buf));
       },
     },
     NSWorkspace: {
@@ -405,19 +480,32 @@ test('macos-window-helper.js runtime handles empty titles, shell-toast, minimize
           stdinChunks.push('focus 410\n');
         } else if (tick === 11) {
           stdinChunks.push('quit\n');
+        } else if (tick > 40) {
+          throw new Error('macos-window-helper loop did not exit');
         } else if (tick > 20) {
           stdinChunks.push('quit\n');
         }
       },
     },
-    fcntl() {
-      return 0;
+    poll(pollfdBuf, nfds, timeout) {
+      pollCalls++;
+      assert.equal(nfds, 1);
+      assert.equal(timeout, 0);
+      assert.equal(pollfdBuf.readInt32LE(0), 0);
+      assert.equal(pollfdBuf.readInt16LE(4), 1);
+      if (stdinChunks.length === 0) {
+        pollfdBuf.writeInt16LE(0, 6);
+        return 0;
+      }
+      pollfdBuf.writeInt16LE(0x0001, 6);
+      return 1;
     },
     getppid() {
       return 5555;
     },
     read(_fd, buf) {
-      if (stdinChunks.length === 0) return -1;
+      readCalls++;
+      if (stdinChunks.length === 0) return 0;
       const chunk = stdinChunks.shift();
       const bytes = Buffer.from(chunk, 'utf8');
       bytes.copy(buf, 0);
@@ -436,6 +524,10 @@ test('macos-window-helper.js runtime handles empty titles, shell-toast, minimize
   };
 
   vm.runInNewContext(src, { ObjC, $, Date, Math, Number, String, Boolean, JSON, Array, parseInt, isFinite });
+
+  // poll() must gate read() so read() is only invoked for actual ready chunks.
+  assert.ok(pollCalls > readCalls);
+  assert.equal(readCalls, 2);
 
   const snapshots = emitted.filter((e) => !('focusResult' in e));
   const focusResults = emitted.filter((e) => 'focusResult' in e);
@@ -484,10 +576,26 @@ test('macos-window-helper.js runtime handles empty titles, shell-toast, minimize
   assert.equal(cfReleaseCount, cgCopyCount);
 });
 
-test('macos-window-helper.js exits cleanly on stdin EOF and on parent death when non-blocking stdin fails', () => {
+test('macos-window-helper.js exits cleanly on poll EOF/POLLHUP and on parent death when poll is unavailable', () => {
   const src = fs.readFileSync(path.resolve('overlay/platform/macos-window-helper.js'), 'utf8');
 
-  function runWith({ fcntlOk, readFn, getppidFn }) {
+  function wrapMockData(backing) {
+    return {
+      _buf: backing,
+      mutableBytes: backing,
+      setData(other) {
+        other._buf.copy(backing, 0);
+      },
+      subdataWithRange(range) {
+        return wrapMockData(backing.subarray(range.loc, range.loc + range.len));
+      },
+      base64EncodedStringWithOptions() {
+        return backing.toString('base64');
+      },
+    };
+  }
+
+  function runWith({ pollFn, readFn, getppidFn }) {
     const emitted = [];
     let sleeps = 0;
     const ObjC = {
@@ -498,9 +606,6 @@ test('macos-window-helper.js exits cleanly on stdin EOF and on parent death when
       deepUnwrap: (v) => v,
     };
     const $ = {
-      F_GETFL: 3,
-      F_SETFL: 4,
-      O_NONBLOCK: 4,
       NSUTF8StringEncoding: 4,
       NSAutoreleasePool: { alloc: { init: { drain() {} } } },
       NSProcessInfo: { processInfo: { environment: { objectForKey: () => null } } },
@@ -515,17 +620,17 @@ test('macos-window-helper.js exits cleanly on stdin EOF and on parent death when
       },
       NSString: {
         stringWithUTF8String: (s) => ({ dataUsingEncoding: () => s }),
-        alloc: { initWithDataEncoding: (buf) => Buffer.from(buf).toString('utf8') },
+        alloc: { initWithDataEncoding: (data) => Buffer.from(data._buf || data).toString('utf8') },
+      },
+      NSData: {
+        alloc: {
+          initWithBase64EncodedStringOptions: (b64) => wrapMockData(Buffer.from(String(b64), 'base64')),
+        },
       },
       NSMakeRange: (loc, len) => ({ loc, len }),
       NSMutableData: {
-        dataWithLength: (len) => {
-          const backing = Buffer.alloc(len);
-          return {
-            mutableBytes: backing,
-            subdataWithRange: (r) => backing.subarray(r.loc, r.loc + r.len),
-          };
-        },
+        dataWithLength: (len) => wrapMockData(Buffer.alloc(len)),
+        dataWithData: (other) => wrapMockData(Buffer.from(other._buf)),
       },
       NSWorkspace: {
         sharedWorkspace: {
@@ -539,10 +644,7 @@ test('macos-window-helper.js exits cleanly on stdin EOF and on parent death when
           if (sleeps > 20) throw new Error('did not exit');
         },
       },
-      fcntl() {
-        if (!fcntlOk) throw new Error('fcntl unavailable');
-        return 0;
-      },
+      ...(pollFn ? { poll: pollFn } : {}),
       read: readFn,
       getppid: getppidFn,
       AXIsProcessTrusted: () => false,
@@ -553,31 +655,64 @@ test('macos-window-helper.js exits cleanly on stdin EOF and on parent death when
     return { emitted, sleeps };
   }
 
-  // Case 1: stdin EOF (read returns 0) terminates immediately after first poll.
-  let readCalls = 0;
+  // Case 1: poll returns POLLIN then read returns 0 (EOF) -> exits immediately after first poll.
+  let pollTicks1 = 0;
   const eofRes = runWith({
-    fcntlOk: true,
-    readFn: () => {
-      readCalls++;
-      return readCalls === 1 ? -1 : 0;
+    pollFn: (buf) => {
+      pollTicks1++;
+      if (pollTicks1 === 1) {
+        buf.writeInt16LE(0, 6);
+        return 0;
+      }
+      buf.writeInt16LE(0x0001, 6);
+      return 1;
     },
+    readFn: () => 0,
     getppidFn: () => 5555,
   });
   assert.equal(eofRes.emitted.length, 1);
   assert.equal(eofRes.emitted[0].found, false);
   assert.ok(eofRes.sleeps <= 2);
 
-  // Case 2: initNonBlockingStdin fails -> getppid() <= 1 terminates cleanly without orphaning.
+  // Case 2: poll returns POLLHUP (0x0010) -> reads 0 and exits cleanly.
+  let pollTicks2 = 0;
+  let readCalledOnHup = 0;
+  const hupRes = runWith({
+    pollFn: (buf) => {
+      pollTicks2++;
+      if (pollTicks2 === 1) {
+        buf.writeInt16LE(0, 6);
+        return 0;
+      }
+      buf.writeInt16LE(0x0010, 6);
+      return 1;
+    },
+    readFn: () => {
+      readCalledOnHup++;
+      return 0;
+    },
+    getppidFn: () => 5555,
+  });
+  assert.equal(hupRes.emitted.length, 1);
+  assert.equal(readCalledOnHup, 1);
+  assert.ok(hupRes.sleeps <= 2);
+
+  // Case 3: poll binding unavailable -> never calls read() and exits cleanly via getppid() <= 1.
   let ppidCalls = 0;
+  let readCalledWithoutPoll = 0;
   const orphanRes = runWith({
-    fcntlOk: false,
-    readFn: () => -1,
+    pollFn: null,
+    readFn: () => {
+      readCalledWithoutPoll++;
+      return 0;
+    },
     getppidFn: () => {
       ppidCalls++;
       return ppidCalls >= 2 ? 1 : 5555;
     },
   });
   assert.equal(orphanRes.emitted.length, 1);
+  assert.equal(readCalledWithoutPoll, 0);
   assert.ok(orphanRes.sleeps <= 6);
 });
 
@@ -1042,16 +1177,35 @@ test('linux-atspi-tracker.py satisfies AT-SPI2 role map, privacy, stdin protocol
   assert.doesNotMatch(src, /get_text\s*\(/);
   assert.match(src, /Atspi\.init\(\)\s*==\s*2/);
   assert.match(src, /safe_rect/);
+  assert.match(src, /"hwnd"\s*:\s*0/);
 
   const py = findPythonBinary();
   if (py) {
     assert.doesNotThrow(() => pyCompileClean(py, scriptPath));
-    // Verify AT-SPI2 role normalization and safe_rect sentinel rejection directly.
+    // Verify AT-SPI2 role normalization, safe_rect sentinel rejection, and hwnd=0 scan payload directly.
     const checkCode = [
       'import importlib.util, json, sys',
       'spec = importlib.util.spec_from_file_location("atspi", sys.argv[1])',
       'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)',
       'roles = ["entry", "text", "combo box", "document web", "document frame", "page tab list", "page tab", "push button", "panel", "scroll pane", "grouping", "tool bar"]',
+      'class StubNode:',
+      '  def __init__(self, pid=0, name="", role="", active=False, ext=None, kids=None):',
+      '    self.pid, self.name, self.role, self.active, self.ext, self.kids = pid, name, role, active, ext, kids or []',
+      'class StubBackend:',
+      '  def __init__(self, desktop): self.desktop = desktop',
+      '  def get_children(self, n, limit=250): return n.kids[:limit]',
+      '  def get_pid(self, n): return n.pid',
+      '  def get_name(self, n): return n.name',
+      '  def get_role_name(self, n): return n.role',
+      '  def get_attributes(self, n): return {}',
+      '  def is_active_window(self, n): return n.active',
+      '  def get_extents(self, n): return n.ext',
+      'class StubCache:',
+      '  def get(self, pid): return ("antigravity-ide", "/opt/antigravity/antigravity-ide")',
+      'btn = StubNode(name="Approve", role="push button", ext=(100, 100, 80, 30))',
+      'win = StubNode(name="Antigravity IDE", role="frame", active=True, ext=(0, 0, 1200, 800), kids=[btn])',
+      'app = StubNode(pid=4321, name="antigravity-ide", kids=[win])',
+      'scan = mod.scan_foreground(StubBackend(StubNode(kids=[app])), StubCache())',
       'print(json.dumps({',
       '  "roles": {r: mod.map_atspi_role(r) for r in roles},',
       '  "rectOk": mod.safe_rect(100, 50, 400, 200),',
@@ -1060,11 +1214,16 @@ test('linux-atspi-tracker.py satisfies AT-SPI2 role map, privacy, stdin protocol
       '  "rectIntMax": mod.safe_rect(0, 2147483647, 100, 100),',
       '  "rectNegSize": mod.safe_rect(10, 10, -5, 40),',
       '  "rectHugeSize": mod.safe_rect(10, 10, 1000000, 40),',
+      '  "scan": scan,',
       '}))',
     ].join('\n');
     const result = JSON.parse(
       execFileSync(py, ['-B', '-c', checkCode, scriptPath], { encoding: 'utf8', timeout: 10000 })
     );
+    assert.equal(result.scan.hwnd, 0);
+    assert.equal(result.scan.kind, 'ide');
+    assert.equal(result.scan.coordSpace, 'physical');
+    assert.equal(result.scan.els.length, 1);
     const mapped = result.roles;
     assert.deepEqual(result.rectOk, [100, 50, 400, 200]);
     assert.deepEqual(result.rectNegOrigin, [-1200, 20, 800, 600]);

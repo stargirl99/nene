@@ -7,8 +7,9 @@ ObjC.import('stdlib');
 ObjC.import('unistd');
 
 if (typeof ObjC.bindFunction === 'function') {
-  if (typeof $.fcntl !== 'function') {
-    ObjC.bindFunction('fcntl', ['int', ['int', 'int', 'int']]);
+  // Use non-variadic poll() rather than variadic fcntl() so arm64 ABI stays sound.
+  if (typeof $.poll !== 'function') {
+    ObjC.bindFunction('poll', ['int', ['void *', 'unsigned int', 'int']]);
   }
   if (typeof $.read !== 'function') {
     ObjC.bindFunction('read', ['long', ['int', 'void *', 'unsigned long']]);
@@ -28,17 +29,22 @@ if (typeof ObjC.bindFunction === 'function') {
   var CG_OPT_EXCLUDE_DESKTOP = 16;
   var CG_NULL_WINDOW_ID = 0;
 
-  // Darwin <sys/fcntl.h> constants used as fallbacks when BridgeSupport omits macros.
+  // Darwin <sys/poll.h> constants and little-endian struct pollfd { int32 fd=0; int16 events=POLLIN; int16 revents=0; }.
   var STDIN_FD = 0;
-  var F_GETFL = typeof $.F_GETFL === 'number' ? $.F_GETFL : 3;
-  var F_SETFL = typeof $.F_SETFL === 'number' ? $.F_SETFL : 4;
-  var O_NONBLOCK = typeof $.O_NONBLOCK === 'number' ? $.O_NONBLOCK : 0x0004;
+  var POLLIN = 0x0001;
+  var POLLERR = 0x0008;
+  var POLLHUP = 0x0010;
+  var POLLNVAL = 0x0020;
+  var POLLFD_INIT_B64 = 'AAAAAAEAAAA=';
+  var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   var NS_ACTIVATE_IGNORING_OTHER_APPS = 2;
 
   var stdoutHandle = $.NSFileHandle.fileHandleWithStandardOutput;
   var stdinScratch = $.NSMutableData.dataWithLength(4096);
+  var pollfdTemplate = null;
+  var pollfdData = null;
   var stdinLineBuf = '';
-  var stdinNonBlocking = false;
+  var stdinPollReady = false;
 
   var preferredWs = '';
   var lastActiveHwnd = 0;
@@ -81,15 +87,37 @@ if (typeof ObjC.bindFunction === 'function') {
     }
   }
 
-  function initNonBlockingStdin() {
+  function initStdinPoll() {
     try {
-      var flags = $.fcntl(STDIN_FD, F_GETFL, 0);
-      if (flags >= 0) {
-        $.fcntl(STDIN_FD, F_SETFL, flags | O_NONBLOCK);
-        stdinNonBlocking = true;
+      if (typeof $.poll !== 'function' || typeof $.read !== 'function') {
+        stdinPollReady = false;
+        return;
       }
+      pollfdTemplate = $.NSData.alloc.initWithBase64EncodedStringOptions(POLLFD_INIT_B64, 0);
+      pollfdData = pollfdTemplate ? $.NSMutableData.dataWithData(pollfdTemplate) : null;
+      stdinPollReady = Boolean(pollfdTemplate && pollfdData);
     } catch (e) {
-      stdinNonBlocking = false;
+      stdinPollReady = false;
+    }
+  }
+
+  function decodeUint16LEBase64(b64) {
+    if (!b64 || b64.length < 3) return 0;
+    var a = B64_CHARS.indexOf(b64.charAt(0));
+    var b = B64_CHARS.indexOf(b64.charAt(1));
+    var c = B64_CHARS.indexOf(b64.charAt(2));
+    if (a < 0 || b < 0 || c < 0) return 0;
+    var lo = ((a << 2) | (b >> 4)) & 0xff;
+    var hi = (((b & 0x0f) << 4) | (c >> 2)) & 0xff;
+    return lo | (hi << 8);
+  }
+
+  function readPollRevents() {
+    try {
+      var slice = pollfdData.subdataWithRange($.NSMakeRange(6, 2));
+      return decodeUint16LEBase64(unwrapStr(slice.base64EncodedStringWithOptions(0)));
+    } catch (e) {
+      return 0;
     }
   }
 
@@ -102,27 +130,55 @@ if (typeof ObjC.bindFunction === 'function') {
   }
 
   function drainStdinCommands() {
-    if (!stdinNonBlocking) return [];
+    if (!stdinPollReady || !pollfdData || !pollfdTemplate) return [];
     var cmds = [];
     for (var reads = 0; reads < 16; reads++) {
-      var n = -1;
+      pollfdData.setData(pollfdTemplate);
+      var rc = -1;
       try {
-        n = Number($.read(STDIN_FD, stdinScratch.mutableBytes, 4096));
+        rc = Number($.poll(pollfdData.mutableBytes, 1, 0));
       } catch (e) {
+        stdinPollReady = false;
         break;
       }
-      if (n === 0) {
+      if (rc === 0) {
+        break;
+      }
+      if (rc < 0) {
+        break;
+      }
+
+      var revents = readPollRevents();
+      var hasData = (revents & POLLIN) !== 0;
+      var hasHup = (revents & POLLHUP) !== 0;
+      var hasErr = (revents & (POLLERR | POLLNVAL)) !== 0;
+
+      if (hasData || hasHup) {
+        var n = -1;
+        try {
+          n = Number($.read(STDIN_FD, stdinScratch.mutableBytes, 4096));
+        } catch (e) {
+          if (hasHup || hasErr) stopped = true;
+          break;
+        }
+        if (n === 0) {
+          stopped = true;
+          break;
+        }
+        if (n < 0) {
+          if (hasHup || hasErr) stopped = true;
+          break;
+        }
+        var slice = stdinScratch.subdataWithRange($.NSMakeRange(0, n));
+        var chunk = $.NSString.alloc.initWithDataEncoding(slice, $.NSUTF8StringEncoding);
+        if (chunk) {
+          stdinLineBuf += unwrapStr(chunk);
+        }
+      } else if (hasErr) {
         stopped = true;
         break;
-      }
-      if (n < 0) {
-        // EAGAIN on non-blocking pipe: no more bytes queued right now.
+      } else {
         break;
-      }
-      var slice = stdinScratch.subdataWithRange($.NSMakeRange(0, n));
-      var chunk = $.NSString.alloc.initWithDataEncoding(slice, $.NSUTF8StringEncoding);
-      if (chunk) {
-        stdinLineBuf += unwrapStr(chunk);
       }
     }
 
@@ -583,13 +639,13 @@ if (typeof ObjC.bindFunction === 'function') {
 
   function run() {
     var selfPid = readSelfPid();
-    initNonBlockingStdin();
+    initStdinPoll();
 
     var prev = '';
     var stableTicks = 0;
 
     while (!stopped) {
-      if (!stdinNonBlocking && isParentGone()) {
+      if (!stdinPollReady && isParentGone()) {
         stopped = true;
         break;
       }

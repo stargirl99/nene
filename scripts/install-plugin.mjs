@@ -46,8 +46,9 @@ const posixExecExts = new Set(['.py', '.sh']);
 
 function copyPlatformDir(srcDir, dstDir) {
   if (!fs.existsSync(srcDir)) return;
-  fs.mkdirSync(dstDir, { recursive: true });
+  let dstCreated = false;
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.name === '__pycache__') continue;
     const srcPath = path.join(srcDir, entry.name);
     const dstPath = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
@@ -57,6 +58,10 @@ function copyPlatformDir(srcDir, dstDir) {
     if (!entry.isFile()) continue;
     const ext = path.extname(entry.name).toLowerCase();
     if (!platformRuntimeExts.has(ext)) continue;
+    if (!dstCreated) {
+      fs.mkdirSync(dstDir, { recursive: true });
+      dstCreated = true;
+    }
     fs.copyFileSync(srcPath, dstPath);
     if (process.platform !== 'win32' && posixExecExts.has(ext)) {
       try {

@@ -2035,6 +2035,7 @@ function handleUiaScan(scan) {
   if (!scan?.win) return;
   if (!lastTrack?.focused || lastTrack?.minimized) return;
   if (scan.hwnd && activeStageHwnd && scan.hwnd !== activeStageHwnd) return;
+  if (!scan.hwnd && scan.kind && activeStageKind && scan.kind !== activeStageKind) return;
   const scale = uiaScaleForScan(scan, screen, process.platform);
   const targetKind = scan.kind === 'app' || activeStageKind === 'app' ? 'app' : 'ide';
   const raw = classifyUia(scan.els, scan.win, DEFAULT_UIA_RULES, scale, { targetKind });

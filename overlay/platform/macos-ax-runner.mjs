@@ -66,6 +66,7 @@ function pruneStaleBinaries(binDir, keepName) {
 export function resolveMacAxBinary({
   scriptPath,
   dataDir,
+  platform = process.platform,
   execFileSyncFn = execFileSync,
   existsSync = fs.existsSync,
 } = {}) {
@@ -85,6 +86,15 @@ export function resolveMacAxBinary({
 
   if (existsSync(binPath)) {
     return { binPath };
+  }
+
+  // On macOS, /usr/bin/swiftc is a shim that pops up a GUI install prompt if CLT are missing.
+  if (platform === 'darwin') {
+    try {
+      execFileSyncFn('xcode-select', ['-p'], { stdio: 'ignore', timeout: 2000 });
+    } catch {
+      return null;
+    }
   }
 
   try {

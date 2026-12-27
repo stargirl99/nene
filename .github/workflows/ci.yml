@@ -29,6 +29,6 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 -B -m py_compile overlay/platform/linux-x11-tracker.py overlay/platform/linux-atspi-tracker.py
 
-      - name: Typecheck macOS Swift AX helper
+      - name: Compile macOS Swift AX helper
         if: runner.os == 'macOS'
-        run: swiftc -typecheck -framework AppKit -framework ApplicationServices overlay/platform/macos-ax-helper.swift
+        run: swiftc -O -framework AppKit -framework ApplicationServices overlay/platform/macos-ax-helper.swift -o "${RUNNER_TEMP}/muka-mac-ax"

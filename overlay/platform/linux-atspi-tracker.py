@@ -434,12 +434,12 @@ def scan_foreground(backend, proc_cache, max_depth=24, max_nodes=1400):
     found = find_focused_antigravity_window(backend, proc_cache)
     if not found:
         return None
-    win, kind, pid, win_rect = found
+    win, kind, _pid, win_rect = found
     win_l, win_t, win_w, win_h = win_rect
     els = walk_tree(backend, win, win_rect, max_depth=max_depth, max_nodes=max_nodes)
     return {
         "coordSpace": "physical",
-        "hwnd": pid if pid > 0 else 1,
+        "hwnd": 0,
         "kind": kind,
         "win": {"x": win_l, "y": win_t, "width": win_w, "height": win_h},
         "els": els,
