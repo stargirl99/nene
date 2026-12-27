@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { BrowserWindow } from 'electron';
+import { applyAlwaysOnTop, platformOverlayWindowOpts } from './platform/electron-window.mjs';
 
 export function createDockWindow({ root, preloadPath, initialBounds }) {
   const dock = new BrowserWindow({
@@ -21,6 +22,7 @@ export function createDockWindow({ root, preloadPath, initialBounds }) {
     alwaysOnTop: true,
     show: false,
     backgroundColor: '#00000000',
+    ...platformOverlayWindowOpts(),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -28,7 +30,7 @@ export function createDockWindow({ root, preloadPath, initialBounds }) {
     },
   });
 
-  dock.setAlwaysOnTop(true, 'pop-up-menu');
+  applyAlwaysOnTop(dock);
   dock.loadFile(path.join(root, 'dist', 'dock.html'));
   return dock;
 }

@@ -70,7 +70,18 @@ import { createDockWindow } from './dock-window.mjs';
 import { focusAntigravity, setFocusTracker } from './focus.mjs';
 import { createGitDirtyPoller, watchGit } from './git-watch.mjs';
 import { createMomentum, longRunningMs } from './momentum.mjs';
+import { formatAccelLabel } from './platform/common.mjs';
 import { trackToDipRect, uiaScaleForScan } from './platform/coords.mjs';
+import {
+  applyAlwaysOnTop,
+  applyAppPlatformFlags,
+  applyAppReadyPlatform,
+  isCursorInGrabZone,
+  platformOverlayWindowOpts,
+  resolveWaylandFallbackBounds,
+  supportsForwardClickThrough,
+  trayIconSize,
+} from './platform/electron-window.mjs';
 import { DEFAULT_PREFS, loadPrefs, mergePrefs, savePrefs } from './prefs.mjs';
 import {
   createPresenceDebouncer,
@@ -116,8 +127,8 @@ const __dirname = path.dirname(__filename);
 const root = path.resolve(__dirname, '..');
 const dataDir = resolveDataDir();
 
+applyAppPlatformFlags(app, process.platform, { aumid: APP_USER_MODEL_ID });
 if (process.platform === 'win32') {
-  app.setAppUserModelId(APP_USER_MODEL_ID);
   registerToastIdentity({ dataDir });
 }
 
@@ -515,7 +526,7 @@ function resolveToastIconForMood(mood = 'idle') {
 function updateTrayIcon(img) {
   if (!tray || tray.isDestroyed() || !img) return;
   try {
-    tray.setImage(img.resize({ width: 32, height: 32 }));
+    tray.setImage(img.resize(trayIconSize()));
   } catch {
     // ignore tray icon resize issues
   }
@@ -570,11 +581,14 @@ function rebuildTrayMenu(force = false) {
           },
         ];
 
+  const toggleAccel = formatAccelLabel('Ctrl+Alt+N');
+  const focusAccel = formatAccelLabel('Ctrl+Alt+F');
+
   const menu = Menu.buildFromTemplate([
     { label: `Nene & Muka (lv ${lv} · ${st})`, enabled: false },
     { type: 'separator' },
     {
-      label: userHidden ? 'Show Overlay (Ctrl+Alt+N)' : 'Hide Overlay (Ctrl+Alt+N)',
+      label: userHidden ? `Show Overlay (${toggleAccel})` : `Hide Overlay (${toggleAccel})`,
       click: () => {
         userHidden = !userHidden;
         evaluatePresence(true);
@@ -645,7 +659,7 @@ function rebuildTrayMenu(force = false) {
     },
     { type: 'separator' },
     {
-      label: 'Focus Antigravity IDE (Ctrl+Alt+F)',
+      label: `Focus Antigravity IDE (${focusAccel})`,
       click: () => {
         void focusAntigravity();
       },
@@ -665,7 +679,7 @@ function createTray() {
   if (tray && !tray.isDestroyed()) return;
   try {
     const baseImg = toastIcon
-      ? toastIcon.resize({ width: 32, height: 32 })
+      ? toastIcon.resize(trayIconSize())
       : nativeImage.createEmpty();
     tray = new Tray(baseImg);
     lastTrayMenuSig = '';
@@ -1647,7 +1661,10 @@ function startWindowTransfer(info) {
 
 function syncStageBounds(info) {
   if (!win || win.isDestroyed() || !info || !info.found || info.minimized) return;
-  const targetBounds = trackToDipRect(info, screen, process.platform);
+  const targetBounds =
+    info.waylandFallback && (!info.width || !info.height)
+      ? resolveWaylandFallbackBounds(info, screen)
+      : trackToDipRect(info, screen, process.platform);
   if (!targetBounds) return;
 
   if (info.hwnd) activeStageHwnd = info.hwnd;
@@ -1733,7 +1750,7 @@ function finishShowStage() {
     const wasHidden = !win.isVisible();
     if (wasHidden) {
       win.showInactive();
-      win.setAlwaysOnTop(true, 'pop-up-menu');
+      applyAlwaysOnTop(win);
       setWinIgnoreMouse(winIgnoreMouse, true, 'show-stage', true);
       lastPolledCursor = null;
     }
@@ -1759,7 +1776,7 @@ function finishShowDock() {
     positionDockForCursor(false);
     if (!dockWin.isVisible()) {
       dockWin.showInactive();
-      dockWin.setAlwaysOnTop(true, 'pop-up-menu');
+      applyAlwaysOnTop(dockWin);
     }
     dockWin.webContents.send('muka:dock-enter');
     pushState(true);
@@ -2107,7 +2124,11 @@ function setWinIgnoreMouse(ignore, syncRenderer = false, reason = '', forceApply
   winIgnoreMouse = want;
   if (changed || forceApply) {
     if (want) {
-      win.setIgnoreMouseEvents(true, { forward: true });
+      if (supportsForwardClickThrough()) {
+        win.setIgnoreMouseEvents(true, { forward: true });
+      } else {
+        win.setIgnoreMouseEvents(true);
+      }
     } else {
       win.setIgnoreMouseEvents(false);
     }
@@ -2168,11 +2189,15 @@ function sendStageCursor(force = false) {
     const rx = Math.round(pt.x - b.x);
     const ry = Math.round(pt.y - b.y);
     const inside = rx >= 0 && ry >= 0 && rx <= b.width && ry <= b.height;
-    const inZone =
-      inside &&
-      (cursorInGrabZone
-        ? pointInBox(rx, ry, actorBox, GRAB_ZONE_EXIT_EXTRA)
-        : pointInBox(rx, ry, actorBox, 0));
+    const inZone = isCursorInGrabZone({
+      rx,
+      ry,
+      inside,
+      cursorInGrabZone,
+      actorBox,
+      interactiveBoxes,
+      exitExtra: GRAB_ZONE_EXIT_EXTRA,
+    });
     setGrabZone(inZone);
 
     const nearHot = isDraggingInMain || (inside && pointNearInteractive(rx, ry, CURSOR_HALO_PAD));
@@ -2336,6 +2361,7 @@ function cleanup() {
 }
 
 function createWindow() {
+  applyAppReadyPlatform(app);
   writePidFile();
   const primary = screen.getPrimaryDisplay();
   const workArea = primary.workArea;
@@ -2360,6 +2386,7 @@ function createWindow() {
     alwaysOnTop: true,
     show: false,
     backgroundColor: '#00000000',
+    ...platformOverlayWindowOpts(),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -2374,7 +2401,7 @@ function createWindow() {
     width: workArea.width,
     height: workArea.height,
   };
-  win.setAlwaysOnTop(true, 'pop-up-menu');
+  applyAlwaysOnTop(win);
   setWinIgnoreMouse(true, false, 'init', true);
   win.loadFile(path.join(root, 'dist', 'overlay.html'));
 
@@ -2443,7 +2470,7 @@ function createWindow() {
     menuGraceUntil = 0;
     try {
       win.setFocusable(isCalibrating);
-      win.setAlwaysOnTop(true, 'pop-up-menu');
+      applyAlwaysOnTop(win);
       if (!isCalibrating) {
         setWinIgnoreMouse(true, true, 'blur', true);
       }
@@ -2700,7 +2727,7 @@ ipcMain.on('muka:set-calibrating', (_e, active) => {
       menuGraceUntil = currentPresence === 'stage' ? Date.now() + 900 : 0;
       if (win.isFocused()) win.blur();
       win.setFocusable(false);
-      win.setAlwaysOnTop(true, 'pop-up-menu');
+      applyAlwaysOnTop(win);
       setWinIgnoreMouse(true, true, 'calib-end', true);
       if (currentPresence === 'stage' && activeStageHwnd && lastTrack?.found && !lastTrack?.minimized) {
         void tracker?.focus?.(activeStageHwnd);
@@ -2737,7 +2764,7 @@ ipcMain.on('muka:set-menu-focus', (e, payload) => {
         win.blur();
       }
       win.setFocusable(false);
-      win.setAlwaysOnTop(true, 'pop-up-menu');
+      applyAlwaysOnTop(win);
       setWinIgnoreMouse(true, true, 'menu-close', true);
       if (
         wasOpen &&

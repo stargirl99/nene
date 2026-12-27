@@ -24,7 +24,8 @@ export function createStreamWindow({ root, preloadPath, streamBg = 'transparent'
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
-    skipTaskbar: true,
+    // Keep stream window visible to Linux X11/Wayland OBS window capture pickers.
+    skipTaskbar: process.platform !== 'linux',
     alwaysOnTop: false,
     show: true,
     // Keep native background transparent so CSS can switch transparent / chroma / dark cleanly on Windows.
