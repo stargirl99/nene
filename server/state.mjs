@@ -1099,7 +1099,11 @@ export function loadSnapshot(dataDir, opts = {}) {
     if (savedIno) {
       try {
         const prevStat = fs.statSync(prevPath, { bigint: true });
-        if (String(prevStat.ino) !== savedIno) {
+        const prevBirth = Number(prevStat.birthtimeMs);
+        const prevSize = Number(prevStat.size);
+        const prevInoDiff = String(prevStat.ino) !== savedIno;
+        const prevBirthDiff = savedBirth > 0 && prevBirth > 0 && Math.abs(prevBirth - savedBirth) > 2;
+        if (prevInoDiff || prevBirthDiff || prevSize < cursor) {
           prevStart = 0;
         }
       } catch {

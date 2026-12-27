@@ -360,15 +360,15 @@ test('loadSnapshot replays prevPath from offset 0 when prevPath inode differs fr
     const first = loadSnapshot(dir);
     assert.equal(first.state.stats.toolsObserved, 1);
 
-    // Simulate double rotation: savedIno points to an older file now gone, prevPath is a brand-new file with events at offset 0.
+    // Simulate double rotation: create prevPath before unlinking curPath so Linux ext4/tmpfs does not reuse curPath's inode.
     const curPath = path.join(dir, EVENTS_FILE);
     const prevPath = path.join(dir, EVENTS_PREV_FILE);
-    fs.unlinkSync(curPath);
     fs.writeFileSync(
       prevPath,
       JSON.stringify({ v: 1, ts: 2000, kind: 'tool_pre', conv: 'c1', tool: 'edit_file', args: { Path: 'b.ts', Target: 'a', Replacement: 'b' } }) + '\n',
       'utf8'
     );
+    fs.unlinkSync(curPath);
     appendEvent(dir, { v: 1, ts: 3000, kind: 'stop', conv: 'c1', reason: 'NO_TOOL_CALL' });
 
     const second = loadSnapshot(dir);
