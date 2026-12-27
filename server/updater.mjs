@@ -68,16 +68,37 @@ function readVersionFromDir(dir) {
   return '';
 }
 
-function resolveElectronPathFromRepo(repoRoot) {
+export function resolveElectronPathFromRepo(repoRoot, platform = process.platform) {
   if (!repoRoot) return '';
-  const bin = path.join(
-    repoRoot,
-    'node_modules',
-    'electron',
-    'dist',
-    process.platform === 'win32' ? 'electron.exe' : 'electron'
-  );
+  const rel =
+    platform === 'win32'
+      ? ['node_modules', 'electron', 'dist', 'electron.exe']
+      : platform === 'darwin'
+        ? ['node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron']
+        : ['node_modules', 'electron', 'dist', 'electron'];
+  const bin = path.join(repoRoot, ...rel);
   return fs.existsSync(bin) ? bin : '';
+}
+
+export function inferRepoRootFromElectronPath(electronPath) {
+  if (typeof electronPath !== 'string') return '';
+  const trimmed = electronPath.trim();
+  if (!trimmed) return '';
+  const isWinStyle = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.includes('\\');
+  const isPosixAbs = !isWinStyle && trimmed.startsWith('/');
+  const pathApi = isWinStyle ? path.win32 : isPosixAbs ? path.posix : path;
+  const normalized = isWinStyle || isPosixAbs ? pathApi.normalize(trimmed) : pathApi.resolve(trimmed);
+  let cur = pathApi.dirname(normalized);
+  while (cur) {
+    const base = pathApi.basename(cur);
+    const parent = pathApi.dirname(cur);
+    if (base === 'node_modules') {
+      return parent && parent !== cur ? parent : '';
+    }
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return '';
 }
 
 export function resolveRepoContext(appRoot) {
@@ -94,8 +115,9 @@ export function resolveRepoContext(appRoot) {
     candidates.push(cleanRoot);
   }
   if (electronPath) {
-    // launcher.json points at <repo>/node_modules/electron/dist/electron(.exe)
-    candidates.push(path.resolve(path.dirname(electronPath), '..', '..', '..'));
+    // Walk up past node_modules to handle both 3-level win/linux paths and 6-level macOS .app bundles.
+    const inferred = inferRepoRootFromElectronPath(electronPath);
+    if (inferred) candidates.push(inferred);
   }
 
   let repoRoot = '';

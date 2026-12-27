@@ -115,14 +115,61 @@ for ($i = 0; $i -lt 25; $i++) {
   child.on('close', done);
 }
 
-function findBrowser() {
-  const candidates = [
-    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft\\Edge\\Application\\msedge.exe'),
-    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft\\Edge\\Application\\msedge.exe'),
-    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
-    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
-  ];
-  return candidates.find((p) => fs.existsSync(p)) || '';
+export function findBrowser({ platform = process.platform, env = process.env, existsSync = fs.existsSync } = {}) {
+  if (platform === 'win32') {
+    const candidates = [
+      path.win32.join(env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft\\Edge\\Application\\msedge.exe'),
+      path.win32.join(env.ProgramFiles || 'C:\\Program Files', 'Microsoft\\Edge\\Application\\msedge.exe'),
+      path.win32.join(env.ProgramFiles || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
+      path.win32.join(env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
+    ];
+    return candidates.find((p) => existsSync(p)) || '';
+  }
+
+  if (platform === 'darwin') {
+    const home = typeof env.HOME === 'string' ? env.HOME.trim() : '';
+    const roots = ['/Applications'];
+    if (home) roots.push(path.posix.join(home, 'Applications'));
+    const macApps = [
+      'Google Chrome.app/Contents/MacOS/Google Chrome',
+      'Chromium.app/Contents/MacOS/Chromium',
+      'Brave Browser.app/Contents/MacOS/Brave Browser',
+      'Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ];
+    for (const rel of macApps) {
+      for (const appRoot of roots) {
+        const candidate = path.posix.join(appRoot, rel);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+    return '';
+  }
+
+  if (platform === 'linux') {
+    const pathDirs = String(env.PATH || '')
+      .split(':')
+      .map((d) => d.trim())
+      .filter(Boolean);
+    const dirs = Array.from(new Set([...pathDirs, '/usr/bin', '/usr/local/bin', '/snap/bin']));
+    const linuxBrowsers = [
+      'google-chrome',
+      'google-chrome-stable',
+      'chromium',
+      'chromium-browser',
+      'brave-browser',
+      'microsoft-edge',
+      'microsoft-edge-stable',
+    ];
+    for (const name of linuxBrowsers) {
+      for (const dir of dirs) {
+        const candidate = path.posix.join(dir, name);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+    return '';
+  }
+
+  return '';
 }
 
 export function isAllowedLoopbackRequest(headers, boundPort) {
@@ -473,6 +520,21 @@ if (isDirectRun) {
 
     const browser = findBrowser();
     if (!browser) {
+      if (process.platform === 'darwin' || process.platform === 'linux') {
+        const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+        const child = spawn(opener, [targetUrl], { stdio: 'ignore', detached: true });
+        child.on('error', (err) => {
+          console.error(`Failed to launch ${opener}: ${err?.message || err}`);
+        });
+        child.unref();
+        setInterval(() => {
+          if (everConnected && Date.now() - lastClientPing > 8000) {
+            httpServer.close();
+            process.exit(0);
+          }
+        }, 3000).unref();
+        return;
+      }
       console.error('Could not locate Microsoft Edge or Google Chrome. Open the URL above manually.');
       return;
     }

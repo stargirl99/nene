@@ -41,6 +41,42 @@ function readPackageVersion() {
 const dirsToCopy = ['server', 'hooks', 'dist', 'assets'];
 const filesToCopy = ['plugin.json', 'mcp_config.json', 'hooks.json', 'README.md'];
 const overlayRuntimeExts = new Set(['.mjs', '.cjs', '.ps1']);
+const platformRuntimeExts = new Set(['.mjs', '.js', '.py', '.swift', '.sh', '.ps1']);
+const posixExecExts = new Set(['.py', '.sh']);
+
+function copyPlatformDir(srcDir, dstDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyPlatformDir(srcPath, dstPath);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const ext = path.extname(entry.name).toLowerCase();
+    if (!platformRuntimeExts.has(ext)) continue;
+    fs.copyFileSync(srcPath, dstPath);
+    if (process.platform !== 'win32' && posixExecExts.has(ext)) {
+      try {
+        fs.chmodSync(dstPath, 0o755);
+      } catch {
+        // ignore chmod failures on restricted filesystems
+      }
+    }
+  }
+}
+
+function resolveFallbackElectronBin(repoRoot, platform = process.platform) {
+  if (platform === 'win32') {
+    return path.join(repoRoot, 'node_modules', 'electron', 'dist', 'electron.exe');
+  }
+  if (platform === 'darwin') {
+    return path.join(repoRoot, 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron');
+  }
+  return path.join(repoRoot, 'node_modules', 'electron', 'dist', 'electron');
+}
 
 fs.mkdirSync(pluginDir, { recursive: true });
 
@@ -69,6 +105,7 @@ for (const entry of fs.readdirSync(overlaySrc, { withFileTypes: true })) {
   if (!overlayRuntimeExts.has(path.extname(entry.name).toLowerCase())) continue;
   fs.copyFileSync(path.join(overlaySrc, entry.name), path.join(overlayDst, entry.name));
 }
+copyPlatformDir(path.join(overlaySrc, 'platform'), path.join(overlayDst, 'platform'));
 
 // Copy shared runtime .mjs modules imported by unbundled overlay/server scripts (e.g. wardrobe-palettes.mjs, appearance.mjs).
 const sharedSrc = path.join(root, 'ui-shared');
@@ -94,13 +131,7 @@ try {
   // handled below
 }
 if (!electronPath) {
-  const directBin = path.join(
-    root,
-    'node_modules',
-    'electron',
-    'dist',
-    process.platform === 'win32' ? 'electron.exe' : 'electron'
-  );
+  const directBin = resolveFallbackElectronBin(root, process.platform);
   if (fs.existsSync(directBin)) {
     electronPath = directBin;
   }

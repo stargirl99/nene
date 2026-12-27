@@ -10,8 +10,10 @@ import {
   checkForUpdates,
   createUpdateController,
   getInitialUpdateStatus,
+  inferRepoRootFromElectronPath,
   isValidBranchName,
   parseGitHubOwnerRepo,
+  resolveElectronPathFromRepo,
   resolveRepoContext,
 } from '../server/updater.mjs';
 
@@ -154,6 +156,65 @@ test('resolveRepoContext locates repo from direct checkout, launcher repoRoot, o
     const noGit = resolveRepoContext(isolated);
     assert.equal(noGit.canApply, false);
     assert.equal(noGit.installedVersion, '0.9.0-beta.1');
+  } finally {
+    rmDirSafe(base);
+  }
+});
+
+test('resolveElectronPathFromRepo and inferRepoRootFromElectronPath support macOS .app bundle depth and Linux/Windows paths', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'muka-mac-ctx-'));
+  try {
+    const repo = path.join(base, 'repo');
+    const plugin = path.join(base, 'plugin');
+    const macElectron = path.join(
+      repo,
+      'node_modules',
+      'electron',
+      'dist',
+      'Electron.app',
+      'Contents',
+      'MacOS',
+      'Electron'
+    );
+    const linuxElectron = path.join(repo, 'node_modules', 'electron', 'dist', 'electron');
+    const winElectron = path.join(repo, 'node_modules', 'electron', 'dist', 'electron.exe');
+
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.mkdirSync(path.dirname(macElectron), { recursive: true });
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.writeFileSync(macElectron, 'stub', 'utf8');
+    fs.writeFileSync(linuxElectron, 'stub', 'utf8');
+    fs.writeFileSync(winElectron, 'stub', 'utf8');
+
+    // Legacy launcher.json pointing into 6-level macOS .app bundle resolves repoRoot
+    fs.writeFileSync(
+      path.join(plugin, 'launcher.json'),
+      JSON.stringify({ electronPath: macElectron, mainPath: path.join(plugin, 'overlay', 'main.mjs') }),
+      'utf8'
+    );
+    const macCtx = resolveRepoContext(plugin);
+    assert.equal(macCtx.repoRoot, repo);
+    assert.equal(macCtx.canApply, true);
+    assert.equal(macCtx.runningFromPlugin, true);
+
+    assert.equal(resolveElectronPathFromRepo(repo, 'darwin'), macElectron);
+    assert.equal(resolveElectronPathFromRepo(repo, 'linux'), linuxElectron);
+    assert.equal(resolveElectronPathFromRepo(repo, 'win32'), winElectron);
+    assert.equal(resolveElectronPathFromRepo(plugin, 'darwin'), '');
+
+    assert.equal(
+      inferRepoRootFromElectronPath('/Users/alice/nene/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),
+      '/Users/alice/nene'
+    );
+    assert.equal(
+      inferRepoRootFromElectronPath('/home/alice/nene/node_modules/electron/dist/electron'),
+      '/home/alice/nene'
+    );
+    assert.equal(
+      inferRepoRootFromElectronPath('C:\\Projects\\nene\\node_modules\\electron\\dist\\electron.exe'),
+      'C:\\Projects\\nene'
+    );
+    assert.equal(inferRepoRootFromElectronPath('/Applications/Electron.app/Contents/MacOS/Electron'), '');
   } finally {
     rmDirSafe(base);
   }

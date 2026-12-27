@@ -453,3 +453,95 @@ test('findEditorLaunchSpec respects targetKind (app vs ide) on Windows and macOS
   });
   assert.equal(macSpec.command, macAppBin);
 });
+
+test('findEditorLaunchSpec resolves macOS ~/Applications, POSIX PATH, and fallback', () => {
+  const userIdeBin = '/Users/alice/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide';
+  const userSpec = findEditorLaunchSpec({
+    platform: 'darwin',
+    env: { HOME: '/Users/alice', PATH: '' },
+    existsSync: (p) => p === userIdeBin,
+  });
+  assert.equal(userSpec.command, userIdeBin);
+  assert.equal(userSpec.isCmd, false);
+
+  // Resolves CLI symlink from POSIX PATH when no .app bundle is present
+  const pathIdeBin = '/usr/local/bin/antigravity-ide';
+  const pathSpec = findEditorLaunchSpec({
+    platform: 'darwin',
+    env: { HOME: '/Users/alice', PATH: '/opt/homebrew/bin:/usr/local/bin' },
+    existsSync: (p) => p === pathIdeBin,
+  });
+  assert.equal(pathSpec.command, pathIdeBin);
+
+  // Respects targetKind === 'app' on POSIX PATH
+  const pathAppBin = '/opt/homebrew/bin/antigravity';
+  const pathAppSpec = findEditorLaunchSpec({
+    platform: 'darwin',
+    targetKind: 'app',
+    env: { HOME: '/Users/alice', PATH: '/opt/homebrew/bin:/usr/local/bin' },
+    existsSync: (p) => p === pathIdeBin || p === pathAppBin,
+  });
+  assert.equal(pathAppSpec.command, pathAppBin);
+
+  // Falls back cleanly when no bundle or PATH binary is found
+  const fallbackSpec = findEditorLaunchSpec({
+    platform: 'darwin',
+    targetKind: 'app',
+    env: { HOME: '/Users/alice', PATH: '' },
+    existsSync: () => false,
+  });
+  assert.equal(fallbackSpec.command, 'antigravity');
+});
+
+test('findEditorLaunchSpec resolves Linux POSIX PATH, standard install paths, and code fallback', () => {
+  const pathIde = '/usr/local/bin/antigravity-ide';
+  const pathApp = '/usr/bin/antigravity';
+
+  const fromPath = findEditorLaunchSpec({
+    platform: 'linux',
+    env: { HOME: '/home/alice', PATH: '/usr/local/bin:/usr/bin' },
+    existsSync: (p) => p === pathIde || p === pathApp,
+  });
+  assert.equal(fromPath.command, pathIde);
+
+  const appFromPath = findEditorLaunchSpec({
+    platform: 'linux',
+    targetKind: 'app',
+    env: { HOME: '/home/alice', PATH: '/usr/local/bin:/usr/bin' },
+    existsSync: (p) => p === pathIde || p === pathApp,
+  });
+  assert.equal(appFromPath.command, pathApp);
+
+  // Standard /opt and ~/.local/bin install paths when PATH has no match
+  const optIde = '/opt/antigravity-ide/antigravity-ide';
+  const fromOpt = findEditorLaunchSpec({
+    platform: 'linux',
+    env: { HOME: '/home/alice', PATH: '/usr/local/bin:/usr/bin' },
+    existsSync: (p) => p === optIde,
+  });
+  assert.equal(fromOpt.command, optIde);
+
+  const localBinIde = '/home/alice/.local/bin/antigravity-ide';
+  const fromLocalBin = findEditorLaunchSpec({
+    platform: 'linux',
+    env: { HOME: '/home/alice', PATH: '' },
+    existsSync: (p) => p === localBinIde,
+  });
+  assert.equal(fromLocalBin.command, localBinIde);
+
+  // Falls back to code on PATH or standard install path when Antigravity is absent
+  const codePath = '/usr/bin/code';
+  const fromCode = findEditorLaunchSpec({
+    platform: 'linux',
+    env: { HOME: '/home/alice', PATH: '/usr/local/bin:/usr/bin' },
+    existsSync: (p) => p === codePath,
+  });
+  assert.equal(fromCode.command, codePath);
+
+  const fallback = findEditorLaunchSpec({
+    platform: 'linux',
+    env: { HOME: '/home/alice', PATH: '' },
+    existsSync: () => false,
+  });
+  assert.equal(fallback.command, 'antigravity-ide');
+});

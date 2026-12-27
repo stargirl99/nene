@@ -165,6 +165,23 @@ function resolveOnWinPath(names, env, existsSync) {
   return '';
 }
 
+function resolveOnPosixPath(names, env, existsSync) {
+  const rawPath = env.PATH || '';
+  if (!rawPath) return '';
+  const dirs = rawPath
+    .split(':')
+    .map((d) => d.trim())
+    .filter(Boolean);
+
+  for (const name of names) {
+    for (const dir of dirs) {
+      const candidate = path.posix.join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return '';
+}
+
 function defaultWhereSync(name) {
   try {
     const res = spawnSync('where.exe', [name], {
@@ -332,21 +349,71 @@ export function findEditorLaunchSpec(opts = {}) {
     return finish(null);
   }
 
+  const posixCandidates = targetKind === 'app' ? WIN_APP_EDITOR_CANDIDATES : WIN_EDITOR_CANDIDATES;
+  const homeDir = typeof env.HOME === 'string' ? env.HOME.trim() : '';
+
   if (platform === 'darwin') {
-    const macBins =
+    const macRoots = ['/Applications'];
+    if (homeDir) macRoots.push(path.posix.join(homeDir, 'Applications'));
+    const macRelBins =
       targetKind === 'app'
         ? [
-            '/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity',
-            '/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide',
-            '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
+            'Antigravity.app/Contents/Resources/app/bin/antigravity',
+            'Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide',
+            'Visual Studio Code.app/Contents/Resources/app/bin/code',
           ]
         : [
-            '/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide',
-            '/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity',
-            '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
+            'Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide',
+            'Antigravity.app/Contents/Resources/app/bin/antigravity',
+            'Visual Studio Code.app/Contents/Resources/app/bin/code',
           ];
-    for (const bin of macBins) {
-      if (existsSync(bin)) return finish({ command: bin, prefixArgs: [], extraEnv: null, isCmd: false });
+    for (const rel of macRelBins) {
+      for (const root of macRoots) {
+        const bin = path.posix.join(root, rel);
+        if (existsSync(bin)) {
+          return finish({ command: bin, prefixArgs: [], extraEnv: null, isCmd: false });
+        }
+      }
+    }
+    const fromPath = resolveOnPosixPath(posixCandidates, env, existsSync);
+    if (fromPath) {
+      return finish({ command: fromPath, prefixArgs: [], extraEnv: null, isCmd: false });
+    }
+  }
+
+  if (platform === 'linux') {
+    const fromPath = resolveOnPosixPath(posixCandidates, env, existsSync);
+    if (fromPath) {
+      return finish({ command: fromPath, prefixArgs: [], extraEnv: null, isCmd: false });
+    }
+    const localIde = homeDir ? [path.posix.join(homeDir, '.local/bin/antigravity-ide')] : [];
+    const localApp = homeDir ? [path.posix.join(homeDir, '.local/bin/antigravity')] : [];
+    const linuxBins =
+      targetKind === 'app'
+        ? [
+            '/opt/antigravity/bin/antigravity',
+            '/opt/antigravity/antigravity',
+            ...localApp,
+            '/opt/antigravity-ide/bin/antigravity-ide',
+            '/opt/antigravity-ide/antigravity-ide',
+            ...localIde,
+            '/usr/share/code/bin/code',
+            '/usr/bin/code',
+          ]
+        : [
+            '/opt/antigravity-ide/bin/antigravity-ide',
+            '/opt/antigravity-ide/antigravity-ide',
+            '/opt/antigravity/bin/antigravity',
+            '/opt/antigravity/antigravity',
+            ...localIde,
+            ...localApp,
+            '/usr/share/code/bin/code',
+            '/usr/bin/code',
+          ];
+    for (const bin of linuxBins) {
+      if (existsSync(bin)) {
+        return finish({ command: bin, prefixArgs: [], extraEnv: null, isCmd: false });
+      }
     }
   }
 

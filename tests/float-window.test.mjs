@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createFloatServer,
+  findBrowser,
   isAllowedLoopbackRequest,
   readJsonBody,
 } from '../scripts/float-window.mjs';
@@ -375,4 +376,78 @@ test('createFloatServer exposes GET /api/agent-detail and hydrates swarm + usage
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('findBrowser locates Chromium/Edge/Brave across Windows, macOS, and Linux', () => {
+  // Windows
+  const winEdge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  assert.equal(
+    findBrowser({
+      platform: 'win32',
+      env: { 'ProgramFiles(x86)': 'C:\\Program Files (x86)', ProgramFiles: 'C:\\Program Files' },
+      existsSync: (p) => p === winEdge,
+    }),
+    winEdge
+  );
+  assert.equal(
+    findBrowser({ platform: 'win32', env: {}, existsSync: () => false }),
+    ''
+  );
+
+  // macOS /Applications and ~/Applications
+  const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  assert.equal(
+    findBrowser({
+      platform: 'darwin',
+      env: { HOME: '/Users/alice' },
+      existsSync: (p) => p === macChrome,
+    }),
+    macChrome
+  );
+  const macUserBrave = '/Users/alice/Applications/Brave Browser.app/Contents/MacOS/Brave Browser';
+  assert.equal(
+    findBrowser({
+      platform: 'darwin',
+      env: { HOME: '/Users/alice' },
+      existsSync: (p) => p === macUserBrave,
+    }),
+    macUserBrave
+  );
+  const macEdge = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+  assert.equal(
+    findBrowser({
+      platform: 'darwin',
+      env: { HOME: '/Users/alice' },
+      existsSync: (p) => p === macEdge,
+    }),
+    macEdge
+  );
+  assert.equal(
+    findBrowser({ platform: 'darwin', env: { HOME: '/Users/alice' }, existsSync: () => false }),
+    ''
+  );
+
+  // Linux PATH and standard directories
+  const linuxChrome = '/usr/local/bin/google-chrome';
+  assert.equal(
+    findBrowser({
+      platform: 'linux',
+      env: { PATH: '/usr/local/bin:/usr/bin' },
+      existsSync: (p) => p === linuxChrome,
+    }),
+    linuxChrome
+  );
+  const snapChromium = '/snap/bin/chromium';
+  assert.equal(
+    findBrowser({
+      platform: 'linux',
+      env: { PATH: '' },
+      existsSync: (p) => p === snapChromium,
+    }),
+    snapChromium
+  );
+  assert.equal(
+    findBrowser({ platform: 'linux', env: { PATH: '/usr/bin' }, existsSync: () => false }),
+    ''
+  );
 });
