@@ -97,16 +97,23 @@ All surfaces read one local append-only event log (`events.jsonl`), share prefer
 
 ### Requirements
 
-- **OS:** Windows 10/11, macOS 13+, or Linux (X11 or Wayland).
+- **OS:** Windows 10/11, macOS 13+ (Apple Silicon or Intel), or Linux (X11 or Wayland).
 - **Node.js:** v20+ (v22/v24 recommended; `npm test` runs cleanly on Node 20 via `scripts/run-tests.mjs` using the bundled Electron Node runtime for `.ts` imports). Zero native npm dependencies.
 - **Antigravity:** Antigravity IDE and/or Antigravity App with local plugin support (`%USERPROFILE%\.gemini\config\plugins\` on Windows; `~/.gemini/config/plugins/` on macOS and Linux).
 
-### Platform Notes
+### Platform Support Matrix
 
-- **macOS:** Window tracking works out of the box via JXA (`osascript`). Granting **Accessibility** permission to Electron/Terminal (**System Settings -> Privacy & Security -> Accessibility**) enables interior pane climbing and AX approval detection via the cached Swift helper (`swiftc` from Xcode Command Line Tools); without it, window tracking and manual **calibrate** work without prompts.
-- **Linux (X11 & Wayland):** Transparent overlays require a running desktop compositor. X11 uses built-in Python 3 + `libX11` (optional `python3-gi` + `gir1.2-atspi-2.0` enables AT-SPI2 pane scanning). Wayland supports full window tracking and focus via compositor IPC on **Hyprland** (`hyprctl`) and **Sway** (`swaymsg`), and runs in pinned desktop/dock fallback mode on **GNOME** and **KDE** Wayland.
+| Capability | Windows 10/11 | macOS 13+ | Linux (X11) | Linux (Wayland: Hyprland / Sway) | Linux (Wayland: GNOME / KDE) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Window tracking & transfer | Native (`PowerShell`/Win32) | Native (`osascript` JXA) | Native (`python3` + `libX11`) | Native (`hyprctl` / `swaymsg`) | Pinned work-area / Dock fallback (`/proc`) |
+| Focus shortcut (`Ctrl+Alt+F` / `Cmd+Opt+F`) | Yes | Yes | Yes (`_NET_ACTIVE_WINDOW`) | Yes (`hyprctl` / `swaymsg`) | Manual focus |
+| Accessibility pane climbing & approval scan | Built-in (UIA) | Optional (`swiftc` + Accessibility) | Optional (`AT-SPI2`) | Optional (`AT-SPI2`) | Optional (`AT-SPI2`) |
+| Manual box calibration fallback | Yes | Yes | Yes | Yes | Yes |
+| Toast focus-retention guard | Shell toast filter | Notification Center | `dunst`/`mako`/`swaync`/`xfce4-notifyd` | Compositor managed | Compositor managed |
+| Click-through + hover on bubbles/cards | Native (`forward: true`) | Native (`forward: true`) | Main-process hit-zone polling | Main-process hit-zone polling | Main-process hit-zone polling |
+| Auto-updater & plugin installer | Yes | Yes | Yes | Yes | Yes |
 
-### Install Plugin
+### Install Plugin (All Platforms)
 
 1. Clone the repository and install dependencies:
    ```bash
@@ -120,13 +127,46 @@ All surfaces read one local append-only event log (`events.jsonl`), share prefer
    npm run build
    npm run install-plugin
    ```
-   `npm run install-plugin` copies the runtime files, `overlay/platform/` helpers, and bundles into `%USERPROFILE%\.gemini\config\plugins\muka-pet\` (Windows) or `~/.gemini/config/plugins/muka-pet/` (macOS/Linux) and writes `launcher.json` pointing to this clone's local Electron binary for autostart.
+   `npm run install-plugin` copies the runtime files, `overlay/platform/` helpers (marking POSIX scripts executable), and bundles into `%USERPROFILE%\.gemini\config\plugins\muka-pet\` (Windows) or `~/.gemini/config/plugins/muka-pet/` (macOS/Linux), and writes `launcher.json` pointing to this clone's local Electron binary (`Electron.app/Contents/MacOS/Electron` on macOS).
 
 3. Restart Antigravity (or reload plugins / the `muka-pet_companion` MCP server).
    - The overlay starts automatically with Antigravity.
    - To open the Side Pane inside Antigravity, ask the agent to open Nene & Muka (`open_pet`) or open it from the sidebar.
 
-> **Note:** If you move or rename the cloned folder, re-run `npm run install-plugin` so `launcher.json` updates its path to `node_modules/electron`.
+> **Note:** If you move or rename the cloned folder, re-run `npm run install-plugin` so `launcher.json` updates its paths to `node_modules/electron` and the git repo root used by the auto-updater.
+
+### macOS Integration & Setup
+
+- **Out of the box:** Window tracking, Retina 1:1 DIP scaling, Spaces/full-screen overlay visibility, Notification Center focus retention, Menu Bar tray (`22pt`), hidden Dock icon, `Cmd+Opt+N/M/F` hotkeys, and `open` / Chromium floating window support work immediately via built-in `osascript` (JXA)—no Xcode tools or Screen Recording permission required.
+- **Optional — Accessibility pane climbing & AX approval detection:**
+  1. Ensure Xcode Command Line Tools are installed (`xcode-select --install`) so `swiftc` is available. (If absent, `xcode-select -p` fails silently without triggering a macOS install popup.)
+  2. Grant **Accessibility** permission to **Electron** (and your terminal if launching via `npm run shimeji`) in **System Settings -> Privacy & Security -> Accessibility**.
+  3. On next launch, `overlay/platform/macos-ax-runner.mjs` compiles `macos-ax-helper.swift` once and caches the binary under `~/.gemini/antigravity/plugin_data/muka-pet/bin/`.
+  - Without Accessibility permission, window tracking stays active and `settings` -> **calibrate** gives you manual pane boxes immediately.
+- **Editor binary discovery:** Clicking files checks `/Applications`, `~/Applications`, and `PATH` for `antigravity-ide`, `antigravity`, or `code`. Set `MUKA_EDITOR_BIN=/path/to/bin` if installed elsewhere.
+
+### Linux Integration & Setup
+
+- **Compositor & Tray:** Transparent overlays require a running compositor (enabled by default on GNOME, KDE, Hyprland, and Sway; on minimal X11 WMs such as i3/bspwm/openbox, run `picom` or similar). The system tray uses StatusNotifierItem / AppIndicator (`libayatana-appindicator3` or GNOME's AppIndicator extension; the overlay still runs cleanly if no tray daemon is present).
+- **X11 (`XDG_SESSION_TYPE=x11`):**
+  - Uses built-in `python3` + `ctypes` against `libX11.so.6` (zero `pip` packages needed) for EWMH window tracking, `_NET_ACTIVE_WINDOW` focus raising, and notification daemon detection (`dunst`, `mako`, `swaync`, `xfce4-notifyd`, `mate-notification-daemon`, `notification-daemon`).
+  - Hovering thought bubbles, diff cards, sprint chips, and Baby Mukas works via main-process cursor hit-zone polling (compensating for Electron ignoring `{ forward: true }` on Linux).
+  - Optional one-shot focus fallback tools: `wmctrl` or `xdotool`.
+- **Wayland (`XDG_SESSION_TYPE=wayland`):**
+  - **Hyprland** (`HYPRLAND_INSTANCE_SIGNATURE`): full window tracking, focus, and window-to-window transfer via `hyprctl`.
+  - **Sway** (`SWAYSOCK`): full window tracking, focus, and window-to-window transfer via `swaymsg`.
+  - **GNOME / KDE Wayland:** runs in pinned work-area / Outside Dock fallback mode (detects live Antigravity via `/proc` so the overlay stays running without global Wayland window coordinates). Use `settings` -> **calibrate** to mark pane edges.
+- **Optional — AT-SPI2 pane climbing (X11 & Wayland):** Install Python GObject/AT-SPI bindings if not already present, and ensure desktop accessibility is enabled:
+  ```bash
+  # Debian / Ubuntu
+  sudo apt install python3-gi gir1.2-atspi-2.0
+  # Arch Linux
+  sudo pacman -S python-gobject at-spi2-core
+  # Fedora
+  sudo dnf install python3-gobject at-spi2-core
+  ```
+  If AT-SPI2 is unavailable or disabled, the scanner exits cleanly with code `0` and falls back to manual **calibrate**.
+- **Editor & Floating Window:** File opening checks `PATH`, `/opt/antigravity*`, `~/.local/bin/`, and `code` (override with `MUKA_EDITOR_BIN`). `npm run float` auto-detects Chrome, Chromium, Brave, or Edge and falls back to `xdg-open`.
 
 ### Manual Launch (Development)
 
